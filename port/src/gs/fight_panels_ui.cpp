@@ -186,20 +186,12 @@ static int csm1(int i) {
 
 // The portrait file at path as RGBA (256 x 512 x 4 bytes, the PS2's alpha doubled). 1 = read.
 static int portrait_rgba(const char *path, uint8_t *rgba) {
-    FILE *fp = fopen(path, "rb");
-    if (fp == NULL) {
+    extern uint8_t *Port_FileLoad(const char *path, long *size); /* plat_file.c */
+    long len = 0;
+    uint8_t *pk = Port_FileLoad(path, &len);
+    if (pk == NULL) {
         return 0;
     }
-    fseek(fp, 0, SEEK_END);
-    long len = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-    uint8_t *pk = len > 0 ? (uint8_t *)malloc((size_t)len) : NULL;
-    if (pk == NULL || fread(pk, 1, (size_t)len, fp) != (size_t)len) {
-        free(pk);
-        fclose(fp);
-        return 0;
-    }
-    fclose(fp);
     uint32_t size = 0, f[2];
     uint8_t *raw = bpe_decode(pk, len, &size);
     free(pk);

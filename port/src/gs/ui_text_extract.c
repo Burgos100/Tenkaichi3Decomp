@@ -277,6 +277,17 @@ void UiText_ExtractOnStartup(const char *gameTextDir) {
     UtJob *job;
     pthread_t thread;
     char parent[1200], dir[1200];
+#if defined(PORT_PS3)
+    /* The catalogs ship in the package (game-text/translations): no extraction thread on the PS3, where a second
+       PPU thread in the file code is what RPCS3 crashes in. */
+    (void)data;
+    (void)job;
+    (void)thread;
+    (void)parent;
+    (void)dir;
+    (void)gameTextDir;
+    return;
+#endif
     if (gameTextDir == NULL) return;
     pthread_mutex_lock(&sUtLock);
     if (sUtStarted) { pthread_mutex_unlock(&sUtLock); return; }

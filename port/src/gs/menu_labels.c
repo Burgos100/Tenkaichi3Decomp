@@ -1730,30 +1730,30 @@ static uint32_t ml_crc32(const uint8_t *p, size_t n) {
 /* Reads the eleven archives. Returns MENU_LABELS_MADE when they are all there and (unless `anyDisc`) the USA disc's. */
 /* Reads archive i of kMlFiles and checks it is the USA release's. */
 static int ml_read_one(MlCtx *c, const char *dataDir, int i, int anyDisc) {
+    extern uint8_t *Port_FileLoad(const char *path, long *size); /* plat_file.c */
     char path[1200];
-    struct stat st;
-    FILE *fp;
-    uint8_t *data;
+    uint8_t *src, *data;
     long size;
 
     snprintf(path, sizeof(path), "%s/pzs3us1/%05d.bin", dataDir, kMlFiles[i].number);
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || (fp = fopen(path, "rb")) == NULL) {
+    src = Port_FileLoad(path, &size);
+    if (src == NULL) {
         ml_fail(c, "%s is missing (the game data of the USA release, SLUS-21678, is needed)", path);
         return MENU_LABELS_OTHER_DISC;
     }
-    if (fseek(fp, 0, SEEK_END) != 0 || (size = ftell(fp)) < 0 || fseek(fp, 0, SEEK_SET) != 0 || size > 64 * 1024 * 1024 ||
-        (!anyDisc && (uint32_t)size != kMlFiles[i].size)) {
-        fclose(fp);
+    if (size < 0 || size > 64 * 1024 * 1024 || (!anyDisc && (uint32_t)size != kMlFiles[i].size)) {
+        free(src);
         ml_fail(c, "%s is not the file of the USA release (SLUS-21678): its menu textures are numbered differently", path);
         return MENU_LABELS_OTHER_DISC;
     }
     data = ml_alloc(c, (size_t)size);
-    if (data == NULL || fread(data, 1, (size_t)size, fp) != (size_t)size) {
-        fclose(fp);
+    if (data == NULL) {
+        free(src);
         ml_fail(c, "%s cannot be read", path);
         return MENU_LABELS_FAILED;
     }
-    fclose(fp);
+    memcpy(data, src, (size_t)size);
+    free(src);
     if (!anyDisc && ml_crc32(data, (size_t)size) != kMlFiles[i].crc) {
         ml_fail(c, "%s is not the file of the USA release (SLUS-21678): its menu textures are numbered differently", path);
         return MENU_LABELS_OTHER_DISC;

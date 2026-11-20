@@ -465,11 +465,8 @@ static uint64_t data_le64(const uint8_t *p) {
 
 static void Port_LoadGameData(void) {
     char exe[1024], path[1200];
-#if defined(PORT_PS3)
-    const char *root = getenv("BT3_DATA") != NULL ? getenv("BT3_DATA") : PS3_DATA_ROOT;
-#else
-    const char *root = getenv("BT3_DATA") != NULL ? getenv("BT3_DATA") : "gamedata";
-#endif
+    extern const char *Port_DiscRoot(void); /* plat_file.c: <root>/disc, or <root> for the disc tree itself */
+    const char *disc = Port_DiscRoot();
     uint8_t *list, *elf, *src[2] = {NULL, NULL};
     size_t listSize = 0, elfSize = 0, srcSize[2] = {0, 0};
     uint64_t hash = 0xCBF29CE484222325ull, want;
@@ -538,7 +535,7 @@ static void Port_LoadGameData(void) {
     if ((size_t)count > (listSize - 16) / 16) {
         data_fail("damaged file", path);
     }
-    snprintf(path, sizeof(path), "%s/disc/SLUS_216.78", root);
+    snprintf(path, sizeof(path), "%s/SLUS_216.78", disc);
     elf = read_file(path, &elfSize);
     if (elf == NULL || elfSize < 0x34 || memcmp(elf, "\177ELF", 4) != 0) {
         data_fail("the game's program was not found", path);
@@ -571,7 +568,7 @@ static void Port_LoadGameData(void) {
         }
         free(elf);
     }
-    snprintf(path, sizeof(path), "%s/disc/BIN/DBZP.BIN", root);
+    snprintf(path, sizeof(path), "%s/BIN/DBZP.BIN", disc);
     src[1] = read_file(path, &srcSize[1]);
     if (src[1] == NULL) {
         data_fail("the game's menu program was not found", path);

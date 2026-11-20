@@ -7,6 +7,10 @@
  * that is run again after a restore (online play rewinds and replays frames) opens and reads the same files and
  * gets the same data, and nothing is opened or closed twice. A few dozen files stay open; the one unused longest
  * is closed when another is needed.
+ *
+ * On a PS3 install the game's files are entries of the original AFS archives (DATA/PZS3USn.AFS), read in place:
+ * each entry is a byte range of an archive, and the archives themselves stay open here (three of them), so the
+ * game needs no unpacked copy. The ranges are what Port_AfsLookup (plat_file.c) reads from the archive's table.
  * (Its variables must NOT be part of the saved state: port/tools/make_state.py leaves this file out.)
  */
 #include <stdint.h>
@@ -14,22 +18,64 @@
 #include <string.h>
 extern void Port_StateTouch(void *p, unsigned long n); /* gs/state.c */
 
-extern const char *Port_FileRoot(void); /* plat_file.c: BT3_DATA or "gamedata" */
+extern const char *Port_FileRoot(void);              /* plat_file.c: BT3_DATA or "gamedata" */
+extern const char *Port_DiscRoot(void);              /* plat_file.c: the disc tree (the archives' parent) */
+extern int Port_AfsLookup(const char *rel, char *path, size_t n, long *base, long *size); /* plat_file.c */
 
-enum { SLOTS = 32 };
-static struct { char rel[128]; FILE *fp; long size; unsigned long used; } sSlot[SLOTS];
+enum { SLOTS = 32, AFSS = 4 };
+static struct {
+    char rel[128];
+    FILE *fp;
+    long base; /* first byte of the file in `fp` (0 unless it is an archive entry) */
+    long size;
+    unsigned long used;
+    int shared; /* `fp` is one of the archives below: not closed with the slot */
+} sSlot[SLOTS];
+static struct { FILE *fp; char path[600]; } sAfs[AFSS];
 static unsigned long sClock;
 static volatile int sLock;
 
+/* An archive opened once and kept: all reads seek first, and they are serialized by sLock. */
+static FILE *afs_handle(const char *path) {
+    int i, free_slot = -1;
+
+    for (i = 0; i < AFSS; i++) {
+        if (sAfs[i].fp != NULL && strcmp(sAfs[i].path, path) == 0) {
+            return sAfs[i].fp;
+        }
+        if (sAfs[i].fp == NULL && free_slot < 0) {
+            free_slot = i;
+        }
+    }
+    if (free_slot < 0) {
+        return NULL;
+    }
+    if ((sAfs[free_slot].fp = fopen(path, "rb")) == NULL) {
+        return NULL;
+    }
+    snprintf(sAfs[free_slot].path, sizeof(sAfs[free_slot].path), "%s", path);
+    return sAfs[free_slot].fp;
+}
+
 /* Opens the host file the game gets for `rel` (its path under the data root) and says which it is: a stage or a
    song added from outside the disc (the stage / song list names the file), else the file under mods/, else the
-   original. NULL if there is none; `path` then holds the last place looked at. This is the ONE place that
-   decides which file is loaded: the gameplay fingerprint (plat_fprint.c) hashes what this opens. */
-FILE *Port_FileOpenHost(const char *rel, char *path, size_t n) {
+   original, else the entry of the original archive. NULL if there is none; `path` then holds the last place
+   looked at. `base`/`size` describe the entry inside `fp`; `shared` says the handle belongs to the archive table
+   (a caller must not close it). This is the ONE place that decides which file is loaded: the gameplay fingerprint
+   (plat_fprint.c) hashes what this opens. */
+static FILE *open_host(const char *rel, char *path, size_t n, long *base, long *size, int *shared) {
     extern int PortStages_Alias(const char *rel, char *out, unsigned n); /* plat_stages.c */
     extern int PortSongs_Alias(const char *rel, char *out, unsigned n);  /* plat_songs.c: the same for a song */
-    char target[256];
+    char target[256], apath[600];
     FILE *fp = NULL;
+    long b = 0, sz = 0;
+    int is_afs = 0;
+
+    *base = 0;
+    *size = -1;
+    if (shared != NULL) {
+        *shared = 0;
+    }
 
     /* a stage added from outside the disc: the game asks for a file id past the disc's own, and the file is
        the one the stage list names (plat_stages.c), under the data folder */
@@ -39,6 +85,12 @@ FILE *Port_FileOpenHost(const char *rel, char *path, size_t n) {
         if (fp == NULL) {
             snprintf(path, n, "%s/%s", Port_FileRoot(), target);
             fp = fopen(path, "rb");
+        }
+        if (fp != NULL) {
+            if (fseek(fp, 0, SEEK_END) == 0) {
+                *size = ftell(fp);
+            }
+            rewind(fp);
         }
     }
 #if !defined(PORT_PS3)
@@ -51,12 +103,53 @@ FILE *Port_FileOpenHost(const char *rel, char *path, size_t n) {
         snprintf(path, n, "%s/%s", Port_FileRoot(), rel);
         fp = fopen(path, "rb");
     }
+    if (fp == NULL && strncmp(rel, "disc/DATA/", 10) == 0) {
+        /* the loose disc files, in the disc tree itself (a PS3 install: <root>/DATA, not <root>/disc/DATA) */
+        snprintf(path, n, "%s/DATA/%s", Port_DiscRoot(), rel + 10);
+        fp = fopen(path, "rb");
+    }
+    if (fp == NULL && Port_AfsLookup(rel, apath, sizeof(apath), &b, &sz)) {
+        snprintf(path, n, "%s", apath);
+        if (shared != NULL) {
+            fp = afs_handle(apath);
+            if (fp != NULL) {
+                *shared = 1;
+            }
+        } else {
+            fp = fopen(apath, "rb");
+            if (fp != NULL && fseek(fp, b, SEEK_SET) != 0) {
+                fclose(fp);
+                fp = NULL;
+            }
+        }
+        is_afs = fp != NULL;
+    }
+    if (fp == NULL) {
+        return NULL;
+    }
+    if (!is_afs && *size < 0) {
+        if (fseek(fp, 0, SEEK_END) == 0) {
+            *size = ftell(fp);
+        }
+        rewind(fp);
+    }
+    *base = b;
+    if (is_afs) {
+        *size = sz;
+    }
     return fp;
 }
 
+/* The same without the entry's place in the file (for callers that read it from the start, as the game does). */
+FILE *Port_FileOpenHost(const char *rel, char *path, size_t n) {
+    long base, size;
+    return open_host(rel, path, n, &base, &size, NULL);
+}
+
 static int slot_of(const char *rel) {
-    char path[512];
-    int i, old = 0;
+    char path[600];
+    long base = 0, size = -1;
+    int i, old = 0, shared = 0;
     FILE *fp;
 
     for (i = 0; i < SLOTS; i++) {
@@ -65,7 +158,7 @@ static int slot_of(const char *rel) {
             return i;
         }
     }
-    fp = Port_FileOpenHost(rel, path, sizeof(path));
+    fp = open_host(rel, path, sizeof(path), &base, &size, &shared);
     if (fp == NULL) {
 #if !defined(PORT_PS3)
         fprintf(stderr, "bt3: file not found: %s\n", path);
@@ -81,18 +174,19 @@ static int slot_of(const char *rel) {
             old = i;
         }
     }
-    if (sSlot[old].fp != NULL) {
+    if (sSlot[old].fp != NULL && !sSlot[old].shared) {
         fclose(sSlot[old].fp);
     }
     snprintf(sSlot[old].rel, sizeof(sSlot[old].rel), "%s", rel);
     sSlot[old].fp = fp;
-    fseek(fp, 0, SEEK_END);
-    sSlot[old].size = ftell(fp);
+    sSlot[old].base = base;
+    sSlot[old].size = size;
+    sSlot[old].shared = shared;
     {
         extern int Port_StageFits(const char *rel, long size); /* plat_stages.c */
         extern int Port_StageBufSize(void);
-        if (!Port_StageFits(rel, sSlot[old].size)) {
-            fprintf(stderr, "bt3: the stage file %s is %ld bytes; the game has room for %d. It cannot be loaded.\n", path, sSlot[old].size,
+        if (!Port_StageFits(rel, size)) {
+            fprintf(stderr, "bt3: the stage file %s is %ld bytes; the game has room for %d. It cannot be loaded.\n", path, size,
                     Port_StageBufSize());
             exit(2);
         }
@@ -120,9 +214,10 @@ size_t Port_FileReadAt(const char *rel, long offset, void *buf, size_t bytes) {
     while (__sync_lock_test_and_set(&sLock, 1)) {
     }
     i = slot_of(rel);
-    if (i >= 0 && fseek(sSlot[i].fp, offset, SEEK_SET) == 0) {
+    if (i >= 0 && offset >= 0 && offset < sSlot[i].size && fseek(sSlot[i].fp, sSlot[i].base + offset, SEEK_SET) == 0) {
+        size_t left = (size_t)(sSlot[i].size - offset);
         Port_StateTouch(buf, bytes); /* (gs/state.c: file data straight into watched memory) */
-        got = fread(buf, 1, bytes, sSlot[i].fp);
+        got = fread(buf, 1, bytes < left ? bytes : left, sSlot[i].fp);
     }
     __sync_lock_release(&sLock);
     return got;

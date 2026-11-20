@@ -77,8 +77,8 @@ static int by_ticks(void) {
 /* The length of an ADX file in vertical blanks (59.94 a second), -1 if it loops, 0 if it cannot be read. */
 static int adx_blanks(const char *path) {
     uint8_t h[0x40];
-    FILE *fp = fopen(path, "rb");
-    size_t got;
+    uint8_t *file;
+    long len;
     uint32_t header, rate, total;
 
     {
@@ -91,12 +91,13 @@ static int adx_blanks(const char *path) {
             return PortSongs_IsFile(path) ? -1 : PortMa_Blanks(path);
         }
     }
-    if (fp == NULL) {
+    file = Port_FileLoad(path, &len);
+    if (file == NULL) {
         return 0;
     }
-    got = fread(h, 1, sizeof(h), fp);
-    fclose(fp);
-    if (got < sizeof(h) || ((uint32_t)h[0] << 8 | h[1]) != 0x8000) {
+    memcpy(h, file, sizeof(h));
+    free(file);
+    if (len < (long)sizeof(h) || ((uint32_t)h[0] << 8 | h[1]) != 0x8000) {
         return 0;
     }
     header = ((uint32_t)h[2] << 8 | h[3]) + 4;
@@ -166,6 +167,8 @@ static int sMono, sTried;
 static unsigned sFeedCalls; /* callbacks from SDL so far (BT3_SND_VERBOSE prints it at a stop) */
 
 extern int Port_FilePath(int ptid, int flid, const char *fname, char *out, int size); /* plat_file.c */
+extern uint8_t *Port_FileLoad(const char *path, long *size);                        /* plat_file.c */
+extern int Port_FileExists(const char *path);                                       /* plat_file.c */
 
 /* gs/snd_ma.c: a song or sound mod from outside the disc in mp3/wav/flac, played as it is by miniaudio. */
 extern int PortMa_Format(const char *path);
@@ -488,12 +491,8 @@ static const char *voice_own_path(const char *path, char *buf, size_t size) {
         return path;
     }
     snprintf(buf, size, "%.*s%05d.bin", (int)(num - path), path, other - 0xD48);
-    {
-        FILE *fp = fopen(buf, "rb");
-        if (fp == NULL) {
-            return path; /* (not there: the default one) */
-        }
-        fclose(fp);
+    if (!Port_FileExists(buf)) {
+        return path; /* (not there: the default one) */
     }
     if (getenv("BT3_SND_VERBOSE") != NULL) {
         fprintf(stderr, "adx: voice %#x played from the other voice set (%#x)\n", id, other);
@@ -503,8 +502,6 @@ static const char *voice_own_path(const char *path, char *buf, size_t size) {
 
 static void start(Player *p, const char *path) {
     SDL_AudioSpec spec;
-    FILE *fp;
-    long size;
     uint32_t header, highpass;
     char own[512];
 
@@ -518,22 +515,21 @@ static void start(Player *p, const char *path) {
     if (!device()) {
         return;
     }
-    fp = fopen(path, "rb");
-    if (fp == NULL) {
-        fprintf(stderr, "bt3: sound file not found: %s\n", path);
-        return;
-    }
     {
+        long len = 0;
+        p->file = Port_FileLoad(path, &len);
+        if (p->file == NULL) {
+            fprintf(stderr, "bt3: sound file not found: %s\n", path);
+            return;
+        }
         /* Not the game's ADX (the 0x8000 mark): an mp3/wav/flac file, played here by miniaudio as it is. */
-        uint8_t mark[2] = { 0, 0 };
-        size_t got = fread(mark, 1, sizeof(mark), fp);
-        fseek(fp, 0, SEEK_SET);
-        if (!(got == sizeof(mark) && ((uint32_t)mark[0] << 8 | mark[1]) == 0x8000) && PortMa_Format(path)) {
+        if (len >= 2 && ((uint32_t)p->file[0] << 8 | p->file[1]) != 0x8000 && PortMa_Format(path)) {
             /* Played round and round: an added song, or a mod that replaced a disc track of one of the two music
                players (0 BGM, 1 MAP), whose original looped in the file. A voice line or a streaming effect (players
                2..5) is one-shot and reports its end, as the game waits for those. */
             int loop = PortSongs_IsFile(path) || (p - sPlayers) <= 1;
-            fclose(fp);
+            free(p->file);
+            p->file = NULL;
             p->ma = PortMa_Start(path, loop);
             if (p->ma == NULL) {
                 return; /* (PortMa_Start said why) */
@@ -546,13 +542,8 @@ static void start(Player *p, const char *path) {
             }
             return;
         }
+        p->size = (uint32_t)len;
     }
-    fseek(fp, 0, SEEK_END);
-    size = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-    p->file = malloc((size_t)size);
-    p->size = (uint32_t)fread(p->file, 1, (size_t)size, fp);
-    fclose(fp);
     if (p->size < 0x40 || be16(p->file) != 0x8000 || p->file[4] != 3 || p->file[5] != FRAME || p->file[6] != 4 ||
         p->file[7] < 1 || p->file[7] > 2 || (p->file[0x13] & 8)) {
         fprintf(stderr, "bt3: %s is not an ADX file of the kind the game uses\n", path);

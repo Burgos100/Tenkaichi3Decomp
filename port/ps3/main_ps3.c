@@ -37,18 +37,26 @@ int __wrap_main(int argc, char **argv) { /* the link runs crt's call to main thr
         root = PS3_DATA_ROOT;
     }
     fprintf(stderr, "bt3-ps3: data root is %s\n", root);
-    snprintf(probe, sizeof(probe), "%s/disc/SLUS_216.78", root);
+    /* The original disc tree: the AFS archives are read in place (plat_file.c). The PC setup's <root>/disc
+       layout is accepted too, for a folder copied from the PC. */
+    snprintf(probe, sizeof(probe), "%s/DATA/PZS3US1.AFS", root);
     if (!file_readable(probe)) {
-        fprintf(stderr, "bt3-ps3: %s is missing: the game's data (the copy of the disc that the setup program unpacks) is not in place\n"
-                        "bt3-ps3: copy the gamedata folder from the PC port (C:\\Users\\Renzo\\Downloads\\Tenkaichi3Decomp\\gamedata) to the PS3\n",
-                probe);
+        snprintf(probe, sizeof(probe), "%s/disc/DATA/PZS3US1.AFS", root);
+    }
+    if (!file_readable(probe)) {
+        snprintf(probe, sizeof(probe), "%s/DATA/PZS3US1.afs", root);
+    }
+    if (!file_readable(probe)) {
+        fprintf(stderr, "bt3-ps3: the game's data is not in place: %s/DATA/PZS3US1.AFS is missing\n"
+                        "bt3-ps3: copy the disc's DATA folder (PZS3US0/1/2.AFS and the streams) to %s\n",
+                root, root);
         return 2;
     }
     if (setenv("BT3_DATA", root, 1) != 0) {
         fprintf(stderr, "bt3-ps3: cannot set BT3_DATA\n");
         return 2;
     }
-    fprintf(stderr, "bt3-ps3: gamedata is in place, starting RSX video\n");
+    fprintf(stderr, "bt3-ps3: game data is in place, starting RSX video\n");
     if (Port_Ps3VideoInit() != 0) {
         return 2;
     }
