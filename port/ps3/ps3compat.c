@@ -9,8 +9,15 @@
    crashes, so the last stage is only reliable if each line reaches the disc before the next call. */
 #define PORT_STAGE_TRACE_FILE "/dev_hdd0/game/BT3P00001/USRDIR/bt3trace.txt"
 static int sStageTraceFileStarted = 0;
+static int sStageTraceFileEnabled = -1;
 static void Port_StageTraceFile(const char *line) {
-    int flags = O_WRONLY | O_CREAT | (sStageTraceFileStarted ? O_APPEND : O_TRUNC);
+    int flags;
+    if (sStageTraceFileEnabled < 0) {
+        extern int Port_Setting(const char *name, int def);
+        sStageTraceFileEnabled = Port_Setting("trace_file", 0) != 0;
+    }
+    if (!sStageTraceFileEnabled) return;
+    flags = O_WRONLY | O_CREAT | (sStageTraceFileStarted ? O_APPEND : O_TRUNC);
     int fd = open(PORT_STAGE_TRACE_FILE, flags, 0666);
     if (fd >= 0) {
         write(fd, line, strlen(line));

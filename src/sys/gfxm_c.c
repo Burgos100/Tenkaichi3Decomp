@@ -499,10 +499,6 @@ void FlashTl_Advance(FlashTl *tl, u32 count, u8 children, u8 force) {
                 }
                 tl->frame = target;
                 tl->state &= ~(FLASH_TL_GOTO | FLASH_TL_SEEK | FLASH_TL_KEEP);
-#if defined(PORT_PS3)
-                { extern void Port_StageTraceInt(const char *what, long value);
-                  Port_StageTraceInt("FlashTl: seek done at", tl->frame); }
-#endif
             }
             FlashTl_RunFrame(tl, Flash_SkipNamed(tl->frames, tl->frame));
             if (!(tl->state & FLASH_TL_GOTO)) {

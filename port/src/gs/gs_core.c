@@ -115,16 +115,56 @@ static uint64_t sSlowTest, sSlowAlpha, sSlowZbuf, sSlowFrame, sSlowPrim, sSlowTe
 static uint64_t sSlow2Test, sSlow2Alpha, sSlow2Zbuf, sSlow2Frame, sSlow2Prim, sSlow2Tex0, sSlow2Clamp;
 static uint64_t sProfTest, sProfAlphaReg, sProfZbuf, sProfFrame, sProfPrim0, sProfTex0, sProfClamp;
 static uint64_t sTriTest, sTriAlpha, sTriZbuf, sTriFrame, sTriPrim, sTriTex0, sTriClamp;
-static uint64_t sProfRasterNs, sProfUploadNs, sProfWalkNs, sProfStoreNs, sProfPresentNs, sProfDecodeNs;
+static uint64_t sProfRasterNs, sProfUploadNs, sProfWalkNs, sProfStoreNs, sProfPresentNs, sProfDecodeNs, sProfHashNs;
 static uint64_t sProfTriNs, sProfSprNs; /* the raster's two fast paths, to see which one to attack */
+static uint64_t sProfSpanNs, sProfSprSpanNs; /* their row loops (spans + span setup), against the totals */
+static unsigned sMenuPathPix[5], sMenuPathSpans[5]; /* menu_span_blend_fast: pixels and spans per loop */
 /* The menu triangles the fast spans take, and those their state almost fits (to see what keeps them out). */
 static uint32_t sMenuTri, sMenuPix, sMenuNear, sMenuNearCol;
 static uint64_t sProfVifNs, sProfGifNs, sProfUnpackNs; /* (the first two include the raster and uploads) */
 static unsigned sGifIters, sGifPacked, sGifReglist, sGifImage, sGifNop; /* the GIF parser's work */
-static unsigned sFastTexDecodes, sFastTexPals, sFastTexHits, sFastTexTexels; /* textures decoded into the fast path's cache, palettes re-read, and index-buffer hits */
+static unsigned sFastTexDecodes, sFastTexPals, sFastTexHits, sFastTexTexels, sFastTexStale, sFastTexFresh; /* textures decoded into the fast path's cache, palettes re-read, and index-buffer hits */
 static unsigned sFastTexReject[5]; /* why fasttex_get refused a texture: psm, palette, size, frame pages, depth pages */
-static unsigned sUpCalls, sUpHits, sUpNew, sUpChanged, sUpGen; static uint64_t sUpBytes, sUpHitBytes; /* uploads and the ones skipped as unchanged */
-static uint64_t sUpSkipBytes; /* 32-bit texture uploads the fast path never samples */
+static unsigned sUpCalls, sUpHits, sUpNew, sUpChanged, sUpGen;
+static int sUpDbgDone;
+#define UPDUMP_DIR "/dev_hdd0/game/BT3P00001/USRDIR/"
+static int sUpDumpN;             /* large uploads dumped since arming */
+static int sUpDumpArmed;
+static int sUpDumpAfter;
+static int sTexDumpN, sTexDumpLeft; /* texture decodes dumped since arming */
+static int sTexDumpArmed;
+static uint32_t sTexDumpFrame;    /* the one frame whose decodes are dumped */
+static int sDecodeSerial;        /* every decoded texture's number, so a primitive can name its texture */
+static unsigned sCurPrim;        /* the primitive being drawn, numbered like the dump's "prim #" lines */
+static uint8_t sTexPic[1024u * 1024u]; /* (a decoded picture as RGBA, for the dump) */
+static uint32_t sUpDumpDbp, sUpDumpDbw, sUpDumpPsm, sUpDumpTx, sUpDumpTy, sUpDumpTw, sUpDumpTh;
+
+/* Writes a VRAM rectangle as RGBA bytes in the source's own byte order, so it can be compared with the
+   bytes the game gave the upload. */
+static uint32_t vram_rw(uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x, uint32_t y, int write, uint32_t v);
+static void up_dump_rgba(const char *name, uint32_t dbp, uint32_t dbw, uint32_t dpsm,
+                         uint32_t tx, uint32_t ty, uint32_t tw, uint32_t th) {
+    FILE *f = fopen(name, "wb");
+    uint32_t yy, xx;
+
+    if (f == NULL) {
+        return;
+    }
+    for (yy = 0; yy < th; yy++) {
+        for (xx = 0; xx < tw; xx++) {
+            uint32_t c = vram_rw(dbp, dbw, dpsm, tx + xx, ty + yy, 0, 0);
+            uint8_t b[4];
+
+            b[0] = (uint8_t)(c & 0xFF);
+            b[1] = (uint8_t)((c >> 8) & 0xFF);
+            b[2] = (uint8_t)((c >> 16) & 0xFF);
+            b[3] = (uint8_t)((c >> 24) & 0xFF);
+            fwrite(b, 1, 4, f);
+        }
+    }
+    fclose(f);
+}
+static uint64_t sUpBytes, sUpHitBytes; /* uploads and the ones skipped as unchanged */
 static uint64_t sUpBytesFmt[4]; /* upload bytes by destination format: 4, 8, 16, 32 bits */
 static unsigned sUpBigCount; static uint64_t sUpBigBytes; /* uploads of 64 KB and more (a streamed picture?) */
 static uint64_t now_ns(void);
@@ -162,6 +202,7 @@ static uint16_t sIn32[32][64], sIn16[2][64][64], sIn8[64][128], sIn4[128][128];
    formats) and the column, for x within 64 pixels of the page. The page term ((x >> 6) << 11) is added by the
    caller. */
 static uint16_t sOff32[32][64], sOff32Z[32][64];
+static int sOff8Bad; /* the eight-pixel group pattern check (should be 0) */
 
 static void tables_init(void) {
     int y, x;
@@ -201,6 +242,19 @@ static void tables_init(void) {
             sOff32[y][x] = (uint16_t)((blk << 6) + col);
             sOff32Z[y][x] = (uint16_t)(((blk ^ 0x18) << 6) + col);
         }
+    }
+    {
+        static const uint8_t pat8[8] = {0, 1, 4, 5, 8, 9, 12, 13};
+        int by, bx, bad = 0;
+
+        for (by = 0; by < 32; by++) {
+            for (bx = 0; bx < 64; bx++) {
+                if (sOff32[by][bx] != (uint16_t)(sOff32[by][bx & ~7] + pat8[bx & 7])) {
+                    bad++;
+                }
+            }
+        }
+        sOff8Bad = bad;
     }
 }
 
@@ -460,7 +514,9 @@ typedef struct {
     uint64_t clamp, texa;
     uint64_t idxGen; /* the texture pages' content: the decoded indices are valid while it is the same */
     uint64_t palGen; /* the palette pages': a change only re-reads the 256 entries, not the indices */
+    uint32_t serial; /* the decode's number, so a draw can name its texture in the dump */
     uint8_t *idx;
+    uint16_t *rowmin, *rowmax; /* per row: the first and last texel that is not fully transparent (lo > hi: none) */
     uint32_t bufOff, bufSize;
     uint32_t pal[256];
     uint32_t bl[256]; /* the blend's constants per entry: Cs * As >> 7 per channel, and 128 - As in the top byte */
@@ -509,6 +565,57 @@ static uint64_t fast_pages_gen(uint32_t first, uint32_t count) {
 /* Reads a texture's palette and builds the blend's constants. Kept apart from the index decode: the menus
    upload a different palette to the same two GS pages before each texture, so a cached texture's indices stay
    valid while its palette has to be re-read (256 words) whenever those pages change. */
+/* Each row's first and last texel that is not fully transparent, so the span loops can skip the empty margins
+   instead of walking them: the menus' wide sheets keep their art in part of the texture, and the rest was over
+   a third of every frame's raster. An entry is transparent when its blend constant's top byte is 128 (As = 0).
+   The range is conservative for a modulated flat colour (that only lowers alpha further). Rebuilt whenever the
+   palette is, since the palette is what decides transparency. */
+static void fasttex_rows(FastTex *ft) {
+    uint32_t tw = ft->tw, th = ft->th, v;
+    const uint8_t *idx = ft->idx;
+    const uint32_t *bl = ft->bl;
+    uint8_t tr[256];
+
+    for (v = 0; v < 256; v++) {
+        tr[v] = (uint8_t)((bl[v] >> 24) != 128); /* 0: the entry draws nothing */
+    }
+    for (v = 0; v < th; v++) {
+        const uint8_t *row = idx + (size_t)v * tw;
+        uint32_t lo = 0, hi = tw;
+
+        /* The wide sheets' empty margins are a run of one transparent index, so skip them four texels at a
+           time (the rows are aligned: tw is a power of two), then finish a texel at a time. */
+        if (tr[row[0]] == 0) {
+            uint32_t pat = row[0] * 0x01010101u;
+
+            while (lo + 4 <= tw && *(const uint32_t *)(const void *)(row + lo) == pat) {
+                lo += 4;
+            }
+        }
+        while (lo < hi && tr[row[lo]] == 0) {
+            lo++;
+        }
+        if (lo == hi) {
+            ft->rowmin[v] = 1;
+            ft->rowmax[v] = 0; /* empty */
+            continue;
+        }
+        hi--;
+        if (hi > lo && tr[row[hi]] == 0) {
+            uint32_t pat = row[hi] * 0x01010101u;
+
+            while (hi >= lo + 4 && *(const uint32_t *)(const void *)(row + hi - 3) == pat) {
+                hi -= 4;
+            }
+        }
+        while (hi > lo && tr[row[hi]] == 0) {
+            hi--;
+        }
+        ft->rowmin[v] = (uint16_t)lo;
+        ft->rowmax[v] = (uint16_t)hi;
+    }
+}
+
 static void fasttex_palette(FastTex *ft) {
     uint32_t psm = ft->psm, cbp = ft->cbp, cpsm = ft->cpsm, i, n = psm == 0x13 ? 256u : 16u;
 
@@ -550,6 +657,7 @@ static void fasttex_palette(FastTex *ft) {
                         ((((c >> 16) & 0xFF) * a >> 7) << 16) | ((128 - a) << 24);
         }
     }
+    fasttex_rows(ft);
 }
 
 /* The texture the current state draws from, decoded; NULL when the state is not one the fast path can sample
@@ -575,7 +683,10 @@ static FastTex *fasttex_get(int ctx) {
        to the slow path (the menus never do this). The depth pages only matter when the depth is read or written:
        a depth-tested-but-masked draw (ZBUF.ZMSK) never touches them. */
     tp0 = tbp >> 5;
-    tp1 = (tbp + (tw * th) / (psm == 0x13 ? 256u : 512u)) >> 5;
+    /* The last page the texture's bytes occupy, inclusive. (A page of margin used to be hashed too; the
+       menus stream different textures through the pages right after each one, so that margin changed every
+       frame and no decoded texture was ever reused.) */
+    tp1 = (tbp + (tw * th) / (psm == 0x13 ? 256u : 512u) - 1u) >> 5;
     fp0 = (uint32_t)(fr & 0x1FF);
     fp1 = fp0 + 120;
     zp0 = (uint32_t)(zb & 0x1FF);
@@ -585,35 +696,68 @@ static FastTex *fasttex_get(int ctx) {
         sFastTexReject[(tp1 >= fp0 && tp0 <= fp1) ? 3 : 4]++;
         return NULL;
     }
-    idxGen = fast_pages_gen(tp0, ((tw * th) >> (psm == 0x13 ? 13 : 14)) + 2);
-    palGen = fast_pages_gen(cbp >> 5, 2);
+    /* The pages the decode reads, by address: a texture smaller than one page (the menus' 32x32 face and eye
+       sprites are 1 KB) used to give a count of zero here, and a zero-page hash is a constant, so every small
+       sprite matched the first one decoded and the characters wore its pixels (flat faces, the dragon's
+       details replaced by an egg). */
+    idxGen = fast_pages_gen(tp0, tp1 - tp0 + 1);
+    /* The palette's own pages, exactly: 256 32-bit entries (4 blocks) for 8-bit, 16 (1 block) for 4-bit. */
+    palGen = fast_pages_gen(cbp >> 5, (((cbp + (psm == 0x13 ? 3u : 0u)) >> 5) - (cbp >> 5)) + 1);
     ft = NULL;
-    for (i = 0; i < FASTTEX_SLOTS; i++) {
-        FastTex *c = &sFastTex[i];
+    {
+        FastTex *addr = NULL, *freeSlot = NULL;
 
-        if (c->valid && c->tbp == tbp && c->tbw == tbw && c->psm == psm && c->tw == tw && c->th == th &&
-            c->clamp == cl && c->texa == ta) {
-            if (c->idxGen == idxGen) {
+        for (i = 0; i < FASTTEX_SLOTS; i++) {
+            FastTex *c = &sFastTex[i];
+
+            /* A decode is a function of the bytes in its pages and of where in them the texture starts: a page's
+               hash is its last upload's content, so a slot with this generation and this address holds this
+               picture. The generation alone is not enough, since one upload can carry several textures at
+               different offsets. (The menus stream dozens of textures through the same pages; matching on the
+               address alone decoded them all every frame.) */
+            if (c->valid && c->psm == psm && c->tw == tw && c->th == th && c->tbp == tbp && c->tbw == tbw &&
+                c->idxGen == idxGen) {
                 if (c->palGen != palGen || c->cbp != cbp || c->cpsm != cpsm) {
                     c->cbp = cbp;
                     c->cpsm = cpsm;
                     c->palGen = palGen;
                     fasttex_palette(c);
                 }
+                c->tbp = tbp;
+                c->tbw = tbw;
+                c->twlog = (uint32_t)((t0 >> 26) & 15);
+                c->clamp = cl;
+                c->texa = ta;
                 sFastTexHits++;
                 return c;
             }
-            ft = c; /* the same texture with stale pages: its index buffer can be decoded into again */
+            if (c->valid && c->tbp == tbp && c->tbw == tbw && c->psm == psm && c->tw == tw && c->th == th) {
+                addr = c; /* this texture's pages changed: its own buffer can be decoded into again */
+            }
+            if (!c->valid && freeSlot == NULL) {
+                freeSlot = c;
+            }
+        }
+        /* Every texture the menus stream shares one address, so reusing the address's slot on every decode threw
+           away the picture decoded a moment before and decoded all of them again each frame. Give a new picture
+           an unused slot instead; only a full cache recycles the address's own (its buffer already fits). */
+        ft = freeSlot != NULL ? freeSlot : addr;
+        if (ft == NULL) {
+            ft = &sFastTex[sFastTexNext++ % FASTTEX_SLOTS];
+            sFastTexFresh++;
+        } else if (ft == addr) {
+            sFastTexStale++;
+        } else {
+            sFastTexFresh++;
         }
     }
-    if (ft == NULL) {
-        ft = &sFastTex[sFastTexNext++ % FASTTEX_SLOTS];
-    }
-    ft->idx = fasttex_buffer(ft, tw * th);
+    ft->idx = fasttex_buffer(ft, tw * th + 4u * th);
     if (ft->idx == NULL) {
         sFastTexReject[2]++;
         return NULL;
     }
+    ft->rowmin = (uint16_t *)(void *)(ft->idx + tw * th);
+    ft->rowmax = ft->rowmin + th;
     ft->valid = 0;
     ft->tbp = tbp;
     ft->tbw = tbw;
@@ -710,8 +854,65 @@ static FastTex *fasttex_get(int ctx) {
         fasttex_palette(ft);
     }
     ft->valid = 1;
+    ft->serial = (uint32_t)++sDecodeSerial;
     sFastTexDecodes++;
     sFastTexTexels += tw * th;
+#if defined(PORT_PS3)
+    /* One frame's textures, exactly as the sampler sees them (the decoded indices and the colours their palette
+       gives), so each can be lined up with the screen and the primitive that drew it. Armed by "bg_arm". */
+    if (sTexDumpArmed && (int)sFrame == (int)sTexDumpFrame && sTexDumpLeft > 0) {
+        char name[96];
+        FILE *f;
+        uint32_t k, sum = 0, psum = 0, ncol = psm == 0x13 ? 256u : 16u;
+
+        for (k = 0; k < tw * th; k++) {
+            sum = sum * 31u + ft->idx[k];
+        }
+        for (k = 0; k < ncol; k++) {
+            psum = psum * 31u + ft->pal[k];
+        }
+        snprintf(name, sizeof name, UPDUMP_DIR "tx%03d_idx.bin", sTexDumpN);
+        f = fopen(name, "wb");
+        if (f != NULL) {
+            fwrite(ft->idx, 1, (size_t)tw * th, f);
+            fclose(f);
+        }
+        if ((size_t)tw * th * 4u <= sizeof sTexPic) {
+            for (k = 0; k < tw * th; k++) {
+                uint32_t c = ft->pal[ft->idx[k]];
+
+                sTexPic[k * 4 + 0] = (uint8_t)(c >> 16);
+                sTexPic[k * 4 + 1] = (uint8_t)(c >> 8);
+                sTexPic[k * 4 + 2] = (uint8_t)c;
+                sTexPic[k * 4 + 3] = (uint8_t)(c >> 24);
+            }
+            snprintf(name, sizeof name, UPDUMP_DIR "tx%03d_pic.bin", sTexDumpN);
+            f = fopen(name, "wb");
+            if (f != NULL) {
+                fwrite(sTexPic, 4, (size_t)tw * th, f);
+                fclose(f);
+            }
+        }
+        snprintf(name, sizeof name, UPDUMP_DIR "tx%03d_pal.bin", sTexDumpN);
+        f = fopen(name, "wb");
+        if (f != NULL) {
+            uint8_t q[4];
+
+            for (k = 0; k < ncol; k++) {
+                uint32_t c = ft->pal[k];
+
+                q[0] = (uint8_t)c; q[1] = (uint8_t)(c >> 8); q[2] = (uint8_t)(c >> 16); q[3] = (uint8_t)(c >> 24);
+                fwrite(q, 1, 4, f);
+            }
+            fclose(f);
+        }
+        fprintf(stderr, "bt3: TEXDUMP %d frame=%u serial=%u tbp=%04x tbw=%u psm=%02x tw=%u th=%u cbp=%04x cpsm=%02x idxsum=%08x palsum=%08x\n",
+                sTexDumpN, (unsigned)sFrame, ft->serial, tbp, tbw, psm, tw, th, cbp, cpsm, sum, psum);
+        fflush(stderr);
+        sTexDumpN++;
+        sTexDumpLeft--;
+    }
+#endif
     return ft;
 }
 
@@ -891,8 +1092,8 @@ static uint32_t vcol(const Vertex *v) {
    logical shift, so negative deltas came out as huge numbers.) Only for palettes whose alphas are all <= 0x80:
    then the result cannot leave 0..255, and at 0x80 the formula is exactly Cs. As a macro so the span loops below
    share it without a call a pixel. */
-#define MENU_BLEND_TEXEL(X, TI) do { \
-    uint32_t bp_ = bl[TI]; \
+#define MENU_BLEND_BP(X, BP) do { \
+    uint32_t bp_ = (BP); \
     uint32_t inv_ = bp_ >> 24; \
     if (inv_ != 128) { /* As != 0 */ \
         uint32_t *cw_ = MENU_DST(X); \
@@ -905,16 +1106,85 @@ static uint32_t vcol(const Vertex *v) {
     } \
 } while (0)
 
+#define MENU_BLEND_TEXEL(X, TI) MENU_BLEND_BP(X, bl[TI])
+
+/* Four texels at once. The menus' pictures are mostly fully opaque (the blend's As is 0x80), and there the
+   result is exactly the palette colour: no destination read and no arithmetic, just four stores. The test is
+   four table loads and three ORs, so a group that is not all opaque costs little more than before. */
+#define MENU_BLEND4(X, T0, T1, T2, T3) do { \
+    uint32_t q0_ = bl[T0], q1_ = bl[T1], q2_ = bl[T2], q3_ = bl[T3]; \
+    uint32_t qt_ = q0_ | q1_ | q2_ | q3_; \
+    if ((qt_ >> 24) == 0) { \
+        *MENU_DST(X) = q0_ | 0x80000000u; \
+        *MENU_DST((X) + 1) = q1_ | 0x80000000u; \
+        *MENU_DST((X) + 2) = q2_ | 0x80000000u; \
+        *MENU_DST((X) + 3) = q3_ | 0x80000000u; \
+        wrote += 4; \
+    } else if (((q0_ & q1_ & q2_ & q3_) >> 24) != 0x80) { \
+        MENU_BLEND_BP(X, q0_); \
+        MENU_BLEND_BP((X) + 1, q1_); \
+        MENU_BLEND_BP((X) + 2, q2_); \
+        MENU_BLEND_BP((X) + 3, q3_); \
+    } \
+} while (0)
+
+/* Eight pixels at once, at one 8-pixel group of the GS's page swizzle. In every page row the words of a group
+   sit at the fixed offsets 0, 1, 4, 5, 8, 9, 12, 13 from the group's base (only the base moves with the row and
+   the group), so the destination is computed once for eight pixels instead of once for each. The menus' pictures
+   are mostly fully opaque, and there the result is exactly the palette colour: eight stores, no destination read,
+   no arithmetic. An all-transparent group (the wide margins) costs the eight table loads and one branch. */
+#define MENU_DST8(C, O, X) (&sVram[((C) + (((uint32_t)(X) >> 6) << 11) + (O)[((uint32_t)(X) & 63u) & ~7u]) & 0xFFFFFu])
+
+#define MENU_BLEND_AT(DP, BP) do {\
+    uint32_t bp_ = (BP);\
+    uint32_t inv_ = bp_ >> 24;\
+    if (inv_ != 128) { /* As != 0 */\
+        uint32_t dv_ = *(DP);\
+        int nr_ = (int)(bp_ & 0xFF) + (((int)(dv_ & 0xFF) * (int)inv_) >> 7);\
+        int ng_ = (int)((bp_ >> 8) & 0xFF) + (((int)((dv_ >> 8) & 0xFF) * (int)inv_) >> 7);\
+        int nb_ = (int)((bp_ >> 16) & 0xFF) + (((int)((dv_ >> 16) & 0xFF) * (int)inv_) >> 7);\
+        *(DP) = (uint32_t)nr_ | (uint32_t)ng_ << 8 | (uint32_t)nb_ << 16 | (uint32_t)(128 - inv_) << 24;\
+        wrote++;\
+    }\
+} while (0)
+#define MENU_BLEND8(D, I0, I1, I2, I3, I4, I5, I6, I7) do {\
+    uint32_t *d_ = (D);\
+    uint32_t q0_ = bl[I0], q1_ = bl[I1], q2_ = bl[I2], q3_ = bl[I3];\
+    uint32_t q4_ = bl[I4], q5_ = bl[I5], q6_ = bl[I6], q7_ = bl[I7];\
+    uint32_t qt_ = q0_ | q1_ | q2_ | q3_ | q4_ | q5_ | q6_ | q7_;\
+    if ((qt_ >> 24) == 0) { /* all eight fully opaque: the palette colours */\
+        d_[0] = q0_ | 0x80000000u;\
+        d_[1] = q1_ | 0x80000000u;\
+        d_[4] = q2_ | 0x80000000u;\
+        d_[5] = q3_ | 0x80000000u;\
+        d_[8] = q4_ | 0x80000000u;\
+        d_[9] = q5_ | 0x80000000u;\
+        d_[12] = q6_ | 0x80000000u;\
+        d_[13] = q7_ | 0x80000000u;\
+        wrote += 8;\
+    } else if (((q0_ & q1_ & q2_ & q3_ & q4_ & q5_ & q6_ & q7_) >> 24) != 0x80) { /* not all transparent */\
+        MENU_BLEND_AT(d_ + 0, q0_);\
+        MENU_BLEND_AT(d_ + 1, q1_);\
+        MENU_BLEND_AT(d_ + 4, q2_);\
+        MENU_BLEND_AT(d_ + 5, q3_);\
+        MENU_BLEND_AT(d_ + 8, q4_);\
+        MENU_BLEND_AT(d_ + 9, q5_);\
+        MENU_BLEND_AT(d_ + 12, q6_);\
+        MENU_BLEND_AT(d_ + 13, q7_);\
+    }\
+} while (0)
 /* The state of a sprite's pixels, hoisted out of draw_sprite_fast so its loop can keep it in registers. */
 typedef struct {
     const uint8_t *idx;
     const uint32_t *pal;
     const uint32_t *bl; /* a white sprite's blend constants (see MenuSpan) */
+    const uint16_t *rowmin, *rowmax; /* per row: the first and last texel that is not fully transparent */
     uint32_t tw, th, twm, thm;
     uint32_t wms, wmt, minu, maxu, minv, maxv;
     uint32_t tfx, tcc, col;
     int white; /* the menus' state: flat white, TFX = 0 with TCC = 1, clamp addressing, no alpha above 0x80 */
     int zwrite;
+    int ufree; /* the sprite's span stays inside the texture's u range (the same on every row) */
     uint32_t zval;
 } SprSpan;
 
@@ -938,22 +1208,72 @@ static __attribute__((noinline)) unsigned sprite_span(const SprSpan *s, uint32_t
            the source alpha, and the blend's constants are already in bl. The depth is not stored: draw_sprite_fast
            only takes states whose depth test always passes, so it would never be read again. */
         int vv = (int)(vf >> 36);
-        int ufree = vv >= 0 && vv < (int)th && (ur >> 36) >= 0 && (ur >> 36) < (int)tw &&
-                    ((ur + ufx * (int64_t)(xb - xa - 1)) >> 36) >= 0 &&
-                    ((ur + ufx * (int64_t)(xb - xa - 1)) >> 36) < (int)tw;
+
+        int ufree = s->ufree && vv >= 0 && vv < (int)th;
 
         if (ufree && ufx == ((int64_t)1 << 36)) {
-            /* A 1:1 copy: u runs with x and v is fixed, so the texture is walked linearly. */
-            uint32_t ti = (uint32_t)vv * tw + (uint32_t)(ur >> 36);
+            /* A 1:1 copy: u runs with x and v is fixed, so the texture is walked linearly. The row's empty
+               margins (the faces' corners) are skipped with two compares. */
+            int lo = 0, hi = (int)twm;
+            int xa0 = xa, u0 = (int)(ur >> 36);
+            uint32_t ti;
 
-            for (x = xa; x < xb; x++) {
+            if (s->rowmin != NULL) {
+                lo = (int)s->rowmin[vv];
+                hi = (int)s->rowmax[vv];
+            }
+            if (lo > hi) {
+                return 0;
+            }
+            if (lo > u0) {
+                xa = xa0 + (lo - u0);
+            }
+            if (hi < u0 + (xb - 1 - xa0)) {
+                xb = xa0 + (hi - u0) + 1;
+            }
+            if (xa >= xb) {
+                return 0;
+            }
+            ti = (uint32_t)vv * tw + (uint32_t)(u0 + (xa - xa0));
+
+            x = xa;
+            for (; x < xb && (x & 7) != 0; x++, ti++) { /* the eight-pixel loop needs x on a group boundary */
                 MENU_BLEND_TEXEL(x, idx[ti]);
-                ti++;
+            }
+            for (; x + 7 < xb; x += 8, ti += 8) {
+                MENU_BLEND8(MENU_DST8(crb, off, x), idx[ti], idx[ti + 1], idx[ti + 2], idx[ti + 3],
+                            idx[ti + 4], idx[ti + 5], idx[ti + 6], idx[ti + 7]);
+            }
+            for (; x < xb; x++, ti++) {
+                MENU_BLEND_TEXEL(x, idx[ti]);
             }
         } else if (ufree) {
-            for (x = xa; x < xb; x++) {
-                MENU_BLEND_TEXEL(x, idx[(uint32_t)vv * tw + (uint32_t)(ur >> 36)]);
-                ur += ufx;
+            uint32_t vb = (uint32_t)vv * tw;
+            /* 16.16 texels: a 32-bit add a pixel instead of a 64-bit one (see menu_span_blend_fast). */
+            int32_t su16 = (int32_t)(ur >> 20), sdu = (int32_t)((ufx + (ufx < 0 ? 0xFFFFF : 0)) >> 20);
+
+            x = xa;
+            for (; x < xb && (x & 7) != 0; x++) {
+                MENU_BLEND_TEXEL(x, idx[vb + ((uint32_t)su16 >> 16)]);
+                su16 += sdu;
+            }
+            for (; x + 7 < xb; x += 8) {
+                uint32_t u0 = (uint32_t)su16 >> 16, u1, u2, u3, u4, u5, u6, u7;
+
+                su16 += sdu; u1 = (uint32_t)su16 >> 16;
+                su16 += sdu; u2 = (uint32_t)su16 >> 16;
+                su16 += sdu; u3 = (uint32_t)su16 >> 16;
+                su16 += sdu; u4 = (uint32_t)su16 >> 16;
+                su16 += sdu; u5 = (uint32_t)su16 >> 16;
+                su16 += sdu; u6 = (uint32_t)su16 >> 16;
+                su16 += sdu; u7 = (uint32_t)su16 >> 16;
+                su16 += sdu;
+                MENU_BLEND8(MENU_DST8(crb, off, x), idx[vb + u0], idx[vb + u1], idx[vb + u2], idx[vb + u3],
+                            idx[vb + u4], idx[vb + u5], idx[vb + u6], idx[vb + u7]);
+            }
+            for (; x < xb; x++) {
+                MENU_BLEND_TEXEL(x, idx[vb + ((uint32_t)su16 >> 16)]);
+                su16 += sdu;
             }
         } else {
             for (x = xa; x < xb; x++) {
@@ -1081,8 +1401,17 @@ static int draw_sprite_fast(Target *sf, int ctx, const Vertex *a, const Vertex *
     }
     {
         uint64_t dt0 = now_ns();
+        uint32_t prevSerial = (uint32_t)sDecodeSerial;
+
         ft = fasttex_get(ctx);
         sProfDecodeNs += now_ns() - dt0;
+#if defined(PORT_PS3)
+        if (ft != NULL && sTexDumpArmed && (int)sFrame == (int)sTexDumpFrame) {
+            fprintf(stderr, "  PRIMTEX prim=%u tex=%u dec=%d\n", sCurPrim, ft->serial,
+                    (int)((uint32_t)sDecodeSerial != prevSerial));
+            fflush(stderr);
+        }
+#endif
     }
     if (ft == NULL) {
         sFastMiss[13]++;
@@ -1144,6 +1473,8 @@ static int draw_sprite_fast(Target *sf, int ctx, const Vertex *a, const Vertex *
         st.idx = ft->idx;
         st.pal = ft->pal;
         st.bl = ft->bl;
+        st.rowmin = ft->rowmin;
+        st.rowmax = ft->rowmax;
         st.tw = tw;
         st.th = th;
         st.twm = tw - 1;
@@ -1160,6 +1491,13 @@ static int draw_sprite_fast(Target *sf, int ctx, const Vertex *a, const Vertex *
         st.white = (col == 0x80808080u && tfx == 0 && tcc == 1 && wms == 1 && wmt == 1 && !ft->alpha_hi);
         st.zwrite = zwrite;
         st.zval = zval;
+        /* u is the same on every row of a sprite: whether the span stays inside the texture is decided once,
+           not again for each of its rows (it was four 64-bit multiplies a row). */
+        st.ufree = (uf >> 36) >= 0 && (uf >> 36) < (int64_t)tw &&
+                   ((uf + ufx * (int64_t)(xb - xa - 1)) >> 36) >= 0 &&
+                   ((uf + ufx * (int64_t)(xb - xa - 1)) >> 36) < (int64_t)tw;
+        {
+        uint64_t sp0 = now_ns();
         for (y = ya; y < yb; y++) {
             uint32_t crb = (fbp + ((uint32_t)y & ~0x1Fu) * fbw) << 6;
             uint32_t zrb = (zbp + ((uint32_t)y & ~0x1Fu) * fbw) << 6;
@@ -1168,6 +1506,8 @@ static int draw_sprite_fast(Target *sf, int ctx, const Vertex *a, const Vertex *
 
             vf = (int64_t)(((double)a->v + (y1 != y0 ? (double)(b->v - a->v) * ((double)y - (double)y0) / ((double)y1 - (double)y0) : 0.0)) * 4294967296.0);
             wrote += sprite_span(&st, crb, zrb, off, offz, xa, xb, ur, vf, ufx);
+        }
+        sProfSprSpanNs += now_ns() - sp0;
         }
         sf->drawn += wrote;
         sPix[3] += wrote;
@@ -1318,6 +1658,7 @@ typedef struct {
     const uint8_t *idx;
     const uint32_t *pal; /* the palette entries: the opaque span's colours */
     const uint32_t *bl;  /* the fast blend's constants: Cs * As >> 7 a channel, 128 - As in the top byte */
+    const uint16_t *rowmin, *rowmax; /* per row: the first and last texel that is not fully transparent */
     uint32_t twlog, twm, thm;
     int repeat;
     int64_t ufx, vfx;
@@ -1401,6 +1742,55 @@ static __attribute__((noinline)) unsigned menu_span_opaque(const MenuSpan *ms, u
 
 #define MENU_BLEND_PIXEL(X, UU, VV) MENU_BLEND_TEXEL(X, idx[((uint32_t)(VV) << twlog) + (uint32_t)(UU)])
 
+/* The first index in [0, n] whose u is past `t` in the span's direction (u falls when du < 0): the binary
+   search that finds where a row's art begins and ends in a span without a 64-bit division (a call to a
+   software routine on the PPU). i = n is the sentinel past the span's last pixel. u is 16.16 texels. */
+static int menu_span_lower16(int32_t u, int32_t du, int n, int32_t t) {
+    int a = 0, b = n;
+
+    while (a < b) {
+        int m = (a + b) >> 1;
+        int32_t um = u + m * du;
+        int past = du > 0 ? um >= t : um <= t;
+
+        if (!past) a = m + 1; else b = m;
+    }
+    return a;
+}
+
+/* Narrows a span to the texels its row actually has: [lo, hi] are the row's first and last non-transparent
+   texel and the rest would write nothing. u runs from u16 at xl, du a pixel. Returns 0 when the span misses the
+   row's art. The bounds are in floor(u): a texel is in the art while lo <= floor(u) <= hi, i.e. lo << 16 <= u <
+   (hi + 1) << 16. */
+static int menu_span_trim(int32_t u16, int32_t du, int xl, int xr, int lo, int hi, int *pxl, int *pxr, int32_t *pu16) {
+    int32_t ua = lo << 16, ub = (hi + 1) << 16; /* ua: the art's first u, ub: the first u past it */
+    int n = xr - xl, i0, i1;
+
+    if (du == 0) {
+        int t = (int)((uint32_t)u16 >> 16);
+
+        if (t < lo || t > hi) return 0;
+        *pxl = xl;
+        *pxr = xr;
+        *pu16 = u16;
+        return 1;
+    }
+    if (du > 0) {
+        i0 = menu_span_lower16(u16, du, n + 1, ua); /* first u in the art */
+        i1 = menu_span_lower16(u16, du, n + 1, ub) - 1; /* last u in it */
+    } else {
+        i0 = menu_span_lower16(u16, du, n + 1, ub - 1); /* first u before its end */
+        i1 = menu_span_lower16(u16, du, n + 1, ua - 1) - 1; /* last u at or past its start */
+    }
+    if (i0 > n) return 0;
+    if (i1 > n) i1 = n;
+    if (i0 > i1) return 0;
+    *pxl = xl + i0;
+    *pxr = xl + i1;
+    *pu16 = u16 + i0 * du;
+    return 1;
+}
+
 /* A menu triangle's span with a palette that has transparent entries but no alpha above 0x80. Four loops: the
    texture repeats (mask), a 1:1 copy (u runs with x, v is fixed: the texture is walked linearly), the span's
    coordinates are all inside the texture (the menus' usual case: no clamp at all), and the general one. The clamp
@@ -1412,16 +1802,75 @@ static __attribute__((noinline)) unsigned menu_span_blend_fast(const MenuSpan *m
     const uint32_t *bl = ms->bl;
     uint32_t twlog = ms->twlog, twm = ms->twm, thm = ms->thm;
     int64_t ufx = ms->ufx, vfx = ms->vfx;
+    /* u is 16.16 texels here: a 32-bit add and shift a pixel instead of a 64-bit one. du rounds the step
+       towards zero, so a span that starts inside the texture cannot leave it at its end. */
+    int32_t u16 = (int32_t)(ur >> 20), du = (int32_t)((ufx + (ufx < 0 ? 0xFFFFF : 0)) >> 20);
     unsigned wrote = 0;
     int x;
 
     if (ms->repeat) {
         if (vfx == 0) {
-            uint32_t vbase = ((uint32_t)(vr >> 36) & thm) << twlog;
+            uint32_t vrow = ((uint32_t)(vr >> 36) & thm);
+            uint32_t vbase = vrow << twlog;
+            int u0 = (int)(u16 >> 16);
+            int lo = (int)ms->rowmin[vrow], hi = (int)ms->rowmax[vrow];
 
-            for (x = xl; x <= xr; x++) {
-                MENU_BLEND_TEXEL(x, idx[vbase + ((uint32_t)(ur >> 36) & twm)]);
-                ur += ufx;
+            if (lo > hi) {
+                return 0; /* every texel of the row is transparent */
+            }
+            if (lo > 0 || hi < (int)twm) { /* the row's art does not fill it: skip the empty margins */
+                int64_t uend = ur + ufx * (int64_t)(xr - xl);
+
+                if (ur >= 0 && uend >= 0 && (ur >> 36) <= (int64_t)twm && (uend >> 36) <= (int64_t)twm &&
+                    !menu_span_trim(u16, du, xl, xr, lo, hi, &xl, &xr, &u16)) {
+                    return 0;
+                }
+                u0 = (int)(u16 >> 16);
+            }
+            sMenuPathSpans[0]++;
+            if (ufx == ((int64_t)1 << 36) && u0 >= 0 && u0 + (xr - xl) <= (int)twm) {
+                /* A repeating texture mapped one texel per pixel, with the span inside one row: no mask needed
+                   (the full-width background layers of the menus). */
+                uint32_t ti = vbase + (uint32_t)u0;
+
+                sMenuPathPix[1] += (unsigned)(xr - xl + 1);
+                sMenuPathSpans[1]++;
+                x = xl;
+                for (; x <= xr && (x & 7) != 0; x++, ti++) { /* the eight-pixel loop needs x on a group boundary */
+                    MENU_BLEND_TEXEL(x, idx[ti]);
+                }
+                for (; x + 7 <= xr; x += 8, ti += 8) {
+                    MENU_BLEND8(MENU_DST8(crb, off, x), idx[ti], idx[ti + 1], idx[ti + 2], idx[ti + 3],
+                        idx[ti + 4], idx[ti + 5], idx[ti + 6], idx[ti + 7]);
+                }
+                for (; x <= xr; x++, ti++) {
+                    MENU_BLEND_TEXEL(x, idx[ti]);
+                }
+                return wrote;
+            }
+            sMenuPathPix[0] += (unsigned)(xr - xl + 1);
+            x = xl;
+            for (; x <= xr && (x & 7) != 0; x++) { /* the eight-pixel loop needs x on a group boundary */
+                MENU_BLEND_TEXEL(x, idx[vbase + (((uint32_t)u16 >> 16) & twm)]);
+                u16 += du;
+            }
+            for (; x + 7 <= xr; x += 8) {
+                uint32_t u0_ = ((uint32_t)u16 >> 16) & twm, u1_, u2_, u3_, u4_, u5_, u6_, u7_;
+
+                u16 += du; u1_ = ((uint32_t)u16 >> 16) & twm;
+                u16 += du; u2_ = ((uint32_t)u16 >> 16) & twm;
+                u16 += du; u3_ = ((uint32_t)u16 >> 16) & twm;
+                u16 += du; u4_ = ((uint32_t)u16 >> 16) & twm;
+                u16 += du; u5_ = ((uint32_t)u16 >> 16) & twm;
+                u16 += du; u6_ = ((uint32_t)u16 >> 16) & twm;
+                u16 += du; u7_ = ((uint32_t)u16 >> 16) & twm;
+                u16 += du;
+                MENU_BLEND8(MENU_DST8(crb, off, x), idx[vbase + u0_], idx[vbase + u1_], idx[vbase + u2_], idx[vbase + u3_],
+                            idx[vbase + u4_], idx[vbase + u5_], idx[vbase + u6_], idx[vbase + u7_]);
+            }
+            for (; x <= xr; x++) {
+                MENU_BLEND_TEXEL(x, idx[vbase + (((uint32_t)u16 >> 16) & twm)]);
+                u16 += du;
             }
         } else {
             for (x = xl; x <= xr; x++) {
@@ -1431,26 +1880,98 @@ static __attribute__((noinline)) unsigned menu_span_blend_fast(const MenuSpan *m
             }
         }
     } else if (uvfree && ufx == ((int64_t)1 << 36) && vfx == 0) {
-        uint32_t ti = ((uint32_t)(vr >> 36) << twlog) + (uint32_t)(ur >> 36);
+        uint32_t vrow = (uint32_t)(vr >> 36);
+        int lo = (int)ms->rowmin[vrow], hi = (int)ms->rowmax[vrow];
+        int xl0 = xl, u0 = (int)(u16 >> 16);
+        uint32_t ti;
 
-        for (x = xl; x <= xr; x++) {
+        if (lo > hi) {
+            return 0;
+        }
+        if (lo > 0 || hi < (int)twm) { /* (a 1:1 copy: the row's texels map straight to x) */
+            int a = xl + (lo - u0), b = xl + (hi - u0);
+
+            if (a > xl) xl = a;
+            if (b < xr) xr = b;
+            if (xl > xr) {
+                return 0;
+            }
+        }
+        ti = (vrow << twlog) + (uint32_t)(u0 + (xl - xl0));
+
+        sMenuPathPix[1] += (unsigned)(xr - xl + 1);
+        sMenuPathSpans[1]++;
+        x = xl;
+        for (; x <= xr && (x & 7) != 0; x++, ti++) {
             MENU_BLEND_TEXEL(x, idx[ti]);
-            ti++;
+        }
+        for (; x + 7 <= xr; x += 8, ti += 8) {
+            MENU_BLEND8(MENU_DST8(crb, off, x), idx[ti], idx[ti + 1], idx[ti + 2], idx[ti + 3],
+                        idx[ti + 4], idx[ti + 5], idx[ti + 6], idx[ti + 7]);
+        }
+        for (; x <= xr; x++, ti++) {
+            MENU_BLEND_TEXEL(x, idx[ti]);
         }
     } else if (uvfree && vfx == 0) {
-        uint32_t vbase = (uint32_t)(vr >> 36) << twlog;
+        uint32_t vrow = (uint32_t)(vr >> 36);
+        uint32_t vbase = vrow << twlog;
+        int lo = (int)ms->rowmin[vrow], hi = (int)ms->rowmax[vrow];
 
-        for (x = xl; x <= xr; x++) {
-            MENU_BLEND_TEXEL(x, idx[vbase + (uint32_t)(ur >> 36)]);
-            ur += ufx;
+        if (lo > hi) {
+            return 0;
+        }
+        if (lo > 0 || hi < (int)twm) { /* skip the row's empty margins */
+            if (!menu_span_trim(u16, du, xl, xr, lo, hi, &xl, &xr, &u16)) {
+                return 0;
+            }
+        }
+        sMenuPathPix[2] += (unsigned)(xr - xl + 1);
+        sMenuPathSpans[2]++;
+        x = xl;
+        for (; x <= xr && (x & 7) != 0; x++) {
+            MENU_BLEND_TEXEL(x, idx[vbase + ((uint32_t)u16 >> 16)]);
+            u16 += du;
+        }
+        for (; x + 7 <= xr; x += 8) {
+            uint32_t u0 = (uint32_t)u16 >> 16, u1, u2, u3, u4, u5, u6, u7;
+
+            u16 += du; u1 = (uint32_t)u16 >> 16;
+            u16 += du; u2 = (uint32_t)u16 >> 16;
+            u16 += du; u3 = (uint32_t)u16 >> 16;
+            u16 += du; u4 = (uint32_t)u16 >> 16;
+            u16 += du; u5 = (uint32_t)u16 >> 16;
+            u16 += du; u6 = (uint32_t)u16 >> 16;
+            u16 += du; u7 = (uint32_t)u16 >> 16;
+            u16 += du;
+            MENU_BLEND8(MENU_DST8(crb, off, x), idx[vbase + u0], idx[vbase + u1], idx[vbase + u2], idx[vbase + u3],
+                        idx[vbase + u4], idx[vbase + u5], idx[vbase + u6], idx[vbase + u7]);
+        }
+        for (; x <= xr; x++) {
+            MENU_BLEND_TEXEL(x, idx[vbase + ((uint32_t)u16 >> 16)]);
+            u16 += du;
         }
     } else if (uvfree) {
-        for (x = xl; x <= xr; x++) {
+        sMenuPathPix[3] += (unsigned)(xr - xl + 1);
+        sMenuPathSpans[3]++;
+        for (x = xl; x + 3 <= xr; x += 4) {
+            int64_t u0 = ur, v0 = vr, u1 = ur + ufx, v1 = vr + vfx;
+            int64_t u2 = u1 + ufx, v2 = v1 + vfx, u3 = u2 + ufx, v3 = v2 + vfx;
+
+            ur = u3 + ufx;
+            vr = v3 + vfx;
+            MENU_BLEND4(x, idx[((uint32_t)(v0 >> 36) << twlog) + (uint32_t)(u0 >> 36)],
+                        idx[((uint32_t)(v1 >> 36) << twlog) + (uint32_t)(u1 >> 36)],
+                        idx[((uint32_t)(v2 >> 36) << twlog) + (uint32_t)(u2 >> 36)],
+                        idx[((uint32_t)(v3 >> 36) << twlog) + (uint32_t)(u3 >> 36)]);
+        }
+        for (; x <= xr; x++) {
             MENU_BLEND_PIXEL(x, (int)(ur >> 36), (int)(vr >> 36));
             ur += ufx;
             vr += vfx;
         }
     } else {
+        sMenuPathPix[4] += (unsigned)(xr - xl + 1);
+        sMenuPathSpans[4]++;
         for (x = xl; x <= xr; x++) {
             int uu = (int)(ur >> 36), vv = (int)(vr >> 36);
 
@@ -1516,8 +2037,17 @@ static int draw_triangle_fast(Target *sf, int ctx, const Vertex *a, const Vertex
     }
     {
         uint64_t dt0 = now_ns();
+        uint32_t prevSerial = (uint32_t)sDecodeSerial;
+
         ft = fasttex_get(ctx);
         sProfDecodeNs += now_ns() - dt0;
+#if defined(PORT_PS3)
+        if (ft != NULL && sTexDumpArmed && (int)sFrame == (int)sTexDumpFrame) {
+            fprintf(stderr, "  PRIMTEX prim=%u tex=%u dec=%d\n", sCurPrim, ft->serial,
+                    (int)((uint32_t)sDecodeSerial != prevSerial));
+            fflush(stderr);
+        }
+#endif
     }
     if (ft == NULL) {
         sFastMiss[6]++;
@@ -1655,6 +2185,8 @@ static int draw_triangle_fast(Target *sf, int ctx, const Vertex *a, const Vertex
         mspan.idx = ft->idx;
         mspan.pal = ft->pal;
         mspan.bl = menu_white ? ft->bl : mbl;
+        mspan.rowmin = ft->rowmin;
+        mspan.rowmax = ft->rowmax;
         mspan.twlog = twlog;
         mspan.twm = (uint32_t)twm;
         mspan.thm = (uint32_t)thm;
@@ -1671,6 +2203,8 @@ static int draw_triangle_fast(Target *sf, int ctx, const Vertex *a, const Vertex
         tri_edge_init(&se0, bx, by, cx, cy, ((int64_t)ya - 1) << 4);
         tri_edge_init(&se1, cx, cy, ax, ay, ((int64_t)ya - 1) << 4);
         tri_edge_init(&se2, ax, ay, bx, by, ((int64_t)ya - 1) << 4);
+        {
+        uint64_t sp0 = now_ns();
         for (y = ya; y <= yb; y++) {
             uint32_t crb = (fbp + ((uint32_t)y & ~0x1Fu) * fbw) << 6;
             uint32_t zrb = (zbp + ((uint32_t)y & ~0x1Fu) * fbw) << 6;
@@ -1785,6 +2319,8 @@ static int draw_triangle_fast(Target *sf, int ctx, const Vertex *a, const Vertex
             }
             zf += zfy; uf += ufy; vf += vfy;
             rf += rfy; rgf += rgy; rbf += rby; raf += ray;
+        }
+        sProfSpanNs += now_ns() - sp0;
         }
         sf->drawn += wrote;
         sPix[3] += wrote;
@@ -1989,11 +2525,6 @@ static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
         int ix = (int)x - (int)ofx, iy = (int)y - (int)ofy;
         v.x = (float)ix / 16.0f;
         v.y = (float)iy / 16.0f;
-#if defined(PORT_PS3)
-        { static unsigned vc = 0; if (vc < 10) { unsigned qx, qy; memcpy(&qx, &v.x, 4); memcpy(&qy, &v.y, 4); vc++;
-          fprintf(stderr, "bt3: vertex frame=%u prim=%02x ctx=%d raw=%u,%u of=%u,%u i=%d,%d -> %08x,%08x kick=%d xyoff=%016llx\n",
-                  sFrame, (unsigned)gs.prim, ctx, x, y, ofx, ofy, ix, iy, qx, qy, kick, (unsigned long long)gs.xyoffset[ctx]); fflush(stderr); } }
-#endif
     }
     v.z = z;
     {   /* a seam's vertex: where it was before the rounding (Port_SeamExact) */
@@ -2032,11 +2563,14 @@ static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
     if ((int)sFrame < sDrawFrom) {
         kick = 0; /* BT3_GS_FROM: uploads and state are processed, nothing is drawn yet */
     }
+    if (kick && gs.vcount >= (type == 6 || type == 1 || type == 2 ? 2 : type == 0 ? 1 : 3)) {
+        sCurPrim++; /* (the number the dump's "prim #" lines and PRIMTEX name) */
+    }
     if (sDumpFrame == (int)sFrame && kick && gs.vcount >= (type == 6 || type == 1 || type == 2 ? 2 : type == 0 ? 1 : 3)) {
         const Vertex *p0 = &gs.vtx[0], *p1 = &gs.vtx[gs.vcount - 1];
-        fprintf(stderr, "  prim %d ctx %d fbp %03x abe %d tme %d fst %d | (%.1f,%.1f)-(%.1f,%.1f) z %08x uv (%d,%d)-(%d,%d) st (%.3f,%.3f) q %.3f "
+        fprintf(stderr, "  prim #%u type %d ctx %d fbp %03x abe %d tme %d fst %d | (%.1f,%.1f)-(%.1f,%.1f) z %08x uv (%d,%d)-(%d,%d) st (%.3f,%.3f) q %.3f "
                         "rgba %02x%02x%02x%02x | tbp %04x psm %02x tw %d th %d cbp %04x | xyoff %d,%d scis %d..%d,%d..%d alpha %llx test %llx frame %llx zbuf %llx\n",
-                type, ctx, (unsigned)(gs.frame[ctx] & 0x1FF), (int)((gs.prim >> 6) & 1), (int)((gs.prim >> 4) & 1), (int)((gs.prim >> 8) & 1),
+                sCurPrim, type, ctx, (unsigned)(gs.frame[ctx] & 0x1FF), (int)((gs.prim >> 6) & 1), (int)((gs.prim >> 4) & 1), (int)((gs.prim >> 8) & 1),
                 p0->x, p0->y, p1->x, p1->y, p1->z, p0->u >> 4, p0->v >> 4, p1->u >> 4, p1->v >> 4, p1->s, p1->t, p1->q, p1->r, p1->g, p1->b, p1->a,
                 (unsigned)(gs.tex0[ctx] & 0x3FFF), (unsigned)((gs.tex0[ctx] >> 20) & 0x3F), 1 << ((gs.tex0[ctx] >> 26) & 15),
                 1 << ((gs.tex0[ctx] >> 30) & 15), (unsigned)((gs.tex0[ctx] >> 37) & 0x3FFF),
@@ -2175,9 +2709,11 @@ typedef struct {
     int valid;
     uint32_t dbp, dbw, dpsm, tx, ty, tw, th, tpos, bytes;
     uint64_t hash, gen;
+    uint32_t changed; /* frames in a row this key was re-sent with different bytes */
 } UpKey;
 #define UPLOAD_SLOTS 512
 static UpKey sUpCache[UPLOAD_SLOTS];
+static uint64_t sUpSeq; /* one per upload: see the hash skip below */
 
 static void transfer_data(const uint8_t *p, uint32_t bytes) {
     uint32_t dbp = (gs.bitbltbuf >> 32) & 0x3FFF, dbw = (gs.bitbltbuf >> 48) & 0x3F, dpsm = (gs.bitbltbuf >> 56) & 0x3F;
@@ -2193,6 +2729,12 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
         return;
     }
 #if defined(PORT_PS3)
+    /* Testing hooks ("dump_arm"/"bg_arm" files in the game directory) are gone: the corruption they were
+       added for is fixed, and probing the files every 15 frames cost three failed sys_fs_open calls a frame
+       on RPCS3 (and a warning line each in its log). */
+    if (sTexDumpArmed && sFrame > sTexDumpFrame) {
+        sTexDumpArmed = 0;
+    }
     ut0 = now_ns();
 #endif
     /* A picture uploaded straight into a display buffer (the movies: page 0, 512 wide, the second buffer 448 lines
@@ -2219,29 +2761,13 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
     }
 #endif
 #if defined(PORT_PS3)
-    /* The menu's 32-bit character/background textures at these pages are never sampled: every drawn triangle
-       and sprite is 8-bit paletted, and the 8-bit textures at the same pages are uploaded afterwards and
-       overwrite them. Skipping these uploads removes 2.3 MB of GS stores a frame (and stops them from
-       invalidating the 8-bit textures' page hashes). */
-    if (dpsm == 0x00 && (dbp == 0x3000 || dbp == 0x2c10)) {
-        uint32_t used = (uint32_t)((uint64_t)bytes * 8u / bits);
-
-        if (gs.tpos < total) {
-            if (used > total - gs.tpos) {
-                used = total - gs.tpos;
-            }
-            gs.tpos += used;
-        }
-        sUpSkipBytes += bytes;
-        sProfUploadNs += now_ns() - ut0;
-        return;
-    }
     {   /* An upload whose bytes are the ones already in GS memory: skip it (and leave the pages' generations
            alone, so the decoded textures of the fast path stay valid). The menus stream the same texture data
            to the same addresses in every frame. */
         uint32_t first, last, slot;
         uint64_t gen;
         UpKey *e;
+        int same_key, skiphash;
 
         upload_page_range(dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th, &first, &last);
         gen = fast_pages_gen(first, last - first + 1);
@@ -2250,12 +2776,29 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
         e = &sUpCache[slot & (UPLOAD_SLOTS - 1)];
         sUpCalls++;
         sUpBytes += bytes;
+        same_key = e->valid && e->dbp == dbp && e->dbw == dbw && e->dpsm == dpsm && e->tx == gs.tx &&
+                   e->ty == gs.ty && e->tw == gs.tw && e->th == gs.th && e->tpos == gs.tpos && e->bytes == bytes;
         /* The movie pictures change every frame, so hashing them (3 MB, 2 ms) only to find them changed is
-           wasted; a value that changes per frame makes the cache miss without reading the data. */
-        h = fbpic ? page_mix((uint64_t)sFrame * 0x9E3779B97F4A7C15ull, bytes) : hash_bytes64(p, bytes);
-        if (e->valid && e->dbp == dbp && e->dbw == dbw && e->dpsm == dpsm && e->tx == gs.tx && e->ty == gs.ty &&
-            e->tw == gs.tw && e->th == gs.th && e->tpos == gs.tpos && e->bytes == bytes) {
-            if (e->hash == h && e->gen == gen) {
+           wasted; a value that changes per frame makes the cache miss without reading the data. The menus
+           stream their background the same way, to the same addresses, so a key that has changed several
+           frames in a row stops being hashed (uploading is always safe; only the chance to skip is lost).
+           Every 32nd frame it is hashed again, so a picture that settles costs nothing but is still caught. */
+        skiphash = !fbpic && same_key && e->changed >= 6 && (sFrame & 31u) != 0;
+        if (skiphash) {
+            /* The bytes change every frame, so the pages' generation has to change with them. A constant here
+               gave every streamed picture the same generation, and the decode cache then drew the first one
+               for all of them (bands of old background, grey faces). Unique per upload, so two pictures sent
+               to the same pages in one frame cannot share a generation either. */
+            h = page_mix(((uint64_t)sFrame << 20) ^ ++sUpSeq, bytes);
+        } else if (fbpic) {
+            h = page_mix((uint64_t)sFrame * 0x9E3779B97F4A7C15ull, bytes);
+        } else {
+            uint64_t ht0 = now_ns();
+            h = hash_bytes64(p, bytes);
+            sProfHashNs += now_ns() - ht0;
+        }
+        if (same_key) {
+            if (!fbpic && !skiphash && e->hash == h && e->gen == gen) { /* (the movies change every frame: see the movie-chunk corruption) */
                 uint32_t used = (uint32_t)((uint64_t)bytes * 8u / bits);
                 if (used > total - gs.tpos) {
                     used = total - gs.tpos;
@@ -2263,6 +2806,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
                 gs.tpos += used;
                 sUpHits++;
                 sUpHitBytes += bytes;
+                e->changed = 0;
                 if (sFrame == 1200 && bytes >= 65536) {
                     fprintf(stderr, "bt3: UPLOAD hit  dbp=%04x dbw=%u psm=%02x tx=%u ty=%u tw=%u th=%u tpos=%u bytes=%u\n",
                             dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th, gs.tpos, bytes);
@@ -2271,8 +2815,11 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
                 sProfUploadNs += now_ns() - ut0;
                 return;
             }
-            if (e->hash != h) {
+            if (skiphash || e->hash != h) {
                 sUpChanged++;
+                if (e->changed < 4096u) {
+                    e->changed++;
+                }
                 if (sFrame == 1200 && bytes >= 65536) {
                     fprintf(stderr, "bt3: UPLOAD chg  dbp=%04x dbw=%u psm=%02x tx=%u ty=%u tw=%u th=%u tpos=%u bytes=%u\n",
                             dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th, gs.tpos, bytes);
@@ -2280,6 +2827,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
                 }
             } else {
                 sUpGen++;
+                e->changed = 0;
                 if (sFrame == 1200 && bytes >= 65536) {
                     fprintf(stderr, "bt3: UPLOAD gen  dbp=%04x dbw=%u psm=%02x tx=%u ty=%u tw=%u th=%u tpos=%u bytes=%u\n",
                             dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th, gs.tpos, bytes);
@@ -2295,6 +2843,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
             }
         }
         e->valid = 0;
+        e->changed = 0;
         e->dbp = dbp;
         e->dbw = dbw;
         e->dpsm = dpsm;
@@ -2308,6 +2857,37 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
         upEntry = e;
         upFirst = first;
         upLast = last;
+    }
+#endif
+#if defined(PORT_PS3)
+    /* The main menu's background: eight 256x128 32-bit picture tiles uploaded to 0x3000, each drawn right
+       after its upload. Dump the game's source bytes, the VRAM before, and (after the write loop) the VRAM
+       after, for the first eight of them: a band that is already in the source means the game's data is
+       wrong, a band only in "after" means the upload is wrong, and a band in "before" that matches the
+       screen means the draw reads the previous tile (a sync problem). */
+    if (sUpDumpArmed && sUpDumpN < 40 && bits == 32 && bytes >= 32768) {
+        char name[96];
+        FILE *fs;
+
+        sUpDumpDbp = dbp;
+        sUpDumpDbw = dbw;
+        sUpDumpPsm = dpsm;
+        sUpDumpTx = gs.tx;
+        sUpDumpTy = gs.ty;
+        sUpDumpTw = gs.tw;
+        sUpDumpTh = gs.th;
+        sUpDumpAfter = 1;
+        snprintf(name, sizeof name, UPDUMP_DIR "tile%02d_src.bin", sUpDumpN);
+        fs = fopen(name, "wb");
+        if (fs != NULL) {
+            fwrite(p, 1, bytes, fs);
+            fclose(fs);
+        }
+        snprintf(name, sizeof name, UPDUMP_DIR "tile%02d_before.bin", sUpDumpN);
+        up_dump_rgba(name, dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th);
+        fprintf(stderr, "bt3: UPDUMP %d dbp=%04x dbw=%u psm=%02x tx=%u ty=%u tw=%u th=%u bytes=%u frame=%u\n",
+                sUpDumpN, dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th, bytes, (unsigned)sFrame);
+        fflush(stderr);
     }
 #endif
     /* The formats textures and palettes come in, a row at a time with the tables (the game uploads the stage's
@@ -2342,10 +2922,38 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
                 const uint16_t *in = sIn32[y & 31];
                 uint32_t base = (dbp + (y >> 5) * 32 * bw) << 6;
                 const uint8_t *q = &p[i * 4];
-                for (j = 0; j < run; j++, x++) {
+
+                j = 0;
+                /* In this format the page's column table pairs pixels: x = 0, 1 lie at words 0, 1, x = 2, 3 at
+                   4, 5, and so on. Move an odd leading pixel alone, then eight source bytes (two words) at a
+                   time with one 64-bit byte swap. */
+                if ((x & 1) && j < run) {
+                    uint32_t v;
+
+                    memcpy(&v, q, 4);
+#if defined(PORT_PS3)
+                    v = __builtin_bswap32(v);
+#endif
+                    sVram[(base + ((x >> 6) << 11) + in[x & 63]) & 0xFFFFF] = v;
+                    j++;
+                    x++;
+                }
+                for (; j + 1 < run; j += 2, x += 2) {
+                    uint64_t v;
+                    uint32_t *dst;
+
+                    memcpy(&v, q + j * 4, 8);
+#if defined(PORT_PS3)
+                    v = __builtin_bswap64(v);
+#endif
+                    dst = &sVram[(base + ((x >> 6) << 11) + in[x & 63]) & 0xFFFFF];
+                    dst[0] = (uint32_t)v;
+                    dst[1] = (uint32_t)(v >> 32);
+                }
+                for (; j < run; j++, x++) {
                     /* The source word is the PS2's (little-endian) 32-bit colour: one load and a byte swap
-                       instead of four byte loads and shifts, which was most of the upload's time (the movie
-                       pictures are 32-bit and go straight into a display buffer). */
+                       instead of four byte loads and shifts (the movie pictures are 32-bit and go straight
+                       into a display buffer). */
                     uint32_t v;
 
                     memcpy(&v, q + j * 4, 4);
@@ -2385,6 +2993,20 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
         }
         vram_rw(dbp, dbw, dpsm, x, y, 1, c);
     }
+#if defined(PORT_PS3)
+    if (sUpDumpAfter) {
+        char name[64];
+        snprintf(name, sizeof name, UPDUMP_DIR "tile%02d_after.bin", sUpDumpN);
+        up_dump_rgba(name, sUpDumpDbp, sUpDumpDbw, sUpDumpPsm, sUpDumpTx, sUpDumpTy, sUpDumpTw, sUpDumpTh);
+        sUpDumpAfter = 0;
+        sUpDumpN++;
+        if (sUpDumpN >= 40) {
+            sUpDumpArmed = 0;
+            fprintf(stderr, "bt3: UPDUMP done\n");
+            fflush(stderr);
+        }
+    }
+#endif
     /* which pages changed: every page the rectangle can touch (pages are 8 KB = 32 blocks) */
     {
         uint32_t first, last;
@@ -3330,6 +3952,14 @@ static void run_chain(uint32_t tadr, int tte) {
     extern void GsGpu_ListStart(void);
 #if defined(PORT_PS3)
     uint64_t t0 = now_ns();
+    {
+        static int once;
+        if (!once) {
+            once = 1;
+            fprintf(stderr, "bt3: BUILD menu8v14 off8bad=%d\n", sOff8Bad);
+            fflush(stderr);
+        }
+    }
     /* test_gs_skip=N: draw and present only every Nth frame, so that menus can be walked through in tests at
        N times the speed (the software rasteriser is the slow part of the PS3 build). Game state is untouched:
        the GS is only a picture device here, and the game never reads the picture back. */
@@ -3419,9 +4049,9 @@ static void chain_end(void) {
 #endif
 #if defined(PORT_PS3)
     {
-        static uint8_t rgb[512 * 448 * 3];
-        extern void Gs_StoreImage(unsigned bp, unsigned w, unsigned h, unsigned char *rgb);
-        extern void Port_Ps3VideoPresent(const uint8_t *rgb, uint32_t width, uint32_t height);
+        static uint32_t frame32[512 * 448] __attribute__((aligned(64)));
+        extern void Gs_StoreImage32(unsigned bp, unsigned w, unsigned h, uint32_t *xrgb);
+        extern void Port_Ps3VideoPresent(const uint32_t *xrgb, uint32_t width, uint32_t height);
         uint64_t fr = gs.frame[0];
         uint32_t fbp = (uint32_t)(fr & 0x1FF);
         uint32_t fbw = (uint32_t)((fr >> 16) & 0x3F);
@@ -3457,16 +4087,17 @@ static void chain_end(void) {
         }
         if (finished && fbw == 8 && fpsm == 0) {
             st0 = now_ns();
-            Gs_StoreImage(fbp * 32, 512, 448, rgb);
+            Gs_StoreImage32(fbp * 32, 512, 448, frame32);
             sProfStoreNs = now_ns() - st0;
             if (sample) {
                 unsigned long long sum = 0; int k;
-                for (k = 0; k < 512 * 448 * 3; k++) sum += rgb[k];
-                fprintf(stderr, "bt3: LIST %u present sum=%llu first=%u,%u,%u\n", sLists, sum, rgb[0], rgb[1], rgb[2]);
+                for (k = 0; k < 512 * 448; k++) sum += frame32[k];
+                fprintf(stderr, "bt3: LIST %u present sum=%llu first=%u,%u,%u\n", sLists, sum,
+                        (frame32[0] >> 16) & 0xFF, (frame32[0] >> 8) & 0xFF, frame32[0] & 0xFF);
                 fflush(stderr);
             }
             st0 = now_ns();
-            Port_Ps3VideoPresent(rgb, 512, 448);
+            Port_Ps3VideoPresent(frame32, 512, 448);
             sProfPresentNs = now_ns() - st0;
         }
     }
@@ -3538,19 +4169,23 @@ static void chain_end(void) {
                 fflush(stderr);
             }
         }
-        fprintf(stderr, "bt3: PROF frame=%u walk=%.1fms raster=%.1fms dec=%.1fms upload=%.1fms store=%.1fms present=%.1fms "
-                        "tri=%.1fms spr=%.1fms menu(t=%u p=%u near=%u col=%08x) "
+        fprintf(stderr, "bt3: PROF frame=%u walk=%.1fms raster=%.1fms dec=%.1fms upload=%.1fms hash=%.1fms store=%.1fms present=%.1fms "
+                        "tri=%.1fms spr=%.1fms span=%.1fms sspan=%.1fms menu(t=%u p=%u near=%u col=%08x) msp(r=%u,%u o=%u,%u f=%u,%u g=%u,%u c=%u,%u) "
                         "vif=%.1fms gif=%.1fms unpack=%.1fms vu=%.1fms "
                         "prims=%u sprites=%u pix(w=%u out=%u) tri(t=%u p=%u f=%u s=%u) spr(f=%u s=%u) tex(4=%u 8=%u 16=%u 32=%u) blend=%u depth=%u alpha=%u mask=%u "
                         "dfunc=%u,%u,%u,%u dwrite=%u tgts=%u,%u,%u,%u,%u miss=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u "
                         "stat(t=%u v=%u d=%u g=%u r=%u vt=%u i=%u) gifit=%u p=%u rl=%u im=%u nop=%u "
-                        "ftx(dec=%u pal=%u hit=%u tex=%u rej=%u,%u,%u,%u,%u) up(calls=%u hits=%u new=%u chg=%u gen=%u bytes=%llu hitbytes=%llu) "
-                        "upfmt(4=%llu 8=%llu 16=%llu 32=%llu big=%u/%llu skip=%llu)\n",
+                        "ftx(dec=%u/%u/%u pal=%u hit=%u tex=%u rej=%u,%u,%u,%u,%u) up(calls=%u hits=%u new=%u chg=%u gen=%u bytes=%llu hitbytes=%llu) "
+                        "upfmt(4=%llu 8=%llu 16=%llu 32=%llu big=%u/%llu)\n",
                 sFrame, (double)sProfWalkNs / 1e6, (double)sProfRasterNs / 1e6, (double)sProfDecodeNs / 1e6,
-                (double)sProfUploadNs / 1e6,
+                (double)sProfUploadNs / 1e6, (double)sProfHashNs / 1e6,
                 (double)sProfStoreNs / 1e6, (double)sProfPresentNs / 1e6,
                 (double)sProfTriNs / 1e6, (double)sProfSprNs / 1e6,
+                (double)sProfSpanNs / 1e6, (double)sProfSprSpanNs / 1e6,
                 sMenuTri, sMenuPix, sMenuNear, sMenuNearCol,
+                sMenuPathPix[0], sMenuPathSpans[0], sMenuPathPix[1], sMenuPathSpans[1],
+                sMenuPathPix[2], sMenuPathSpans[2], sMenuPathPix[3], sMenuPathSpans[3],
+                sMenuPathPix[4], sMenuPathSpans[4],
                 (double)sProfVifNs / 1e6,
                 (double)sProfGifNs / 1e6, (double)sProfUnpackNs / 1e6, (double)gDrawVuNs / 1e6,
                 sProfPrims, sProfSprites,
@@ -3563,13 +4198,13 @@ static void chain_end(void) {
                 sFastMiss[8], sFastMiss[9], sFastMiss[10], sFastMiss[11], sFastMiss[12], sFastMiss[13],
                 sStat[0], sStat[1], sStat[2], sStat[3], sStat[4], sStat[5], sStat[6],
                 sGifIters, sGifPacked, sGifReglist, sGifImage, sGifNop,
-                sFastTexDecodes, sFastTexPals, sFastTexHits, sFastTexTexels, sFastTexReject[0], sFastTexReject[1], sFastTexReject[2],
+                sFastTexDecodes, sFastTexStale, sFastTexFresh, sFastTexPals, sFastTexHits, sFastTexTexels, sFastTexReject[0], sFastTexReject[1], sFastTexReject[2],
                 sFastTexReject[3], sFastTexReject[4],
                 sUpCalls, sUpHits, sUpNew, sUpChanged, sUpGen,
                 (unsigned long long)sUpBytes, (unsigned long long)sUpHitBytes,
                 (unsigned long long)sUpBytesFmt[0], (unsigned long long)sUpBytesFmt[1],
                 (unsigned long long)sUpBytesFmt[2], (unsigned long long)sUpBytesFmt[3],
-                sUpBigCount, (unsigned long long)sUpBigBytes, (unsigned long long)sUpSkipBytes);
+                sUpBigCount, (unsigned long long)sUpBigBytes);
         fflush(stderr);
         fprintf(stderr, "bt3: SPRSTATE test=%llx alpha=%llx zbuf=%llx frame=%llx prim=%llx tex0=%llx clamp=%llx\n",
                 (unsigned long long)sSlow2Test, (unsigned long long)sSlow2Alpha, (unsigned long long)sSlow2Zbuf,
@@ -3592,18 +4227,20 @@ static void chain_end(void) {
     memset(sFastTexReject, 0, sizeof(sFastTexReject));
     sProfBlend = sProfDepth = sProfAlpha = sProfMask = sProfPrims = sProfSprites = sProfDepthWrite = 0;
     sFastTri = sSlowTri = sFastSpr = sSlowSpr = 0;
-    sProfRasterNs = sProfUploadNs = sProfWalkNs = sProfStoreNs = sProfPresentNs = sProfDecodeNs = 0;
+    sProfRasterNs = sProfUploadNs = sProfWalkNs = sProfStoreNs = sProfPresentNs = sProfDecodeNs = sProfHashNs = 0;
     sProfTriNs = sProfSprNs = 0;
+    sProfSpanNs = sProfSprSpanNs = 0;
     sMenuTri = sMenuPix = sMenuNear = 0;
     sProfVifNs = sProfGifNs = sProfUnpackNs = 0;
     sGifIters = sGifPacked = sGifReglist = sGifImage = sGifNop = 0;
-    sFastTexDecodes = sFastTexPals = sFastTexHits = sFastTexTexels = 0;
+    sFastTexDecodes = sFastTexPals = sFastTexHits = sFastTexTexels = sFastTexStale = sFastTexFresh = 0;
+    memset(sMenuPathPix, 0, sizeof(sMenuPathPix));
+    memset(sMenuPathSpans, 0, sizeof(sMenuPathSpans));
     sUpCalls = sUpHits = sUpNew = sUpChanged = sUpGen = 0;
     sUpBytes = sUpHitBytes = 0;
     memset(sUpBytesFmt, 0, sizeof(sUpBytesFmt));
     sUpBigCount = 0;
     sUpBigBytes = 0;
-    sUpSkipBytes = 0;
     memset(sPix, 0, sizeof(sPix));
     memset(sStat, 0, sizeof(sStat));
     sTriTested = sTriPassed = 0;
@@ -3688,5 +4325,32 @@ void Gs_StoreImage(unsigned bp, unsigned w, unsigned h, unsigned char *rgb) {
         }
     } else {
         memset(rgb, 0, (size_t)w * h * 3);
+    }
+}
+
+/* The same picture as XRGB words (0xFFRRGGBB), for the RSX's scaled-image blitter: one 32-bit store a
+   pixel instead of three bytes, and no CPU pass over the frame after this. */
+void Gs_StoreImage32(unsigned bp, unsigned w, unsigned h, uint32_t *xrgb) {
+    unsigned fbp = bp / 0xE00 * 0x70, y0 = bp % 0xE00 / 8, x, y;
+
+    if (w > 512) { w = 512; }
+    if (sGpu || gs_mode() == NULL) {
+        memset(xrgb, 0, (size_t)w * h * 4);
+        return;
+    }
+    /* The frame's own layout, straight from the address tables (see Gs_StoreImage). */
+    if (y0 + h > 448) {
+        memset(xrgb, 0, (size_t)w * h * 4);
+    }
+    for (y = 0; y < h && y0 + y < 448; y++) {
+        const uint16_t *off = sOff32[(y0 + y) & 31];
+        uint32_t rowbase = (((uint32_t)fbp << 5) + ((uint32_t)(y0 + y) & ~0x1Fu) * 8u) << 6;
+
+        for (x = 0; x < w; x++) {
+            uint32_t c = sVram[(rowbase + (((uint32_t)x >> 6) << 11) + off[x & 63]) & 0xFFFFF];
+            /* Same channel order as Gs_StoreImage's PORT_PS3 branch: c's low byte is red. The byte reversal
+               leaves RRGGBBAA, so a shift and an OR give the XRGB word (one reversal instead of six masks). */
+            xrgb[(size_t)y * w + x] = (__builtin_bswap32(c) >> 8) | 0xFF000000u;
+        }
     }
 }

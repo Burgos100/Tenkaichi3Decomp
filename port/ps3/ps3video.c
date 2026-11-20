@@ -1,14 +1,18 @@
 /*
- * Minimal CPU-to-RSX scanout for the software GS path.
+ * CPU-to-RSX scanout for the software GS path.
  *
- * The game still produces an RGB frame in the GS reference renderer; this module
- * scales that frame into an XRGB display buffer and flips it with VSync.
+ * The game still produces an XRGB frame in the GS reference renderer. This module scales
+ * that 512 x 448 picture to the 4:3 rectangle of the display buffer and flips it with
+ * VSync. Scaling on the PPU costs ~3 ms a frame; an RSX blit was tried, but the display
+ * engine cannot read a plain main-memory buffer without an explicit mapping, so the
+ * simple path stays until the buffer is copied into RSX-local memory first.
  */
 #include <malloc.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <rsx/rsx.h>
 #include <sysmodule/sysmodule.h>
 #include <sysutil/video.h>
@@ -24,6 +28,7 @@ static uint8_t sIoBuffer[RSX_IO_SIZE] __attribute__((aligned(1024u * 1024u)));
 static uint32_t *sDisplay[2];
 static uint32_t sWidth, sHeight, sPitch;
 static uint8_t sFront;
+static uint8_t sFlipPending;
 static int sCaptureNext;
 
 void Port_Ps3VideoCaptureNext(void) {
@@ -91,6 +96,8 @@ int Port_Ps3VideoInit(void) {
         }
         memset(sDisplay[i], 0, sPitch * sHeight);
     }
+    sFront = 0;
+    sFlipPending = 0;
     gcmSetFlipMode(GCM_FLIP_VSYNC);
     gcmResetFlipStatus();
     if (gcmSetFlip(sContext, 0) != 0) {
@@ -99,22 +106,23 @@ int Port_Ps3VideoInit(void) {
     }
     rsxFlushBuffer(sContext);
     gcmSetWaitFlip(sContext);
-    gcmResetFlipStatus();
-    sFront = 0;
     return 0;
 }
 
-void Port_Ps3VideoPresent(const uint8_t *rgb, uint32_t width, uint32_t height) {
+/* The picture the game hands us is 512 x 448 (a 4:3 image with non-square pixels). Scale it to the
+   largest 4:3 rectangle of the screen, nearest neighbour, into the back display buffer. The bars are
+   cleared once at init and the blit never touches them again. */
+void Port_Ps3VideoPresent(const uint32_t *xrgb, uint32_t width, uint32_t height) {
     static int sLoggedPresent;
     static int sDumpCount;
     static int sPresentCount;
     uint8_t back;
-    uint32_t x, y, dw, dh, x0, y0;
-    uint32_t xstep, ystep;
+    uint32_t dw, dh, x0, y0, x, y;
+    uint32_t stepX, stepY, sx, sy;
     uint32_t *dst;
 
     if (sContext == NULL) return;
-    if (rgb == NULL || width == 0 || height == 0) return;
+    if (xrgb == NULL || width == 0 || height == 0) return;
     sPresentCount++;
     /* Capture only when the test harness asks for it: an automatic dump of every frame costs more than the
        rest of the frame on RPCS3 (0.65 MB of file I/O and a full-frame checksum). */
@@ -141,16 +149,25 @@ void Port_Ps3VideoPresent(const uint8_t *rgb, uint32_t width, uint32_t height) {
             hdr[34] = (uint8_t)data; hdr[35] = (uint8_t)(data >> 8);
             hdr[36] = (uint8_t)(data >> 16); hdr[37] = (uint8_t)(data >> 24);
             fwrite(hdr, 1, sizeof(hdr), f);
-            for (y = 0; y < height; y++) {
-                const uint8_t *src = rgb + (size_t)(height - 1 - y) * width * 3;
-                uint8_t row[2048];
-                memset(row, 0, stride);
-                for (x = 0; x < width; x++) {
-                    row[x * 3 + 0] = src[x * 3 + 2];
-                    row[x * 3 + 1] = src[x * 3 + 1];
-                    row[x * 3 + 2] = src[x * 3 + 0];
+            {
+                uint32_t by;
+
+                for (by = 0; by < height; by++) {
+                    const uint32_t *src = xrgb + (size_t)(height - 1 - by) * width;
+                    uint8_t row[2048];
+
+                    memset(row, 0, stride);
+                    for (x = 0; x < width; x++) {
+                        uint32_t c = src[x];
+
+                        /* The frame's words are the GS's (red in the low byte), while a BMP stores blue,
+                           green, red: write the low byte first or every dump comes out red/blue swapped. */
+                        row[x * 3 + 0] = (uint8_t)c;
+                        row[x * 3 + 1] = (uint8_t)(c >> 8);
+                        row[x * 3 + 2] = (uint8_t)(c >> 16);
+                    }
+                    fwrite(row, 1, stride, f);
                 }
-                fwrite(row, 1, stride, f);
             }
             fclose(f);
             fprintf(stderr, "bt3-ps3: BMPDUMP %d present=%d %ux%u\n", sDumpCount, sPresentCount,
@@ -161,19 +178,28 @@ void Port_Ps3VideoPresent(const uint8_t *rgb, uint32_t width, uint32_t height) {
     }
     if (!sLoggedPresent) {
         uint64_t sum = 0;
-        size_t n = (size_t)width * height * 3, i;
+        size_t n = (size_t)width * height, i;
         for (i = 0; i < n; i += 97) {
-            sum += rgb[i];
+            sum += xrgb[i];
         }
         fprintf(stderr, "bt3-ps3: first GS frame submitted to RSX (%ux%u, sample sum %llu)\n",
                 (unsigned)width, (unsigned)height, (unsigned long long)sum);
         sLoggedPresent = 1;
     }
-    back = (uint8_t)(sFront ^ 1);
-    dst = sDisplay[back];
 
-    /* The software GS produces 512 x 448; the PS2 displays that as a 4:3 picture (its pixels are not square).
-       Fit it to the screen's height, keeping 4:3, and letterbox/pillarbox the rest in black. */
+    /* Wait on the PPU for the previous flip before touching the buffers again, so a slow frame cannot
+       overwrite a picture the RSX is still putting on screen. */
+    if (sFlipPending) {
+        while (gcmGetFlipStatus() != 0) {
+            usleep(200);
+        }
+        gcmResetFlipStatus();
+        sFlipPending = 0;
+    }
+
+    back = (uint8_t)(sFront ^ 1);
+
+    /* 4:3 fit, letterboxed/pillarboxed in black. */
     dh = sHeight;
     dw = sHeight * 4 / 3;
     if (dw > sWidth) {
@@ -182,41 +208,29 @@ void Port_Ps3VideoPresent(const uint8_t *rgb, uint32_t width, uint32_t height) {
     }
     x0 = (sWidth - dw) / 2;
     y0 = (sHeight - dh) / 2;
-    /* Clear only the bars around the picture: it covers the rest, and clearing the whole 720p buffer was most
-       of the present's time. */
-    if (y0 > 0) {
-        memset(dst, 0, (size_t)sPitch * y0);
-    }
-    if (y0 + dh < sHeight) {
-        memset(dst + (size_t)(y0 + dh) * (sPitch / 4), 0, (size_t)sPitch * (sHeight - y0 - dh));
-    }
-    if (x0 > 0 || x0 + dw < sWidth) {
-        for (y = 0; y < dh; y++) {
-            uint32_t *row = dst + (size_t)(y0 + y) * (sPitch / 4);
 
-            if (x0 > 0) {
-                memset(row, 0, (size_t)x0 * 4);
-            }
-            if (x0 + dw < sWidth) {
-                memset(row + x0 + dw, 0, (size_t)(sWidth - x0 - dw) * 4);
-            }
-        }
-    }
-    xstep = (width << 16) / dw;
-    ystep = (height << 16) / dh;
+    /* Fixed-point nearest-neighbour steps keep the inner loop free of divides. */
+    stepX = (uint32_t)(((uint64_t)width << 16) / dw);
+    stepY = (uint32_t)(((uint64_t)height << 16) / dh);
+    dst = sDisplay[back] + (size_t)y0 * (sPitch / 4) + x0;
+    sy = 0;
     for (y = 0; y < dh; y++) {
-        const uint8_t *src = rgb + (size_t)((y * ystep) >> 16) * width * 3;
-        uint32_t *out = dst + (size_t)(y0 + y) * (sPitch / 4) + x0;
-        uint32_t sx = 0;
-        for (x = 0; x < dw; x++, sx += xstep) {
-            const uint8_t *p = src + ((sx >> 16) * 3);
-            out[x] = 0xff000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+        const uint32_t *src = xrgb + (size_t)(sy >> 16) * width;
+        uint32_t *row = dst + (size_t)y * (sPitch / 4);
+
+        sx = 0;
+        for (x = 0; x < dw; x++) {
+            row[x] = src[sx >> 16];
+            sx += stepX;
         }
+        sy += stepY;
     }
 
-    if (gcmSetFlip(sContext, back) != 0) return;
+    if (gcmSetFlip(sContext, back) != 0) {
+        return;
+    }
     rsxFlushBuffer(sContext);
     gcmSetWaitFlip(sContext);
-    gcmResetFlipStatus();
+    sFlipPending = 1;
     sFront = back;
 }
