@@ -519,7 +519,8 @@ typedef struct {
     uint16_t *rowmin, *rowmax; /* per row: the first and last texel that is not fully transparent (lo > hi: none) */
     uint32_t bufOff, bufSize;
     uint32_t pal[256];
-    uint32_t bl[256]; /* the blend's constants per entry: Cs * As >> 7 per channel, and 128 - As in the top byte */
+    uint32_t bl[256]; /* the blend's constants per entry: Cs * As >> 7 per channel, and 128 - As in the top byte
+                         (As above 1.0 keeps the entry's colour there; see fasttex_palette) */
 } FastTex;
 static FastTex sFastTex[FASTTEX_SLOTS];
 static int sFastTexNext;
@@ -651,10 +652,13 @@ static void fasttex_palette(FastTex *ft) {
             uint32_t c = ft->pal[i], a = c >> 24;
 
             if (a > 0x80) {
-                a = 0x80;
+                /* Alpha above 1.0: the blend saturates, so the pre-multiplied form cannot be used. The entry
+                   keeps its colour, and the span blends (Cs - Cd) * As >> 7 + Cd and clamps (MENU_BLEND_BP). */
+                ft->bl[i] = (c & 0xFFFFFFu) | ((uint32_t)(128 - (int)a) << 24);
+            } else {
+                ft->bl[i] = ((c & 0xFF) * a >> 7) | ((((c >> 8) & 0xFF) * a >> 7) << 8) |
+                            ((((c >> 16) & 0xFF) * a >> 7) << 16) | ((128 - a) << 24);
             }
-            ft->bl[i] = ((c & 0xFF) * a >> 7) | ((((c >> 8) & 0xFF) * a >> 7) << 8) |
-                        ((((c >> 16) & 0xFF) * a >> 7) << 16) | ((128 - a) << 24);
         }
     }
     fasttex_rows(ft);
@@ -1098,9 +1102,21 @@ static uint32_t vcol(const Vertex *v) {
     if (inv_ != 128) { /* As != 0 */ \
         uint32_t *cw_ = MENU_DST(X); \
         uint32_t d_ = *cw_; \
-        int nr_ = (int)(bp_ & 0xFF) + (((int)(d_ & 0xFF) * (int)inv_) >> 7); \
-        int ng_ = (int)((bp_ >> 8) & 0xFF) + (((int)((d_ >> 8) & 0xFF) * (int)inv_) >> 7); \
-        int nb_ = (int)((bp_ >> 16) & 0xFF) + (((int)((d_ >> 16) & 0xFF) * (int)inv_) >> 7); \
+        int nr_, ng_, nb_; \
+        if (inv_ <= 0x80) { /* As <= 1.0: the pre-multiplied constants, which cannot leave 0..255 */ \
+            nr_ = (int)(bp_ & 0xFF) + (((int)(d_ & 0xFF) * (int)inv_) >> 7); \
+            ng_ = (int)((bp_ >> 8) & 0xFF) + (((int)((d_ >> 8) & 0xFF) * (int)inv_) >> 7); \
+            nb_ = (int)((bp_ >> 16) & 0xFF) + (((int)((d_ >> 16) & 0xFF) * (int)inv_) >> 7); \
+        } else { /* As > 1.0: the entry's colour, the subtraction form and a clamp (the GS saturates) */ \
+            int a_ = (int)(uint8_t)(128 - inv_); \
+            int dr_ = (int)(d_ & 0xFF), dg_ = (int)((d_ >> 8) & 0xFF), db_ = (int)((d_ >> 16) & 0xFF); \
+            nr_ = (((int)(bp_ & 0xFF) - dr_) * a_ >> 7) + dr_; \
+            ng_ = (((int)((bp_ >> 8) & 0xFF) - dg_) * a_ >> 7) + dg_; \
+            nb_ = (((int)((bp_ >> 16) & 0xFF) - db_) * a_ >> 7) + db_; \
+            nr_ = nr_ < 0 ? 0 : nr_ > 255 ? 255 : nr_; \
+            ng_ = ng_ < 0 ? 0 : ng_ > 255 ? 255 : ng_; \
+            nb_ = nb_ < 0 ? 0 : nb_ > 255 ? 255 : nb_; \
+        } \
         *cw_ = (uint32_t)nr_ | (uint32_t)ng_ << 8 | (uint32_t)nb_ << 16 | (uint32_t)(128 - inv_) << 24; \
         wrote++; \
     } \
@@ -1139,11 +1155,24 @@ static uint32_t vcol(const Vertex *v) {
     uint32_t bp_ = (BP);\
     uint32_t inv_ = bp_ >> 24;\
     if (inv_ != 128) { /* As != 0 */\
-        uint32_t dv_ = *(DP);\
-        int nr_ = (int)(bp_ & 0xFF) + (((int)(dv_ & 0xFF) * (int)inv_) >> 7);\
-        int ng_ = (int)((bp_ >> 8) & 0xFF) + (((int)((dv_ >> 8) & 0xFF) * (int)inv_) >> 7);\
-        int nb_ = (int)((bp_ >> 16) & 0xFF) + (((int)((dv_ >> 16) & 0xFF) * (int)inv_) >> 7);\
-        *(DP) = (uint32_t)nr_ | (uint32_t)ng_ << 8 | (uint32_t)nb_ << 16 | (uint32_t)(128 - inv_) << 24;\
+        uint32_t *dp_ = (DP);\
+        uint32_t dv_ = *dp_;\
+        int nr_, ng_, nb_;\
+        if (inv_ <= 0x80) {\
+            nr_ = (int)(bp_ & 0xFF) + (((int)(dv_ & 0xFF) * (int)inv_) >> 7);\
+            ng_ = (int)((bp_ >> 8) & 0xFF) + (((int)((dv_ >> 8) & 0xFF) * (int)inv_) >> 7);\
+            nb_ = (int)((bp_ >> 16) & 0xFF) + (((int)((dv_ >> 16) & 0xFF) * (int)inv_) >> 7);\
+        } else {\
+            int a_ = (int)(uint8_t)(128 - inv_);\
+            int dr_ = (int)(dv_ & 0xFF), dg_ = (int)((dv_ >> 8) & 0xFF), db_ = (int)((dv_ >> 16) & 0xFF);\
+            nr_ = (((int)(bp_ & 0xFF) - dr_) * a_ >> 7) + dr_;\
+            ng_ = (((int)((bp_ >> 8) & 0xFF) - dg_) * a_ >> 7) + dg_;\
+            nb_ = (((int)((bp_ >> 16) & 0xFF) - db_) * a_ >> 7) + db_;\
+            nr_ = nr_ < 0 ? 0 : nr_ > 255 ? 255 : nr_;\
+            ng_ = ng_ < 0 ? 0 : ng_ > 255 ? 255 : ng_;\
+            nb_ = nb_ < 0 ? 0 : nb_ > 255 ? 255 : nb_;\
+        }\
+        *dp_ = (uint32_t)nr_ | (uint32_t)ng_ << 8 | (uint32_t)nb_ << 16 | (uint32_t)(128 - inv_) << 24;\
         wrote++;\
     }\
 } while (0)
@@ -1182,7 +1211,8 @@ typedef struct {
     uint32_t tw, th, twm, thm;
     uint32_t wms, wmt, minu, maxu, minv, maxv;
     uint32_t tfx, tcc, col;
-    int white; /* the menus' state: flat white, TFX = 0 with TCC = 1, clamp addressing, no alpha above 0x80 */
+    int white; /* the menus' state: flat white, TFX = 0 with TCC = 1, clamp addressing (alphas above 0x80 blend
+                  with the subtraction form and a clamp) */
     int zwrite;
     int ufree; /* the sprite's span stays inside the texture's u range (the same on every row) */
     uint32_t zval;
@@ -1488,7 +1518,7 @@ static int draw_sprite_fast(Target *sf, int ctx, const Vertex *a, const Vertex *
         st.tfx = tfx;
         st.tcc = tcc;
         st.col = col;
-        st.white = (col == 0x80808080u && tfx == 0 && tcc == 1 && wms == 1 && wmt == 1 && !ft->alpha_hi);
+        st.white = (col == 0x80808080u && tfx == 0 && tcc == 1 && wms == 1 && wmt == 1);
         st.zwrite = zwrite;
         st.zval = zval;
         /* u is the same on every row of a sprite: whether the span stays inside the texture is decided once,
@@ -1515,6 +1545,119 @@ static int draw_sprite_fast(Target *sf, int ctx, const Vertex *a, const Vertex *
     return 1;
 }
 
+/* A sprite with no texture and the plain "Cs * As + Cd * (1 - As)" blend: the fades' full-screen rectangles.
+   The state checks and the page layout are the fast sprite path's; the colour is flat, so a pixel is a palette-
+   free blend and a store (eight of them share one page group). */
+static int draw_sprite_fill(Target *sf, int ctx, const Vertex *a, const Vertex *b) {
+    static const uint8_t grp[8] = {0, 1, 4, 5, 8, 9, 12, 13};
+    uint64_t test = gs.test[ctx], zb = gs.zbuf[ctx], pr = gs.prim, fr = gs.frame[ctx], al = gs.alpha[ctx],
+             sc = gs.scissor[ctx];
+    uint32_t fbp, fbw, zbp, zval, col, sa, inv, cr, cg, cb;
+    int zwrite;
+    float x0, x1, y0, y1;
+    int xa, xb, ya, yb, x, y;
+    unsigned wrote = 0;
+
+    if ((pr >> 4) & 1) return 0; /* textured: draw_sprite_fast */
+    if (((pr >> 5) & 1) || !((pr >> 6) & 1) || al != 0x44) return 0;
+    if ((uint32_t)((fr >> 24) & 0x3F) != 0 || (fr >> 32) != 0) return 0;
+    if (test & 1) return 0;
+    if ((test >> 16) & 1) {
+        if (((test >> 17) & 3) != 1) return 0;
+        if ((0x30 | (uint32_t)((zb >> 24) & 15)) != 0x31) return 0;
+        zwrite = ((zb >> 32) & 1) == 0;
+    } else {
+        zwrite = 0;
+    }
+    col = vcol(b);
+    sa = col >> 24;
+    if (sa == 0 || sa > 0x80) return 0;
+    inv = 128 - sa;
+    cr = ((col & 0xFF) * sa) >> 7;
+    cg = (((col >> 8) & 0xFF) * sa) >> 7;
+    cb = (((col >> 16) & 0xFF) * sa) >> 7;
+
+    x0 = a->x; x1 = b->x; y0 = a->y; y1 = b->y;
+    if (x0 > x1) {
+        const Vertex *t = a;
+        a = b;
+        b = t;
+        x0 = a->x;
+        x1 = b->x;
+    }
+    xa = (int)(x0 + 0.9375f);
+    xb = (int)(x1 + 0.9375f);
+    if (y0 <= y1) {
+        ya = (int)(y0 + 0.9375f);
+        yb = (int)(y1 + 0.9375f);
+    } else {
+        ya = (int)(y1 + 0.9375f);
+        yb = (int)(y0 + 0.9375f);
+    }
+    {
+        int sx0 = (int)(sc & 0x7FF), sx1 = (int)((sc >> 16) & 0x7FF);
+        int sy0 = (int)((sc >> 32) & 0x7FF), sy1 = (int)((sc >> 48) & 0x7FF);
+        if (xa < sx0) xa = sx0;
+        if (xb > sx1 + 1) xb = sx1 + 1;
+        if (ya < sy0) ya = sy0;
+        if (yb > sy1 + 1) yb = sy1 + 1;
+        if (xa < 0) xa = 0;
+        if (xb > SURF_W) xb = SURF_W;
+        if (ya < 0) ya = 0;
+        if (yb > SURF_H) yb = SURF_H;
+        if (xa >= xb || ya >= yb) return 1;
+    }
+    fbp = (uint32_t)(fr & 0x1FF) << 5;
+    fbw = (uint32_t)((fr >> 16) & 0x3F);
+    zbp = (uint32_t)(zb & 0x1FF) << 5;
+    zval = b->z;
+    if (zval > 0xFFFFFFu) zval = 0xFFFFFFu; /* the accepted depth format is 24-bit */
+    for (y = ya; y < yb; y++) {
+        const uint16_t *off = sOff32[y & 31], *offz = sOff32Z[y & 31];
+        uint32_t crb = (fbp + ((uint32_t)y & ~0x1Fu) * fbw) << 6;
+        uint32_t zrb = (zbp + ((uint32_t)y & ~0x1Fu) * fbw) << 6;
+
+        for (x = xa; x < xb; ) {
+            if ((x & 7) == 0 && x + 7 < xb) {
+                uint32_t *d = &sVram[(crb + (((uint32_t)x >> 6) << 11) + off[(uint32_t)x & 56u]) & 0xFFFFF];
+                unsigned k;
+
+                for (k = 0; k < 8; k++) {
+                    uint32_t *dp = d + grp[k];
+                    uint32_t dv = *dp;
+                    uint32_t nr = cr + (((dv & 0xFF) * inv) >> 7);
+                    uint32_t ng = cg + ((((dv >> 8) & 0xFF) * inv) >> 7);
+                    uint32_t nb = cb + ((((dv >> 16) & 0xFF) * inv) >> 7);
+
+                    *dp = nr | ng << 8 | nb << 16 | sa << 24;
+                    if (zwrite) {
+                        uint32_t xx = (uint32_t)(x + (int)k);
+                        sVram[(zrb + ((xx >> 6) << 11) + offz[xx & 63]) & 0xFFFFF] = zval;
+                    }
+                }
+                x += 8;
+                wrote += 8;
+            } else {
+                uint32_t *dp = &sVram[(crb + (((uint32_t)x >> 6) << 11) + off[(uint32_t)x & 63]) & 0xFFFFF];
+                uint32_t dv = *dp;
+                uint32_t nr = cr + (((dv & 0xFF) * inv) >> 7);
+                uint32_t ng = cg + ((((dv >> 8) & 0xFF) * inv) >> 7);
+                uint32_t nb = cb + ((((dv >> 16) & 0xFF) * inv) >> 7);
+
+                *dp = nr | ng << 8 | nb << 16 | sa << 24;
+                if (zwrite) {
+                    sVram[(zrb + (((uint32_t)x >> 6) << 11) + offz[(uint32_t)x & 63]) & 0xFFFFF] = zval;
+                }
+                x++;
+                wrote++;
+            }
+        }
+    }
+    sf->drawn += wrote;
+    sPix[3] += wrote;
+    return 1;
+}
+
 static void draw_sprite(Target *sf, int ctx, const Vertex *a, const Vertex *b) {
     float x0 = a->x, x1 = b->x, y0 = a->y, y1 = b->y;
     int xa, xb, ya, yb, x, y;
@@ -1535,7 +1678,7 @@ static void draw_sprite(Target *sf, int ctx, const Vertex *a, const Vertex *b) {
     if (sf >= sTargets && sf < sTargets + 16) sProfTarget[sf - sTargets]++;
 #endif
 #if defined(PORT_PS3)
-    if (draw_sprite_fast(sf, ctx, a, b)) {
+    if (draw_sprite_fast(sf, ctx, a, b) || draw_sprite_fill(sf, ctx, a, b)) {
         uint64_t dt = now_ns() - rt0;
         sFastSpr++;
         sProfRasterNs += dt;
