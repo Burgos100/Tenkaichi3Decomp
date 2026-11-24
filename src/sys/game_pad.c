@@ -85,14 +85,21 @@ void Pad_UpdateGameButtons(s32 pad) {
 
 #if defined(PORT_PS3)
     {
-        /* No player is present: the title and the card dialogs drive themselves (Port_TitleAutoButtons,
-           Port_AutoPadButtons). One 1-frame pulse every 20 frames, so every screen is seen and each press is a
-           new one. Only pad 0 owns the pulse counter: pad 1 must not reset it every frame. */
+        /* Automated tests only (test_autopilot=1): the title and the card dialogs drive themselves
+           (Port_TitleAutoButtons, Port_AutoPadButtons). A normal run has a player at the pad, so this is off by
+           default; otherwise the harness presses Start/Cross for the player and skips the logos and intro. One
+           1-frame pulse every 6 frames, so every screen is seen and each press is a new one. Only pad 0 owns the
+           pulse counter: pad 1 must not reset it every frame. */
+        extern int Port_Setting(const char *name, int def);
         extern u32 Port_TitleAutoButtons(void);
         extern u32 Port_AutoPadButtons(void);
+        static int sAutoPilot = -1;
         static u32 sAutoTick;
         u32 autoBtn;
-        if (pad == 0) {
+        if (sAutoPilot < 0) {
+            sAutoPilot = Port_Setting("test_autopilot", 0);
+        }
+        if (sAutoPilot && pad == 0) {
             autoBtn = Port_TitleAutoButtons();
             if (autoBtn == 0) {
                 autoBtn = Port_AutoPadButtons();

@@ -27,6 +27,15 @@
 static int sPadOn;      /* 0 not yet started, -1 libpad refused, 1 running */
 static unsigned sKnown; /* which ports were connected last read (bit per port) */
 static int sSmallMotor[MAX_PADS], sLargeMotor[MAX_PADS];
+/* libpad zero-fills padData when the pad has no new input (len == 0). Keep the last real frame per port:
+   a zero-filled frame would put the sticks at 0 (full up-left) and make the game's menus move by themselves. */
+static unsigned char sLast[PD_PORTS][18];
+
+static void pad_idle(unsigned char *data) {
+    memset(data, 0, 18);
+    data[0] = 0xFF; data[1] = 0xFF;
+    data[2] = data[3] = data[4] = data[5] = 0x80;
+}
 
 static int pads_on(void) {
     if (sPadOn != 0) {
@@ -57,10 +66,17 @@ int Port_PadRead(int socket, unsigned char *data) {
         ioPadClearBuf(socket);                 /* drop what was in the buffer before the pad connected */
         ioPadSetPortSetting(socket, 3);        /* 1=pressure on, 2=sensors on: the game reads the pressure */
         sSmallMotor[socket] = sLargeMotor[socket] = 0; /* a new motor starts still */
+        pad_idle(sLast[socket]);               /* until the pad reports its first real frame */
     }
+    memset(&d, 0, sizeof(d));
     if (ioPadGetData(socket, &d) != 0) {
         sKnown &= ~(1u << socket); /* gone or failing: idle again */
         return 0;
+    }
+    if (d.len == 0) {
+        /* No new input: the frame is still the last one the pad reported. */
+        memcpy(data, sLast[socket], 18);
+        return 18;
     }
     {
         const unsigned char *in = (const unsigned char *)&d;
@@ -74,6 +90,7 @@ int Port_PadRead(int socket, unsigned char *data) {
             data[6 + i] = in[21 + i * 2];
         }
     }
+    memcpy(sLast[socket], data, 18);
     (void)sSmallMotor;
     return 18;
 }
