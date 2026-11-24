@@ -4354,3 +4354,17 @@ void Gs_StoreImage32(unsigned bp, unsigned w, unsigned h, uint32_t *xrgb) {
         }
     }
 }
+
+#if defined(PORT_PS3)
+/* Presents a movie picture the game uploaded on the GIF channel. A movie's uploads are not part of a VIF1
+   display list, so chain_end (which presents menus and fights) never sees them: the movie player calls this
+   after its upload. `page` is the 8 KB frame-buffer page the upload wrote (0 or 112, see Movie_Run). */
+void Gs_Ps3PresentPage(unsigned page) {
+    static uint32_t frame32[512 * 448] __attribute__((aligned(64)));
+    extern void Port_Ps3VideoPresent(const uint32_t *xrgb, uint32_t width, uint32_t height);
+
+    Gs_StoreImage32(page * 32, 512, 448, frame32);
+    Port_Ps3VideoPresent(frame32, 512, 448);
+}
+#endif
+

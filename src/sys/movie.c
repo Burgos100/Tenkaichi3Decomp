@@ -15,6 +15,8 @@ extern void *memcpy(void *dst, const void *src, u32 n);
 extern void Port_StageTrace(const char *what);
 extern void Port_StageTracePtr(const char *what, const void *ptr);
 extern void Port_StageTraceInt(const char *what, long value);
+extern void Gs_Ps3PresentPage(unsigned page);
+extern u64 Port_TimerNowUs(void);
 #endif
 
 /* libmpeg */
@@ -310,6 +312,8 @@ void Movie_Run(void) {
     s32 skip = 0;
 #if defined(PORT_PS3)
     s32 traceFrame = 0;
+    u64 movieStartUs;
+    u64 movieNextUs;
     Port_StageTrace("Movie_Run: begin");
 #endif
 
@@ -327,6 +331,9 @@ void Movie_Run(void) {
     Movie_FillBufs();
     sceGsSyncV(0);
     Timer_Start(0);
+#if defined(PORT_PS3)
+    movieStartUs = Port_TimerNowUs();
+#endif
     m->audioOn = 1;
     Adx_Resume(ADX_CH_BGM);
     while (!sceMpegIsEnd(mp)) {
@@ -355,9 +362,19 @@ void Movie_Run(void) {
         if (traceFrame == 0) { Port_StageTrace("Movie_Run: first GetPicture done"); }
 #endif
         sceGsSyncPath(0, 0);
-        MovieTag_Send(gGfx.field ? m->tags[0] : m->tags[1]);
-        sceGsSyncPath(0, 0);
-        Dma_Flush();
+        {
+            u32 *tag = gGfx.field ? m->tags[0] : m->tags[1];
+
+            MovieTag_Send(tag);
+            sceGsSyncPath(0, 0);
+            Dma_Flush();
+#if defined(PORT_PS3)
+            /* The upload ran on the GIF channel, not in a VIF1 list, so chain_end has not shown it: show the page
+               it wrote now. tags[0] writes at y = 0 (page 0), tags[1] at y = 448 (page 112). */
+            Gs_Ps3PresentPage(tag == m->tags[0] ? 0 : 112);
+            if (traceFrame == 0) { Port_StageTrace("Movie_Run: first present done"); }
+#endif
+        }
         do {
             if (!(Timer_GetFrames(0) < MOVIE_FRAME_FIELDS)) {
                 break;
@@ -366,8 +383,18 @@ void Movie_Run(void) {
                 Movie_ReadAhead(gMovieTagIdle);
             }
         } while (Movie_FindBuf(0) != NULL);
+#if defined(PORT_PS3)
+        if (traceFrame == 0) { Port_StageTrace("Movie_Run: first pacing done"); }
+#endif
         Gfx_EndFrame(2);
 #if defined(PORT_PS3)
+        if (traceFrame == 0) { Port_StageTrace("Movie_Run: first EndFrame done"); }
+        /* The PSS runs at 30 pictures a second (the two blanks Gfx_EndFrame asks for), but this port's blanks
+           do not wait, so keep the pictures on that clock here: the sound, which plays in real time, is the
+           reference the player follows. A picture slower than its slot is shown at once (the clock catches up). */
+        movieNextUs = movieStartUs + (u64)(traceFrame + 1) * 33333ull;
+        while (Port_TimerNowUs() < movieNextUs) {
+        }
         traceFrame++;
 #endif
     }
