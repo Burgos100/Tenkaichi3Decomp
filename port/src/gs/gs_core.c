@@ -3715,7 +3715,8 @@ void Port_GsGifChannel(uint32_t addr, uint32_t qwc, int chain) {
     }
     for (guard = 0; guard < 100000; guard++) {
         const uint32_t *tag = (const uint32_t *)gs_dma_ptr(addr);
-        uint32_t n = tag[0] & 0xFFFF, id = (tag[0] >> 28) & 7, ref = tag[1];
+        uint64_t t = *(const uint64_t *)tag; /* one 64-bit store by the builder: native order on both hosts */
+        uint32_t n = (uint32_t)(t & 0xFFFF), id = (uint32_t)((t >> 28) & 7), ref = (uint32_t)(t >> 32);
 
         if (id == 0 || id == 3 || id == 4) {
             Gs_Gif((const uint8_t *)gs_dma_ptr(ref), n, 0);

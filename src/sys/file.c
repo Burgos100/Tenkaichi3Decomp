@@ -237,6 +237,10 @@ void File_Init(void) {
     ADXF_LoadPartitionNw(1, "pzs3us1.afs", NULL, NULL);
     Port_StageTrace("File_Init: initializing request queue");
     File_InitRequests();
+    /* The PS3 path does not go through File_InitAdx, which is where the PS2 build registers the vblank
+       handler. Without it gVsyncCount never advances and Gfx_EndFrame(2) (the movie player) spins forever;
+       the menus use Gfx_EndFrame(1), which waits at most once and so never noticed. */
+    Vsync_InstallHandler();
     Port_StageTrace("File_Init: ready");
 #else
     File_InitAdx();

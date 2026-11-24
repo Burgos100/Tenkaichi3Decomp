@@ -142,20 +142,23 @@ void MovieTag_SetDmaTag(u64 *p, s32 spr, s32 addr, s32 irq, s32 id, s32 pce, s32
          ((u64)(u32)pce << 26) | (u64)(u32)qwc;
 }
 
-/* Writes one GIF tag. */
+/* Writes one GIF tag. The two words of the tag's first quadword are one 64-bit value: storing them as two
+   halves breaks on the PS3's big-endian PPU, where the port's GIF parser reads the tag natively. */
 void MovieTag_SetGifTag(u32 *p, u64 regs, s32 nreg, s32 flg, s32 prim, s32 pre, s32 eop, s32 nloop) {
-    p[0] = (eop << 15) | nloop;
-    p[1] = (pre << 14) | (prim << 15) | (flg << 26) | (nreg << 28);
-    p[2] = regs & 0xFFFFFFFF;
-    p[3] = regs >> 32;
+    u64 *q = (u64 *)p;
+    u64 lo = (u64)(u32)(((u32)eop << 15) | (u32)nloop);
+    u64 hi = (u64)(u32)(((u32)pre << 14) | ((u32)prim << 15) | ((u32)flg << 26) | ((u32)nreg << 28));
+
+    q[0] = lo | (hi << 32);
+    q[1] = regs;
 }
 
 /* Writes one A+D quadword: a GS register value and the register number. */
 void MovieTag_SetReg(u32 *p, s32 reg, u64 value) {
-    p[2] = reg;
-    p[1] = value >> 32;
-    p[0] = value & 0xFFFFFFFF;
-    p[3] = 0;
+    u64 *q = (u64 *)p;
+
+    q[0] = value;
+    q[1] = (u64)(u32)reg;
 }
 
 /* Writes BITBLTBUF: destination buffer pointer, width and pixel format. */
@@ -178,15 +181,20 @@ void MovieTag_SetTrxDir(u32 *p, s32 dir) {
     MovieTag_SetReg(p, 0x53, (u64)(u32)dir);
 }
 
-/* Starts an upload chain on the GIF DMA channel without waiting for it. */
+/* Starts an upload chain on the GIF DMA channel. On the port a transfer runs when the channel register is read
+   (plat_gs.c): read it once to finish an older chain, then start this one and read it again to run it now. */
 void MovieTag_Send(u32 *tags) {
 #ifdef PORT
+    (void)*D2_CHCR;
     *D2_TADR = (u32)tags;
-#else
-    *D2_TADR = (u32)tags & 0x0FFFFFFF;
-#endif
     *D2_QWC = 0;
     *D2_CHCR = 0x105;
+    (void)*D2_CHCR;
+#else
+    *D2_TADR = (u32)tags & 0x0FFFFFFF;
+    *D2_QWC = 0;
+    *D2_CHCR = 0x105;
+#endif
 }
 
 /* Initialises libmpeg; called once at boot. */
