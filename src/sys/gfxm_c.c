@@ -37,6 +37,8 @@ extern int Port_MenuPart(int part);
 #include "sys/gfxm_b_b.h"
 #if defined(PORT_PS3)
 #include "../../port/src/port_addr.h"
+extern int gPortFlashLabelTrace; /* (defined below: temporary choice-plate traces) */
+extern void *gPortFlashTraceObj;
 #endif
 
 extern void *memcpy(void *dst, const void *src, u32 size);
@@ -685,6 +687,22 @@ void FlashSlot_Draw(FlashSlot *slot, FlashProp *parent, Flash *flash) {
                 prop.cx.add[i] = ({ Flash_ClampAdd(prop.cx.add[i] + parent->cx.add[i]); });
             }
         }
+#if defined(PORT_PS3)
+        if (gPortFlashTraceObj == (void *)flash) {
+            static u32 sClips;
+            if (sClips < 240) {
+                char b[240];
+                snprintf(b, sizeof(b), "FSLOT name=%s idx=%u flags=%03x shape=%d xy=%.1f,%.1f a=%.3f frame=%u state=%02x depths=%u inner=%d",
+                         clip->name, (unsigned)clip->index, (unsigned)clip->flags,
+                         slot->shape != NULL ? (int)slot->shape->id : -1,
+                         (double)prop.mtx.m[2], (double)prop.mtx.m[5], (double)prop.cx.mul[3],
+                         (unsigned)clip->tl.frame, (unsigned)clip->tl.state, (unsigned)clip->tl.depths,
+                         (clip->tl.depths > 0 && clip->tl.slots[0].shape != NULL) ? (int)clip->tl.slots[0].shape->id : -1);
+                { extern void Port_StageTrace(const char *what); Port_StageTrace(b); }
+                sClips++;
+            }
+        }
+#endif
 #ifdef PORT
         if (gPortFlashMeasure) { /* (measuring a clip: its shapes only, nothing else happens) */
             FlashTl_Draw(&clip->tl, &prop);
@@ -1740,6 +1758,11 @@ void FlashShape_Set(FlashShape *shape, FlashMtx *mtx, FlashCxform *cx) {
 
 /* Draws a placed shape: each quad of its record (tag 4), textured with its image's texture file or flat when
    the image index is negative. A quad whose image has no texture file is skipped. */
+#if defined(PORT_PS3)
+int gPortFlashLabelTrace = 0; /* temporary: log the choice-plate label quads */
+void *gPortFlashTraceObj = 0; /* temporary: the dialog's movie, to log all its shape quads */
+#endif
+
 void FlashShape_Draw(FlashShape *shape, FlashProp *prop, Flash *flash) {
     FlashShapeQuad rec;
     FlashQuad quad;
@@ -1797,6 +1820,14 @@ void FlashShape_Draw(FlashShape *shape, FlashProp *prop, Flash *flash) {
                 qd++;
             }
         }
+        if (gPortFlashTraceObj == (void *)flash && (shape->id == 7 || shape->id == 9)) {
+            char b[200];
+            snprintf(b, sizeof(b), "FLBLD id=%u i=%u img=%d rgba=%08x xy=%d,%d..%d,%d tex=%p",
+                     (unsigned)shape->id, (unsigned)i, (int)rec.image, (unsigned)rec.rgba,
+                     (int)rec.x0, (int)rec.y0, (int)rec.x1, (int)rec.y1,
+                     (rec.image >= 0 && rec.image < 16) ? (void *)flash->tex[rec.image] : (void *)0);
+            { extern void Port_StageTrace(const char *what); Port_StageTrace(b); }
+        }
 #endif
         if (rec.image >= 0) {
             img = Flash_GetRecord(flash->data, 3, rec.image);
@@ -1827,7 +1858,42 @@ void FlashShape_Draw(FlashShape *shape, FlashProp *prop, Flash *flash) {
         quad.rgba[1] = (rec.rgba >> 16) & 0xFF;
         quad.rgba[2] = (rec.rgba & 0xFF00) >> 8;
         quad.rgba[3] = rec.rgba & 0xFF;
+#if defined(PORT_PS3)
+        if (shape->id == 7 || shape->id == 9) {
+            static u32 sLabelDraw;
+            if (sLabelDraw < 24) {
+                char b[192];
+                snprintf(b, sizeof(b), "FLABEL id=%u cxA=%.3f propA=%.3f rgba=%08x", (unsigned)shape->id,
+                         (double)shape->cx.mul[3], prop != NULL ? (double)prop->cx.mul[3] : -1.0, (unsigned)rec.rgba);
+                { extern void Port_StageTrace(const char *what); Port_StageTrace(b); }
+                sLabelDraw++;
+            }
+        }
+#endif
         FlashDraw_TransformQuad(pq, &shape->mtx, &shape->cx, prop, flash->ofs);
+#if defined(PORT_PS3)
+        if (gPortFlashLabelTrace && (shape->id == 7 || shape->id == 9)) {
+            char b[240];
+            snprintf(b, sizeof(b), "FQLABEL id=%u a=%u propA=%.3f uv=%d,%d..%d,%d p0=%.0f,%.0f p2=%.0f,%.0f data=%p tex=%p",
+                     (unsigned)shape->id, (unsigned)pq->rgba[3], prop != NULL ? (double)prop->cx.mul[3] : -1.0,
+                     (int)pq->uv.u0, (int)pq->uv.v0, (int)pq->uv.u1, (int)pq->uv.v1,
+                     (double)pq->pt[0][0], (double)pq->pt[0][1], (double)pq->pt[2][0], (double)pq->pt[2][1],
+                     (void *)flash->data, (void *)tex);
+            { extern void Port_StageTrace(const char *what); Port_StageTrace(b); }
+        }
+        if (gPortFlashTraceObj == (void *)flash) {
+            static u32 sAll;
+            if (sAll < 160) {
+                char b[200];
+                snprintf(b, sizeof(b), "FQALL id=%u a=%u propA=%.3f uv=%d,%d..%d,%d p0=%.0f,%.0f p2=%.0f,%.0f",
+                         (unsigned)shape->id, (unsigned)pq->rgba[3], prop != NULL ? (double)prop->cx.mul[3] : -1.0,
+                         (int)pq->uv.u0, (int)pq->uv.v0, (int)pq->uv.u1, (int)pq->uv.v1,
+                         (double)pq->pt[0][0], (double)pq->pt[0][1], (double)pq->pt[2][0], (double)pq->pt[2][1]);
+                { extern void Port_StageTrace(const char *what); Port_StageTrace(b); }
+                sAll++;
+            }
+        }
+#endif
         FlashDraw_Quad(tex, pq);
     }
 }

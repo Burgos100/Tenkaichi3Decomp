@@ -30,6 +30,7 @@ static uint32_t sWidth, sHeight, sPitch;
 static uint8_t sFront;
 static uint8_t sFlipPending;
 static int sCaptureNext;
+static int sCaptureEvery = -1; /* test_capture_every: dump one frame every N presents (0 = off) */
 
 void Port_Ps3VideoCaptureNext(void) {
     sCaptureNext = 1;
@@ -124,6 +125,13 @@ void Port_Ps3VideoPresent(const uint32_t *xrgb, uint32_t width, uint32_t height)
     if (sContext == NULL) return;
     if (xrgb == NULL || width == 0 || height == 0) return;
     sPresentCount++;
+    if (sCaptureEvery < 0) {
+        extern int Port_Setting(const char *name, int def);
+        sCaptureEvery = Port_Setting("test_capture_every", 0);
+    }
+    if (sCaptureEvery > 0 && (sPresentCount % (uint32_t)sCaptureEvery) == 0) {
+        sCaptureNext = 1;
+    }
     /* Capture only when the test harness asks for it: an automatic dump of every frame costs more than the
        rest of the frame on RPCS3 (0.65 MB of file I/O and a full-frame checksum). */
     if (sCaptureNext) {

@@ -9,6 +9,8 @@ extern void Port_MenuPage(int screen); /* port/src/gs_marker.c: widescreen menus
 #if defined(PORT_PS3)
 #include "../../port/src/port_addr.h"
 extern void Port_StageTrace(const char *what);
+extern int gPortFlashLabelTrace; /* gfxm_c.c: log the choice-plate label quads */
+extern void *gPortFlashTraceObj; /* gfxm_c.c: log every quad of this movie */
 #endif
 
 typedef struct DialogProgress {
@@ -40,7 +42,7 @@ extern void *memset(void *dst, s32 value, u32 size);
 extern s32 sprintf(char *dst, const char *fmt, ...);
 extern void Snd_PlaySe(u32 mask, s32 id);
 extern void Res_RelocateOffsets(void *out, void *base, void *hdr);
-extern void Flash_Create(DialogFlash *obj, void *data, DialogFlashRes *res);
+extern void Flash_Create(DialogFlash *obj, void *data, void *tex);
 extern void Flash_FindLabel(DialogFlash *obj, char *parent, char *name, DialogFlashRef *out);
 extern void Flash_Destroy(DialogFlash *obj);                               /* destroy */
 extern void Flash_Advance(DialogFlash *obj);                               /* per frame: advance */
@@ -324,7 +326,32 @@ void Dialog_Init(u32 *file, u32 *msgTbl, s32 size) {
     Res_RelocateOffsets(&hdr, hdr, hdr);
     gDialog->res.tex3 = hdr->data;
     gDialog->res.clut3 = hdr->data + 0x40;
-    Flash_Create(gDialog->flash, DIALOG_PART(file, 5), &gDialog->res);
+    /* Flash indexes the texture table by FOD image number (0..10), so build a dense array in the order
+       the image records expect. DialogFlashRes itself is a struct with 8-byte pointers and a gap before
+       tex2, and indexing it directly shifts images 6..9 onto the wrong entries (image 9 lands on unk28). */
+    gDialog->texTab[0] = gDialog->res.tex0;
+    gDialog->texTab[1] = gDialog->res.tex1;
+    gDialog->texTab[2] = gDialog->res.clut1;
+    gDialog->texTab[3] = (void *)(long)gDialog->res.unkC[0];
+    gDialog->texTab[4] = (void *)(long)gDialog->res.unkC[1];
+    gDialog->texTab[5] = (void *)(long)gDialog->res.unkC[2];
+    gDialog->texTab[6] = gDialog->res.tex2;
+    gDialog->texTab[7] = gDialog->res.tex3;
+    gDialog->texTab[8] = gDialog->res.clut2;
+    gDialog->texTab[9] = gDialog->res.clut3;
+    gDialog->texTab[10] = (void *)(long)gDialog->res.unk28;
+    Flash_Create(gDialog->flash, DIALOG_PART(file, 5), gDialog->texTab);
+#if defined(PORT_PS3)
+    {
+        char b[240];
+        snprintf(b, sizeof(b), "DRES %p %p %p %p %p %p %p %p %p %p %p",
+                 gDialog->res.tex0, gDialog->res.tex1, gDialog->res.clut1,
+                 (void *)gDialog->res.unkC[0], (void *)gDialog->res.unkC[1], (void *)gDialog->res.unkC[2],
+                 gDialog->res.tex2, gDialog->res.tex3, gDialog->res.clut2, gDialog->res.clut3,
+                 (void *)gDialog->res.unk28);
+        { extern void Port_StageTrace(const char *what); Port_StageTrace(b); }
+    }
+#endif
     Flash_Play(gDialog->flash, 1);
     gDialog->titleTbl = (u32 *)DIALOG_PART(file, 6);
     gDialog->msgTbl = msgTbl;
@@ -343,6 +370,45 @@ void Dialog_Term(void) {
     }
 }
 
+
+#if defined(PORT_PS3)
+/* Test trace: the dialog's root frame and where the choice plates and their two labels sit. */
+static void Dialog_TracePlates(void) {
+    DialogFlash *flash = &gDialog->flash[0];
+    DialogFlashRef ref;
+    char name[64];
+    char b[240];
+    s32 px, py, tx, ty;
+    s32 i;
+    f32 pa, oa, fa;
+    u32 rootFrame = flash->root != NULL ? *(u32 *)((u8 *)flash->root + 0x18) : 0;
+
+    sprintf(b, "DPLATE root=%u choices=%d cursor=%d flags=%x", (unsigned)rootFrame, (int)gDialog->choices,
+            (int)gDialog->cursor, (unsigned)flash->flags);
+    Port_StageTrace(b);
+    for (i = 0; i < 2; i++) {
+        sprintf(name, "mc_menu_plate_%d", i + 1);
+        Flash_FindLabel(flash, NULL, name, &ref);
+        px = py = -9999;
+        pa = Flash_ClipGetAlpha(flash, &ref);
+        Flash_ClipGetPos(flash, &ref, &px, &py);
+        sprintf(b, "DPLATE %s ref=%d xy=%d,%d a=%.3f", name, (int)ref.id, (int)px, (int)py, (double)pa);
+        Port_StageTrace(b);
+        Flash_FindLabel(flash, name, "mc_menu_text_on", &ref);
+        tx = ty = -9999;
+        oa = Flash_ClipGetAlpha(flash, &ref);
+        Flash_ClipGetPos(flash, &ref, &tx, &ty);
+        sprintf(b, "DPLATE %s.on ref=%d xy=%d,%d a=%.3f", name, (int)ref.id, (int)tx, (int)ty, (double)oa);
+        Port_StageTrace(b);
+        Flash_FindLabel(flash, name, "mc_menu_text_off", &ref);
+        tx = ty = -9999;
+        fa = Flash_ClipGetAlpha(flash, &ref);
+        Flash_ClipGetPos(flash, &ref, &tx, &ty);
+        sprintf(b, "DPLATE %s.off ref=%d xy=%d,%d a=%.3f", name, (int)ref.id, (int)tx, (int)ty, (double)fa);
+        Port_StageTrace(b);
+    }
+}
+#endif
 
 /* Per frame: advances the animation, shows / hides the choice plates, prints the texts and draws the window. */
 void Dialog_Draw(s32 visible) {
@@ -390,6 +456,15 @@ rect.y0 = i * 0x20;
             Flash_ClipSetFlags(flash, &ref, 2, 0);
         }
     }
+#if defined(PORT_PS3)
+    {
+        static int sTraceFrame;
+        if (visible && (sTraceFrame < 6 || (sTraceFrame % 90) == 0)) {
+            Dialog_TracePlates();
+        }
+        sTraceFrame++;
+    }
+#endif
     switch (gDialog->layout) {
     case 0:
         Dialog_DrawText();
@@ -400,6 +475,21 @@ rect.y0 = i * 0x20;
         break;
     }
     gDialog->res.tex0 = visible != 0 ? gDialog->tex0 : NULL;
+    gDialog->texTab[0] = gDialog->res.tex0;
+#if defined(PORT_PS3)
+    {
+        static int sChoiceFrames;
+        if (gDialog->choices != 0) {
+            gPortFlashLabelTrace = sChoiceFrames >= 40 && sChoiceFrames < 46;
+            gPortFlashTraceObj = (sChoiceFrames >= 40 && sChoiceFrames < 44) ? (void *)&gDialog->flash[0] : NULL;
+            sChoiceFrames++;
+        } else {
+            gPortFlashLabelTrace = 0;
+            gPortFlashTraceObj = NULL;
+            sChoiceFrames = 0;
+        }
+    }
+#endif
 #ifdef PORT
     if (gPortMenuMode) {
         Port_MenuPage(50); /* widescreen menus: the dialog a page of its own, at its true shape (port/src/gs_marker.c) */

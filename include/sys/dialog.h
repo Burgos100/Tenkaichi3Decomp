@@ -85,6 +85,10 @@ typedef struct Dialog {
     /* 0x80 */ s32 unk80;
     /* 0x84 */ s32 choices;        /* non-zero: the two choice plates are shown and input is read */
     /* 0x88 */ s32 port;           /* controller port that operates the window */
+    /* PS3 port: dense image -> texture table handed to Flash_Create. Flash indexes this array by FOD
+       image number, while DialogFlashRes is a struct with 8-byte pointers (and a gap), so &res cannot be
+       indexed that way. */
+    void *texTab[16];
 } Dialog; /* size 0x8C */
 
 extern Dialog *gDialog;

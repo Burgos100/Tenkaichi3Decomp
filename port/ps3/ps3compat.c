@@ -4,6 +4,17 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include "ps3_config.h"
+
+/* Early start-up diagnostics: a line appended to USRDIR/bootlog.txt. Unlike the stage trace this does not need
+   bt3_settings.txt to exist, so it can show where a console launch stops before the game's settings are read. */
+void Port_BootLog(const char *msg) {
+    FILE *f = fopen(PS3_APP_ROOT "/bootlog.txt", "a");
+    if (f != NULL) {
+        fprintf(f, "%s\n", msg != NULL ? msg : "(null)");
+        fclose(f);
+    }
+}
 
 /* A synchronous copy of every stage trace: RPCS3's TTY log loses its buffered tail when the emulator
    crashes, so the last stage is only reliable if each line reaches the disc before the next call. */

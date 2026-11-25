@@ -20,6 +20,7 @@
 #if defined(PORT_PS3)
 #include <unistd.h>
 #include "ps3_config.h"
+extern void Port_BootLog(const char *msg); /* ps3compat.c: a line in USRDIR/bootlog.txt */
 #endif
 
 #define HEAP_BASE 0x003BE000u  /* page that holds the first address */
@@ -445,6 +446,14 @@ static uint8_t *read_file(const char *path, size_t *size) {
 }
 
 static void data_fail(const char *what, const char *path) {
+#if defined(PORT_PS3)
+    {
+        char line[256];
+        snprintf(line, sizeof(line), "data_fail: %s%s%s", what, path != NULL ? ": " : "",
+                 path != NULL ? path : "");
+        Port_BootLog(line);
+    }
+#endif
     fprintf(stderr, "bt3: %s%s%s\n     The game's data comes from your own disc image; run the setup (Tenkaichi3Decomp-setup) to unpack it.\n", what,
             path != NULL ? ": " : "", path != NULL ? path : "");
     exit(2);
@@ -704,6 +713,15 @@ void Port_HeapRegion(uint8_t **base, uint32_t *size) {
 static void low_region_take(void);
 #endif
 __attribute__((constructor)) static void Port_MapMemory(void) {
+#if defined(PORT_PS3)
+    Port_BootLog("Port_MapMemory enter");
+    /* The PSL1GHT crt may run this before main_ps3.c sets BT3_DATA. Set the installed tree here as well, so
+       Port_LoadGameData and the cached disc root see the same path on the console as they do in RPCS3. */
+    if (getenv("BT3_DATA") == NULL) {
+        setenv("BT3_DATA", PS3_DATA_ROOT, 1);
+        setenv("BT3_DISC", PS3_DATA_ROOT, 1);
+    }
+#endif
 #ifdef _WIN32
     /* The program only works at the address it was linked for (the game's pointers are 4 bytes and absolute). It
        carries no relocation table, so Windows has to load it there; should it be somewhere else all the same (a
@@ -728,6 +746,9 @@ __attribute__((constructor)) static void Port_MapMemory(void) {
 #endif
     gPortStage = "reading the game's programs from gamedata";
     Port_LoadGameData();
+#if defined(PORT_PS3)
+    Port_BootLog("Port_LoadGameData done");
+#endif
     gPortStage = "reserving the game's memory";
 #if defined(PORT_PS3)
     /* PS2-visible windows are translated to BSS backing by Port_Ptr; the low arena stays 48 MB. */

@@ -19,6 +19,7 @@
 SYS_PROCESS_PARAM(1001, 0x100000);
 
 extern int Port_GameEnter(int argc, char **argv);
+extern void Port_BootLog(const char *msg);
 
 static int file_readable(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -32,10 +33,14 @@ static int file_readable(const char *path) {
 int __wrap_main(int argc, char **argv) { /* the link runs crt's call to main through here (--wrap=main) */
     const char *root = getenv("BT3_DATA");
     char probe[512];
+    char line[640];
 
+    Port_BootLog("main: enter");
     if (root == NULL || root[0] == '\0') {
         root = PS3_DATA_ROOT;
     }
+    snprintf(line, sizeof(line), "main: root=%s", root);
+    Port_BootLog(line);
     fprintf(stderr, "bt3-ps3: data root is %s\n", root);
     /* The original disc tree: the AFS archives are read in place (plat_file.c). The PC setup's <root>/disc
        layout is accepted too, for a folder copied from the PC. */
@@ -47,19 +52,31 @@ int __wrap_main(int argc, char **argv) { /* the link runs crt's call to main thr
         snprintf(probe, sizeof(probe), "%s/DATA/PZS3US1.afs", root);
     }
     if (!file_readable(probe)) {
+        snprintf(line, sizeof(line), "main: data missing (%s)", probe);
+        Port_BootLog(line);
         fprintf(stderr, "bt3-ps3: the game's data is not in place: %s/DATA/PZS3US1.AFS is missing\n"
                         "bt3-ps3: copy the disc's DATA folder (PZS3US0/1/2.AFS and the streams) to %s\n",
                 root, root);
         return 2;
     }
-    if (setenv("BT3_DATA", root, 1) != 0) {
+    if (setenv("BT3_DATA", root, 1) != 0 || setenv("BT3_DISC", root, 1) != 0) {
+        Port_BootLog("main: cannot set BT3_DATA/BT3_DISC");
         fprintf(stderr, "bt3-ps3: cannot set BT3_DATA\n");
         return 2;
     }
+    Port_BootLog("main: data ok");
     fprintf(stderr, "bt3-ps3: game data is in place, starting RSX video\n");
     if (Port_Ps3VideoInit() != 0) {
+        Port_BootLog("main: video init failed");
         return 2;
     }
+    Port_BootLog("main: video ready");
     fprintf(stderr, "bt3-ps3: video is ready, starting the game\n");
-    return Port_GameEnter(argc, argv);
+    Port_BootLog("main: entering game");
+    {
+        int result = Port_GameEnter(argc, argv);
+        snprintf(line, sizeof(line), "main: game returned %d", result);
+        Port_BootLog(line);
+        return result;
+    }
 }

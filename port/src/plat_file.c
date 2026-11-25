@@ -18,6 +18,9 @@
 #include <sys/stat.h>
 #include "plat_stages.h"
 #include "plat_songs.h"
+#if defined(PORT_PS3)
+#include "ps3_config.h"
+#endif
 
 #define SECTOR 2048
 enum { STAT_STOP = 1, STAT_READING = 2, STAT_READEND = 3, STAT_ERROR = 4 };
@@ -43,6 +46,13 @@ extern void Port_LowFree(void *addr);
 
 static const char *root(void) {
     const char *r = getenv("BT3_DATA");
+#if defined(PORT_PS3)
+    /* The console start-up sets BT3_DATA, but a constructor that runs before it (Port_MapMemory) would otherwise
+       cache "gamedata" and the game would fail to find its data. The installed tree is always at this path. */
+    if (r == NULL || r[0] == '\0') {
+        r = PS3_DATA_ROOT;
+    }
+#endif
     return r != NULL ? r : "gamedata";
 }
 const char *Port_FileRoot(void) { return root(); }
