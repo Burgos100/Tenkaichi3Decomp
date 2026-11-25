@@ -7,6 +7,8 @@
  *   - the original disc tree as it is (a PS3 install): <root>/DATA/PZS3US1.AFS and the loose files beside it;
  *   - the PC setup's unpacked form: <root>/disc/DATA/... for the loose files, and one file per archive entry in
  *     <root>/pzs3us1/00042.bin (partition 1, index 42).
+ * The PC build tries both. The PS3 build reads the original disc tree: an archive entry is always the byte range
+ * of its AFS, never a loose pzs3usN/xxxxx.bin copy (Port_IsAfsEntry rules those out of the host-path probes).
  * A file under <root>/mods/<same relative path> is used instead of the original: that is the whole modding
  * mechanism for now. BT3_DISC names the disc tree when it is not <root> or <root>/disc (the PS3 start-up does).
  */
@@ -88,6 +90,11 @@ static uint32_t afs_le32(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
+/* Whether a name the game uses is an entry of an AFS archive ("pzs3usN/xxxxx.bin") rather than a loose file. */
+int Port_IsAfsEntry(const char *rel) {
+    return rel != NULL && strlen(rel) >= 8 && strncmp(rel, "pzs3", 4) == 0 && rel[6] >= '0' && rel[6] <= '9' && rel[7] == '/';
+}
+
 /* "pzs3us1/00042.bin" -> where entry 42 lives inside <disc>/DATA/PZS3US1.AFS. Opens the archive, reads its table
    and closes it again; `path` gets the archive's host path. 0 when the name is not an archive entry, or the
    archive or the entry is not there. */
@@ -99,7 +106,7 @@ int Port_AfsLookup(const char *rel, char *path, size_t n, long *base, long *size
     long end;
     int i, idx;
 
-    if (strncmp(rel, "pzs3", 4) != 0 || rel[7] != '/' || rel[6] < '0' || rel[6] > '9') {
+    if (!Port_IsAfsEntry(rel)) {
         return 0;
     }
     for (i = 0; i < 7; i++) {
@@ -186,7 +193,13 @@ uint8_t *Port_FileLoad(const char *path, long *size) {
     uint8_t *buf;
     FILE *fp;
 
+#if defined(PORT_PS3)
+    /* An archive entry is not a host path on the console, and the PC setup's loose pzs3usN/xxxxx.bin files are
+       not part of a console install: read the entry from the original AFS directly instead of failing a probe. */
+    fp = (rel != NULL && rel == path) ? NULL : fopen(path, "rb");
+#else
     fp = fopen(path, "rb");
+#endif
     if (fp == NULL) {
         if (rel == NULL || !Port_AfsResolve(rel, apath, sizeof(apath), &base, &n, &fp)) {
             return NULL;
@@ -216,7 +229,11 @@ int Port_FileExists(const char *path) {
     char apath[600];
     long base, size;
     const char *rel = afs_rel_of(path);
+#if defined(PORT_PS3)
+    FILE *fp = (rel != NULL && rel == path) ? NULL : fopen(path, "rb");
+#else
     FILE *fp = fopen(path, "rb");
+#endif
 
     if (fp != NULL) {
         fclose(fp);
@@ -283,6 +300,9 @@ int Port_FilePath(int ptid, int flid, const char *fname, char *out, int size) {
     FILE *fp = NULL;
     int n;
 
+    if (out != NULL && size > 0) {
+        out[0] = '\0'; /* a miss leaves no path behind (callers may look at it even then) */
+    }
     if (fname != NULL) {
         n = snprintf(rel, sizeof(rel), "disc/DATA/");
         for (; *fname != '\0' && *fname != ';' && n < 255; fname++) {
@@ -294,16 +314,24 @@ int Port_FilePath(int ptid, int flid, const char *fname, char *out, int size) {
     }
     {
         /* The streamed audio (a song added from outside the disc) reads through this path, so the manifest's
-           aliases must apply here too, not only in open_rel. */
+           aliases must apply here too, not only in open_rel. The alias is only a first place to look; when its
+           file is not there the original name is still tried below (as open_host does). */
         const char *a = alias_target(rel);
         if (a != NULL) {
+            char alt[600];
             fp = fopen(a, "rb"); /* as it is (the songs folder next to the game) */
             if (fp != NULL) {
                 fclose(fp);
                 snprintf(out, (size_t)size, "%s", a);
                 return 1;
             }
-            snprintf(rel, sizeof(rel), "%s", a);
+            snprintf(alt, sizeof(alt), "%s/%s", root(), a);
+            fp = fopen(alt, "rb");
+            if (fp != NULL) {
+                fclose(fp);
+                snprintf(out, (size_t)size, "%s", alt);
+                return 1;
+            }
         }
     }
 #if !defined(PORT_PS3)
@@ -314,10 +342,15 @@ int Port_FilePath(int ptid, int flid, const char *fname, char *out, int size) {
         if (fname != NULL) {
             /* the loose disc files: <disc>/DATA, in either layout */
             snprintf(out, (size_t)size, "%s/DATA/%s", Port_DiscRoot(), rel + 10);
+            fp = fopen(out, "rb");
         } else {
+#if !defined(PORT_PS3)
+            /* The PC setup keeps one file per archive entry (pzs3usN/xxxxx.bin). A console install does not:
+               those entries are read in place from the AFS below, so do not probe for the old files there. */
             snprintf(out, (size_t)size, "%s/%s", root(), rel);
+            fp = fopen(out, "rb");
+#endif
         }
-        fp = fopen(out, "rb");
     }
     if (fp == NULL && fname == NULL) {
         /* The original archives read in place (a PS3 install): the entry has no host path of its own, so its

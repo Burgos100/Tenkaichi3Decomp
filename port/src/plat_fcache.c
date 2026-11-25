@@ -21,6 +21,7 @@ extern void Port_StateTouch(void *p, unsigned long n); /* gs/state.c */
 extern const char *Port_FileRoot(void);              /* plat_file.c: BT3_DATA or "gamedata" */
 extern const char *Port_DiscRoot(void);              /* plat_file.c: the disc tree (the archives' parent) */
 extern int Port_AfsLookup(const char *rel, char *path, size_t n, long *base, long *size); /* plat_file.c */
+extern int Port_IsAfsEntry(const char *rel); /* plat_file.c: pzs3usN/xxxxx.bin */
 
 enum { SLOTS = 32, AFSS = 4 };
 static struct {
@@ -99,6 +100,19 @@ static FILE *open_host(const char *rel, char *path, size_t n, long *base, long *
         fp = fopen(path, "rb");
     }
 #endif
+#if defined(PORT_PS3)
+    /* A console install is the original disc tree: a loose file lives in <disc>/DATA and an archive entry is read
+       in place from its AFS. The PC setup's loose form (<root>/pzs3usN/xxxxx.bin, <root>/disc/DATA when the disc
+       tree is <root>) is not part of it; probing those names only showed up as missing .bin reads in the logs. */
+    if (fp == NULL && strncmp(rel, "disc/DATA/", 10) == 0) {
+        snprintf(path, n, "%s/DATA/%s", Port_DiscRoot(), rel + 10);
+        fp = fopen(path, "rb");
+    }
+    if (fp == NULL && !Port_IsAfsEntry(rel)) {
+        snprintf(path, n, "%s/%s", Port_FileRoot(), rel);
+        fp = fopen(path, "rb");
+    }
+#else
     if (fp == NULL) {
         snprintf(path, n, "%s/%s", Port_FileRoot(), rel);
         fp = fopen(path, "rb");
@@ -108,6 +122,7 @@ static FILE *open_host(const char *rel, char *path, size_t n, long *base, long *
         snprintf(path, n, "%s/DATA/%s", Port_DiscRoot(), rel + 10);
         fp = fopen(path, "rb");
     }
+#endif
     if (fp == NULL && Port_AfsLookup(rel, apath, sizeof(apath), &b, &sz)) {
         snprintf(path, n, "%s", apath);
         if (shared != NULL) {
@@ -160,7 +175,16 @@ static int slot_of(const char *rel) {
     }
     fp = open_host(rel, path, sizeof(path), &base, &size, &shared);
     if (fp == NULL) {
-#if !defined(PORT_PS3)
+#if defined(PORT_PS3)
+        {
+            /* On the console there is no stderr to read afterwards: leave the miss in the stage trace (bootlog and
+               bt3trace.txt with trace_file=1), so a file the game then retries forever can be identified. */
+            char line[700];
+            extern void Port_StageTrace(const char *what);
+            snprintf(line, sizeof(line), "file not found: %s (as %s)", path, rel);
+            Port_StageTrace(line);
+        }
+#else
         fprintf(stderr, "bt3: file not found: %s\n", path);
 #endif
         return -1;
