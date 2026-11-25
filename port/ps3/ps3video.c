@@ -8,6 +8,7 @@
  * is unavailable (present_blit=0 forces it).
  */
 #include <malloc.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,79 +58,212 @@ void Port_Ps3VideoCaptureNext(void) {
     sCaptureNext = 1;
 }
 
-int Port_Ps3VideoInit(void) {
-    videoState state;
+/* A line in USRDIR/bootlog.txt: a retail console has no stderr, so a failed launch has to leave the
+   reason on the disc. */
+extern void Port_BootLog(const char *msg);
+
+static void video_logf(const char *fmt, ...) {
+    char line[256];
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    Port_BootLog(line);
+}
+
+typedef struct {
+    uint8_t id;
+    uint16_t width;
+    uint16_t height;
+} video_mode;
+
+/* The dimensions of the standard modes, in case the system query is unavailable. */
+static const video_mode sVideoModes[] = {
+    { VIDEO_RESOLUTION_1080, 1920, 1080 },
+    { VIDEO_RESOLUTION_720, 1280, 720 },
+    { VIDEO_RESOLUTION_480, 720, 480 },
+    { VIDEO_RESOLUTION_576, 720, 576 },
+};
+
+static int video_mode_size(uint8_t id, uint32_t *width, uint32_t *height) {
     videoResolution resolution;
-    videoConfiguration config;
-    uint32_t offset;
     unsigned i;
 
-    if (sysModuleLoad(SYSMODULE_SYSUTIL) != SYSMODULE_OK &&
-        sysModuleIsLoaded(SYSMODULE_SYSUTIL) != SYSMODULE_LOADED) {
-        fprintf(stderr, "bt3-ps3: could not load system utility module\n");
-        return -1;
+    if (videoGetResolution(id, &resolution) == 0 && resolution.width != 0 && resolution.height != 0) {
+        *width = resolution.width;
+        *height = resolution.height;
+        return 1;
     }
-    if (sysModuleLoad(SYSMODULE_GCM_SYS) != SYSMODULE_OK &&
-        sysModuleIsLoaded(SYSMODULE_GCM_SYS) != SYSMODULE_LOADED) {
-        fprintf(stderr, "bt3-ps3: could not load GCM system module\n");
-        return -1;
-    }
-    memset(&state, 0, sizeof(state));
-    if (videoGetState(VIDEO_PRIMARY, 0, &state) != 0 || state.state != VIDEO_STATE_ENABLED ||
-        videoGetResolution(state.displayMode.resolution, &resolution) != 0 ||
-        resolution.width == 0 || resolution.height == 0) {
-        fprintf(stderr, "bt3-ps3: active video query failed; trying 720p fallback\n");
-        state.displayMode.resolution = VIDEO_RESOLUTION_720;
-        if (videoGetResolution(state.displayMode.resolution, &resolution) != 0 ||
-            resolution.width == 0 || resolution.height == 0) {
-            state.displayMode.resolution = VIDEO_RESOLUTION_480;
-            if (videoGetResolution(state.displayMode.resolution, &resolution) != 0 ||
-                resolution.width == 0 || resolution.height == 0) {
-                fprintf(stderr, "bt3-ps3: no usable video resolution\n");
-                return -1;
-            }
+    for (i = 0; i < sizeof(sVideoModes) / sizeof(sVideoModes[0]); i++) {
+        if (sVideoModes[i].id == id) {
+            *width = sVideoModes[i].width;
+            *height = sVideoModes[i].height;
+            return 1;
         }
     }
-    sWidth = resolution.width;
-    sHeight = resolution.height;
-    sPitch = sWidth * 4;
-    fprintf(stderr, "bt3-ps3: video %ux%u (mode %d)\n", sWidth, sHeight, (int)state.displayMode.resolution);
+    return 0;
+}
 
-    /* The working PSL1GHT baseline brings RSX up before it configures the video mode. */
-    if (rsxInit(&sContext, RSX_CMD_SIZE, RSX_IO_SIZE, sIoBuffer) != 0) {
-        fprintf(stderr, "bt3-ps3: rsxInit failed (io buffer %p)\n", (void *)sIoBuffer);
-        return -1;
+static void video_add_mode(uint8_t *modes, unsigned *count, uint8_t id) {
+    unsigned i;
+
+    if (id == VIDEO_RESOLUTION_UNDEFINED) {
+        return;
     }
-    memset(&config, 0, sizeof(config));
-    config.resolution = state.displayMode.resolution;
-    config.format = VIDEO_BUFFER_FORMAT_XRGB;
-    config.aspect = VIDEO_ASPECT_AUTO;
-    config.pitch = sPitch;
-    if (videoConfigure(0, &config, NULL, 0) != 0) {
-        fprintf(stderr, "bt3-ps3: could not configure the active video mode\n");
-        return -1;
+    for (i = 0; i < *count; i++) {
+        if (modes[i] == id) {
+            return;
+        }
+    }
+    if (*count < 8) {
+        modes[(*count)++] = id;
+    }
+}
+
+/* video_mode=1..4 in bt3_settings.txt starts with 720p, 1080p, 480p or 576p instead of the boot mode. */
+static uint8_t video_setting_mode(void) {
+    extern int Port_Setting(const char *name, int def);
+
+    switch (Port_Setting("video_mode", 0)) {
+    case 1: return VIDEO_RESOLUTION_720;
+    case 2: return VIDEO_RESOLUTION_1080;
+    case 3: return VIDEO_RESOLUTION_480;
+    case 4: return VIDEO_RESOLUTION_576;
+    default: return VIDEO_RESOLUTION_UNDEFINED;
+    }
+}
+
+/* Configures one mode and gives the game a pair of display buffers in it. With configure=0 the system's
+   current mode is used as-is; that is the last resort when every switch was refused. */
+static int video_try_mode(uint8_t id, uint32_t width, uint32_t height, int configure) {
+    videoConfiguration config;
+    videoState check;
+    uint32_t pitch = width * 4;
+    uint32_t offset;
+    unsigned i;
+    int ok = 1;
+
+    if (configure) {
+        memset(&config, 0, sizeof(config));
+        config.resolution = id;
+        config.format = VIDEO_BUFFER_FORMAT_XRGB;
+        config.aspect = VIDEO_ASPECT_AUTO;
+        config.pitch = pitch;
+        rsxSetWaitForIdle(sContext);
+        rsxFlushBuffer(sContext);
+        if (videoConfigure(VIDEO_PRIMARY, &config, NULL, 0) != 0) {
+            video_logf("vid: mode %u configure failed", (unsigned)id);
+            return 0;
+        }
+        video_logf("vid: mode %u configure ok (%ux%u)", (unsigned)id, (unsigned)width, (unsigned)height);
+        /* The switch is asynchronous. The PSL1GHT sample re-queries the state before using the buffers,
+           so give the system up to a second to finish. */
+        memset(&check, 0, sizeof(check));
+        for (i = 0; i < 100; i++) {
+            if (videoGetState(VIDEO_PRIMARY, 0, &check) == 0 &&
+                check.state == VIDEO_STATE_ENABLED &&
+                check.displayMode.resolution == id) {
+                break;
+            }
+            usleep(10000);
+        }
+        video_logf("vid: mode %u state=%u after %u ms", (unsigned)id, (unsigned)check.state, i * 10u);
     }
     for (i = 0; i < 2; i++) {
-        sDisplay[i] = (uint32_t *)rsxMemalign(64, sPitch * sHeight);
+        sDisplay[i] = (uint32_t *)rsxMemalign(64, (size_t)pitch * height);
         if (sDisplay[i] == NULL || rsxAddressToOffset(sDisplay[i], &offset) != 0 ||
-            gcmSetDisplayBuffer((uint8_t)i, offset, sPitch, sWidth, sHeight) != 0) {
-            fprintf(stderr, "bt3-ps3: RSX display-buffer setup failed\n");
-            return -1;
+            gcmSetDisplayBuffer((uint8_t)i, offset, pitch, width, height) != 0) {
+            video_logf("vid: display buffer %u setup failed", i);
+            ok = 0;
+            break;
         }
         sDisplayOffset[i] = offset;
-        memset(sDisplay[i], 0, sPitch * sHeight);
+        memset(sDisplay[i], 0, (size_t)pitch * height);
     }
+    if (!ok) {
+        return 0;
+    }
+    sWidth = width;
+    sHeight = height;
+    sPitch = pitch;
     sFront = 0;
     sFlipPending = 0;
     gcmSetFlipMode(GCM_FLIP_VSYNC);
     gcmResetFlipStatus();
     if (gcmSetFlip(sContext, 0) != 0) {
-        fprintf(stderr, "bt3-ps3: initial RSX flip failed\n");
+        video_logf("vid: initial flip failed; the first present will retry");
+    } else {
+        rsxFlushBuffer(sContext);
+        gcmSetWaitFlip(sContext);
+    }
+    video_logf("vid: mode %u ready (%ux%u pitch %u)", (unsigned)id, (unsigned)width,
+               (unsigned)height, (unsigned)pitch);
+    return 1;
+}
+
+int Port_Ps3VideoInit(void) {
+    videoState state;
+    uint8_t modes[8];
+    unsigned count = 0, i;
+    uint32_t width = 0, height = 0;
+    s32 ret;
+
+    video_logf("vid: enter (io buffer %p, cmd %u, io %u)", (void *)sIoBuffer,
+               (unsigned)RSX_CMD_SIZE, (unsigned)RSX_IO_SIZE);
+    /* Already loaded in a game process. Duplicate is success, and any other result is only logged: the
+       calls below say whether the modules are actually usable. */
+    ret = sysModuleLoad(SYSMODULE_SYSUTIL);
+    video_logf("vid: sysutil load=0x%x", (unsigned)ret);
+    ret = sysModuleLoad(SYSMODULE_GCM_SYS);
+    video_logf("vid: gcm load=0x%x", (unsigned)ret);
+    if (rsxInit(&sContext, RSX_CMD_SIZE, RSX_IO_SIZE, sIoBuffer) != 0) {
+        video_logf("vid: rsxInit failed (io buffer %p)", (void *)sIoBuffer);
         return -1;
     }
-    rsxFlushBuffer(sContext);
-    gcmSetWaitFlip(sContext);
-    return 0;
+    video_logf("vid: rsxInit ok");
+
+    /* The official PSL1GHT sample brings RSX up first and reads the video state afterwards. Doing it in
+       this order matters on a console: before GCM is initialised the state can read as disabled. */
+    memset(&state, 0, sizeof(state));
+    ret = videoGetState(VIDEO_PRIMARY, 0, &state);
+    video_logf("vid: state ret=0x%x state=%u mode=%u", (unsigned)ret, (unsigned)state.state,
+               (unsigned)state.displayMode.resolution);
+
+    video_add_mode(modes, &count, video_setting_mode());
+    if (ret == 0) {
+        video_add_mode(modes, &count, state.displayMode.resolution);
+    }
+    video_add_mode(modes, &count, VIDEO_RESOLUTION_720);
+    video_add_mode(modes, &count, VIDEO_RESOLUTION_1080);
+    video_add_mode(modes, &count, VIDEO_RESOLUTION_480);
+    video_add_mode(modes, &count, VIDEO_RESOLUTION_576);
+
+    for (i = 0; i < count; i++) {
+        if (!video_mode_size(modes[i], &width, &height)) {
+            video_logf("vid: mode %u has no size", (unsigned)modes[i]);
+            continue;
+        }
+        if (video_try_mode(modes[i], width, height, 1)) {
+            return 0;
+        }
+    }
+
+    /* Every mode was refused. The console is still scanning out the mode it booted in, so set up the
+       buffers there and let the game start: a black screen with a log is more useful than an exit. */
+    if (ret == 0) {
+        uint8_t boot_mode = state.displayMode.resolution != VIDEO_RESOLUTION_UNDEFINED
+                                ? state.displayMode.resolution
+                                : VIDEO_RESOLUTION_720;
+        if (video_mode_size(boot_mode, &width, &height)) {
+            video_logf("vid: using boot mode %u without a switch", (unsigned)boot_mode);
+            if (video_try_mode(boot_mode, width, height, 0)) {
+                return 0;
+            }
+        }
+    }
+    video_logf("vid: no display could be set up");
+    return -1;
 }
 
 /* Scales one frame into the back display buffer with the RSX's blit engine. Returns 0 when the engine or
