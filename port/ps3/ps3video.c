@@ -15,18 +15,23 @@
 #include <string.h>
 #include <unistd.h>
 #include <rsx/rsx.h>
+#include <rsx/mm.h>
+#include <sys/memory.h>
 #include <sys/systime.h>
 #include <sysmodule/sysmodule.h>
 #include <sysutil/video.h>
 
-/* The RSX command ring lives in PPU memory, but newlib's heap on this port is the small BSS arena of
-   ps3memory.c, so a 16 MB memalign() there would fail. Keep it in BSS, where the size costs nothing at
-   run time beyond the pages the RSX actually touches. */
+/* The RSX sees main memory through the LV2 page tables, and it needs the buffer's pages mapped by
+   sys_mmapper with 1 MB pages and ANY access rights. That is what PSL1GHT's own newlib heap uses, but
+   this port replaced newlib's sbrk with a BSS arena (ps3memory.c), so the buffers that the RSX reads
+   are mapped here directly instead of sitting in the ELF's .bss (64 KB pages, PPU access only). The
+   BSS copies stay as the fallback for a host that cannot map LV2 memory. */
 #define RSX_IO_SIZE (8u * 1024u * 1024u)
 #define RSX_CMD_SIZE (1024u * 1024u)
 
 static gcmContextData *sContext;
-static uint8_t sIoBuffer[RSX_IO_SIZE] __attribute__((aligned(1024u * 1024u)));
+static uint8_t sIoBufferBss[RSX_IO_SIZE] __attribute__((aligned(1024u * 1024u)));
+static void *sIoBuffer;
 static uint32_t *sDisplay[2];
 static uint32_t sDisplayOffset[2];
 static uint32_t sWidth, sHeight, sPitch;
@@ -40,7 +45,8 @@ static int sCaptureEvery = -1; /* test_capture_every: dump one frame every N pre
    must be a 1 MB-aligned main-memory block, so the frame is copied here first. present_blit=0 forces the
    PPU path. */
 #define VIDEO_SCALE_BUF_SIZE (1024u * 1024u)
-static uint32_t sScaleBuf[VIDEO_SCALE_BUF_SIZE / 4] __attribute__((aligned(VIDEO_SCALE_BUF_SIZE)));
+static uint32_t sScaleBufBss[VIDEO_SCALE_BUF_SIZE / 4] __attribute__((aligned(VIDEO_SCALE_BUF_SIZE)));
+static void *sScaleBuf;
 static uint32_t sScaleOffset;
 static int sScaleMapped; /* 0: not tried, 1: mapped, -1: unavailable */
 static int sPresentBlit = -1;
@@ -70,6 +76,57 @@ static void video_logf(const char *fmt, ...) {
     vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
     Port_BootLog(line);
+}
+
+/* LV2's address allocator works in 256 MB spans (PSL1GHT's sbrk asks for exactly that), so one span is
+   reserved here and the RSX buffers are mapped into it one by one. The span is address space only: the
+   pages are mapped from system memory when they are actually needed. */
+#define VIDEO_LV2_SPAN (256u * 1024u * 1024u)
+
+static sys_mem_addr_t sLv2Base;
+static int sLv2Area;
+
+static int video_lv2_area(void) {
+    sys_mem_addr_t base = 0;
+    s32 ret;
+
+    if (sLv2Area) {
+        return 1;
+    }
+    ret = sysMMapperAllocateAddress(VIDEO_LV2_SPAN, SYS_MEMORY_PAGE_SIZE_1M |
+                                        SYS_MEMORY_ACCESS_RIGHT_ANY, 0, &base);
+    video_logf("vid: lv2 span=0x%x ret=0x%x", (unsigned)base, (unsigned)ret);
+    if (ret != 0) {
+        return 0;
+    }
+    sLv2Base = base;
+    sLv2Area = 1;
+    return 1;
+}
+
+/* A buffer the RSX can reach: 1 MB pages, any access right, mapped by the LV2 memory mapper. This is
+   what PSL1GHT's sbrk constructor does for the newlib heap. Returns NULL when the host refuses the
+   mapping; the caller then falls back to its .bss copy. */
+static void *video_lv2_alloc(size_t size, const char *what) {
+    sys_mem_addr_t mapped = 0;
+    sys_mem_id_t mem_id = 0;
+    s32 ret;
+
+    if (!video_lv2_area()) {
+        return NULL;
+    }
+    ret = sysMMapperAllocateMemory(size, SYS_MEMORY_PAGE_SIZE_1M, &mem_id);
+    video_logf("vid: %s memory id=%u ret=0x%x", what, (unsigned)mem_id, (unsigned)ret);
+    if (ret != 0) {
+        return NULL;
+    }
+    ret = sysMMapperSearchAndMap(sLv2Base, mem_id, SYS_MEMORY_PROT_READ_WRITE, &mapped);
+    video_logf("vid: %s map=0x%x ret=0x%x", what, (unsigned)mapped, (unsigned)ret);
+    if (ret != 0) {
+        (void)sysMMapperFreeMemory(mem_id);
+        return NULL;
+    }
+    return (void *)(uintptr_t)mapped;
 }
 
 typedef struct {
@@ -209,19 +266,49 @@ int Port_Ps3VideoInit(void) {
     uint32_t width = 0, height = 0;
     s32 ret;
 
-    video_logf("vid: enter (io buffer %p, cmd %u, io %u)", (void *)sIoBuffer,
-               (unsigned)RSX_CMD_SIZE, (unsigned)RSX_IO_SIZE);
+    video_logf("vid: enter (cmd %u, io %u)", (unsigned)RSX_CMD_SIZE, (unsigned)RSX_IO_SIZE);
     /* Already loaded in a game process. Duplicate is success, and any other result is only logged: the
        calls below say whether the modules are actually usable. */
     ret = sysModuleLoad(SYSMODULE_SYSUTIL);
     video_logf("vid: sysutil load=0x%x", (unsigned)ret);
     ret = sysModuleLoad(SYSMODULE_GCM_SYS);
     video_logf("vid: gcm load=0x%x", (unsigned)ret);
-    if (rsxInit(&sContext, RSX_CMD_SIZE, RSX_IO_SIZE, sIoBuffer) != 0) {
-        video_logf("vid: rsxInit failed (io buffer %p)", (void *)sIoBuffer);
-        return -1;
+
+    sIoBuffer = video_lv2_alloc(RSX_IO_SIZE, "io");
+    if (sIoBuffer == NULL) {
+        sIoBuffer = sIoBufferBss;
+        video_logf("vid: io buffer on .bss 0x%x", (unsigned)(uintptr_t)sIoBuffer);
+    } else {
+        video_logf("vid: io buffer LV2 mapped at 0x%x", (unsigned)(uintptr_t)sIoBuffer);
     }
-    video_logf("vid: rsxInit ok");
+    sScaleBuf = video_lv2_alloc(VIDEO_SCALE_BUF_SIZE, "scale");
+    if (sScaleBuf == NULL) {
+        sScaleBuf = sScaleBufBss;
+        video_logf("vid: scale buffer on .bss 0x%x", (unsigned)(uintptr_t)sScaleBuf);
+    } else {
+        video_logf("vid: scale buffer LV2 mapped at 0x%x", (unsigned)(uintptr_t)sScaleBuf);
+    }
+
+    ret = rsxInit(&sContext, RSX_CMD_SIZE, RSX_IO_SIZE, sIoBuffer);
+    video_logf("vid: rsxInit ret=0x%x ctx=0x%x", (unsigned)ret, (unsigned)(uintptr_t)sContext);
+    if (ret != 0 || sContext == NULL) {
+        /* GCM can already be up when the launcher or an overlay initialised it: take over that
+           context instead of initialising the FIFO again. */
+        rsxSetDefaultCommandBuffer(&sContext);
+        video_logf("vid: default ctx=0x%x", (unsigned)(uintptr_t)sContext);
+        if (sContext == NULL) {
+            /* The same imported entry point through the older wrapper: one retry, then give up. */
+            ret = gcmInitBody(&sContext, RSX_CMD_SIZE, RSX_IO_SIZE, sIoBuffer);
+            video_logf("vid: gcmInitBody ret=0x%x ctx=0x%x", (unsigned)ret,
+                       (unsigned)(uintptr_t)sContext);
+            if (ret != 0 || sContext == NULL) {
+                video_logf("vid: RSX init failed");
+                return -1;
+            }
+            rsxHeapInit();
+        }
+    }
+    video_logf("vid: RSX ready");
 
     /* The official PSL1GHT sample brings RSX up first and reads the video state afterwards. Doing it in
        this order matters on a console: before GCM is initialised the state can read as disabled. */
@@ -284,19 +371,17 @@ static int video_blit_frame(const uint32_t *xrgb, uint32_t width, uint32_t heigh
     if (sScaleMapped == 0) {
         if (gcmMapMainMemory(sScaleBuf, VIDEO_SCALE_BUF_SIZE, &sScaleOffset) != 0) {
             sScaleMapped = -1;
-            fprintf(stderr, "bt3-ps3: could not map the scale buffer for the RSX; using the PPU scaler\n");
-            fflush(stderr);
+            video_logf("vid: scale blit unavailable (map failed); using the PPU scaler");
             return 0;
         }
         sScaleMapped = 1;
-        fprintf(stderr, "bt3-ps3: RSX scale blit enabled (source offset 0x%x)\n", (unsigned)sScaleOffset);
-        fflush(stderr);
+        video_logf("vid: scale blit on (source offset 0x%x)", (unsigned)sScaleOffset);
     }
     if (sScaleMapped < 0) {
         return 0;
     }
     bytes = (size_t)width * height * 4;
-    if (bytes > sizeof(sScaleBuf)) {
+    if (bytes > VIDEO_SCALE_BUF_SIZE) {
         return 0;
     }
     memcpy(sScaleBuf, xrgb, bytes);
