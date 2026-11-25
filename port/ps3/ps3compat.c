@@ -7,12 +7,28 @@
 #include "ps3_config.h"
 
 /* Early start-up diagnostics: a line appended to USRDIR/bootlog.txt. Unlike the stage trace this does not need
-   bt3_settings.txt to exist, so it can show where a console launch stops before the game's settings are read. */
+   bt3_settings.txt to exist, so it can show where a console launch stops before the game's settings are read.
+   Low-level I/O on purpose: the first call is a constructor, before stdio has been used, and a console run has
+   to leave its reason on the disc even when the C library is not ready yet. The first line of a run truncates
+   the previous log. */
 void Port_BootLog(const char *msg) {
-    FILE *f = fopen(PS3_APP_ROOT "/bootlog.txt", "a");
-    if (f != NULL) {
-        fprintf(f, "%s\n", msg != NULL ? msg : "(null)");
-        fclose(f);
+    static int sStarted;
+    int flags = O_WRONLY | O_CREAT | (sStarted ? O_APPEND : O_TRUNC);
+    int fd = open(PS3_APP_ROOT "/bootlog.txt", flags, 0666);
+    if (fd >= 0) {
+        const char *p = msg != NULL ? msg : "(null)";
+        size_t left = strlen(p);
+        while (left > 0) {
+            ssize_t n = write(fd, p, left);
+            if (n <= 0) {
+                break;
+            }
+            p += n;
+            left -= (size_t)n;
+        }
+        (void)write(fd, "\n", 1);
+        close(fd);
+        sStarted = 1;
     }
 }
 

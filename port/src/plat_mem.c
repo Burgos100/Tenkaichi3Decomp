@@ -21,6 +21,9 @@
 #include <unistd.h>
 #include "ps3_config.h"
 extern void Port_BootLog(const char *msg); /* ps3compat.c: a line in USRDIR/bootlog.txt */
+#define PORT_BOOT_LOG(msg) Port_BootLog(msg)
+#else
+#define PORT_BOOT_LOG(msg) ((void)0)
 #endif
 
 #define HEAP_BASE 0x003BE000u  /* page that holds the first address */
@@ -473,7 +476,7 @@ static uint64_t data_le64(const uint8_t *p) {
 }
 
 static void Port_LoadGameData(void) {
-    char exe[1024], path[1200];
+    char exe[1024], path[1200], log[1400];
     extern const char *Port_DiscRoot(void); /* plat_file.c: <root>/disc, or <root> for the disc tree itself */
     const char *disc = Port_DiscRoot();
     uint8_t *list, *elf, *src[2] = {NULL, NULL};
@@ -497,6 +500,10 @@ static void Port_LoadGameData(void) {
         return;
     }
     exe[n] = '\0';
+    snprintf(log, sizeof(log), "Port_LoadGameData: exe=%s", exe);
+    PORT_BOOT_LOG(log);
+    snprintf(log, sizeof(log), "Port_LoadGameData: disc=%s", disc);
+    PORT_BOOT_LOG(log);
     if (gPortDataStripped == 1 && getenv("BT3_DATA") == NULL) {
         /* A release program started from another folder (a double click, a shortcut): its data, saves and
            settings are next to it. If there is no gamedata here but there is next to the program, work there. */
@@ -529,8 +536,11 @@ static void Port_LoadGameData(void) {
         exe[n - 4] = '\0'; /* Name.exe keeps its list in Name.dat */
     }
     snprintf(path, sizeof(path), "%s.dat", exe);
+    snprintf(log, sizeof(log), "Port_LoadGameData: list=%s", path);
+    PORT_BOOT_LOG(log);
     list = read_file(path, &listSize);
     if (list == NULL) {
+        PORT_BOOT_LOG("Port_LoadGameData: no list file");
         if (gPortDataStripped == 1) {
             data_fail("this program needs the file that came with it", path);
         }
@@ -539,6 +549,7 @@ static void Port_LoadGameData(void) {
     if (listSize < 16 || memcmp(list, "BT3D", 4) != 0) {
         data_fail("damaged file", path);
     }
+    PORT_BOOT_LOG("Port_LoadGameData: list ok");
     count = data_le32(list + 4);
     want = data_le64(list + 8);
     if ((size_t)count > (listSize - 16) / 16) {
@@ -582,6 +593,7 @@ static void Port_LoadGameData(void) {
     if (src[1] == NULL) {
         data_fail("the game's menu program was not found", path);
     }
+    PORT_BOOT_LOG("Port_LoadGameData: disc files ok");
     for (i = 0; i < count; i++) {
         uint32_t r[4]; /* address in this program, source, offset in it, length */
         const uint8_t *from;
@@ -621,6 +633,7 @@ static void Port_LoadGameData(void) {
     if (hash != want) {
         data_fail("the game's programs in your game data are not the unmodified USA release (SLUS-21678)", NULL);
     }
+    PORT_BOOT_LOG("Port_LoadGameData: done");
 }
 
 #if PORT_LOW_REGION
@@ -746,9 +759,6 @@ __attribute__((constructor)) static void Port_MapMemory(void) {
 #endif
     gPortStage = "reading the game's programs from gamedata";
     Port_LoadGameData();
-#if defined(PORT_PS3)
-    Port_BootLog("Port_LoadGameData done");
-#endif
     gPortStage = "reserving the game's memory";
 #if defined(PORT_PS3)
     /* PS2-visible windows are translated to BSS backing by Port_Ptr; the low arena stays 48 MB. */
