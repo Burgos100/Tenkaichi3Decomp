@@ -599,7 +599,14 @@ extern int Port_Setting(const char *name, int def); /* plat_settings.c */
 int Port_AspectMilli(void) {
     if (sAspectMilli < 0) {
         int a = 0, b = 0, w = 0, h = 0;
+#if defined(PORT_PS3)
+        /* The console has no settings window; a TV is 16:9 by default, and the same aspect_milli key the PC port
+           saves can still ask for another shape. widescreen=0 in bt3_settings.txt forces the original 4:3. */
+        int def = Port_Setting("widescreen", 1) != 0 ? 1778 : 1333;
+        sAspectMilli = Port_Setting("aspect_milli", def); /* the saved choice; the variables below win */
+#else
         sAspectMilli = Port_Setting("aspect_milli", 1333); /* the saved choice; the variables below win */
+#endif
         if (getenv("BT3_WIDE") != NULL && atoi(getenv("BT3_WIDE")) == 0) {
             sAspectMilli = 1333; /* 4:3 */
         } else if (getenv("BT3_ASPECT") != NULL && sscanf(getenv("BT3_ASPECT"), "%d:%d", &a, &b) == 2 && a > 0 && b > 0) {

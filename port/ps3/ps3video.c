@@ -2,7 +2,7 @@
  * CPU-to-RSX scanout for the software GS path.
  *
  * The game still produces an XRGB frame in the GS reference renderer. This module scales
- * that 512 x 448 picture to the 4:3 rectangle of the display buffer and flips it with
+ * that 512 x 448 picture to the display buffer's picture rectangle and flips it with
  * VSync. The RSX blit engine does the scaling from a mapped main-memory copy of the frame;
  * a plain PPU nearest-neighbour loop remains as the fallback when the engine or the mapping
  * is unavailable (present_blit=0 forces it).
@@ -356,6 +356,11 @@ int Port_Ps3VideoInit(void) {
         }
     }
     video_logf("vid: RSX ready");
+    {
+        extern int Port_AspectMilli(void);
+        video_logf("vid: picture aspect=%d/1000 (widescreen=%d)", Port_AspectMilli(),
+                   Port_AspectMilli() > 1340);
+    }
     atexit(video_shutdown);
 
     /* The official PSL1GHT sample brings RSX up first and reads the video state afterwards. Doing it in
@@ -468,9 +473,9 @@ static int video_blit_frame(const uint32_t *xrgb, uint32_t width, uint32_t heigh
     return 1;
 }
 
-/* The picture the game hands us is 512 x 448 (a 4:3 image with non-square pixels). Scale it to the
-   largest 4:3 rectangle of the screen, nearest neighbour, into the back display buffer. The bars are
-   cleared once at init and the blit never touches them again. */
+/* The picture the game hands us is 512 x 448 (non-square GS pixels). Scale it to the picture rectangle of the
+   screen (16:9 on PS3 by default, see Port_AspectMilli), nearest neighbour, into the back display buffer. The
+   bars are cleared once at init and the blit never touches them again. */
 void Port_Ps3VideoPresent(const uint32_t *xrgb, uint32_t width, uint32_t height) {
     static int sLoggedPresent;
     static int sDumpCount;
@@ -575,12 +580,18 @@ void Port_Ps3VideoPresent(const uint32_t *xrgb, uint32_t width, uint32_t height)
 
     back = (uint8_t)(sFront ^ 1);
 
-    /* 4:3 fit, letterboxed/pillarboxed in black. */
-    dh = sHeight;
-    dw = sHeight * 4 / 3;
-    if (dw > sWidth) {
-        dw = sWidth;
-        dh = sWidth * 3 / 4;
+    /* The picture's shape: 4:3 on the console by origin, 16:9 on PS3 (plat_stub.c: aspect_milli/widescreen), and
+       whatever the PC port's setting says. Bars appear only when the screen is narrower than the picture. */
+    {
+        extern int Port_AspectMilli(void);
+        uint32_t aspect = (uint32_t)Port_AspectMilli();
+
+        dh = sHeight;
+        dw = (uint32_t)(((uint64_t)sHeight * aspect) / 1000u);
+        if (dw > sWidth) {
+            dw = sWidth;
+            dh = (uint32_t)(((uint64_t)sWidth * 1000u) / aspect);
+        }
     }
     x0 = (sWidth - dw) / 2;
     y0 = (sHeight - dh) / 2;

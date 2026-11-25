@@ -113,6 +113,31 @@ void PortInput_Fresh(void) {}
 void PortInput_Pump(void) {}
 void Port_StateTouch(void *p, unsigned long n) { (void)p; (void)n; }
 
+/*
+ * The PC build wraps Progress_Main (headless.c) to tell the renderer that the menus are running: their 2D is a
+ * 4:3 page that the widescreen layout rearranges, not a fight's HUD. headless.c is not part of this build, so
+ * the same wrap is registered here (the link adds --wrap=Progress_Main). The character reference's model
+ * viewer asks to be treated as a fight between its two calls (menu_h_b.c: Port_MenuScene3D).
+ */
+int gPortMenuMode;
+static int sMenuScene3D;
+void Port_MenuScene3D(int on) {
+    on = on != 0;
+    if (on != sMenuScene3D) {
+        sMenuScene3D = on;
+        gPortMenuMode = !on;
+    }
+}
+extern int __real_Progress_Main(int arg);
+int __wrap_Progress_Main(int arg) {
+    int r;
+
+    gPortMenuMode = !sMenuScene3D;
+    r = __real_Progress_Main(arg);
+    gPortMenuMode = 0;
+    return r;
+}
+
 
 /*
  * This first PS3 renderer uses the existing CPU GS rasterizer and copies its
