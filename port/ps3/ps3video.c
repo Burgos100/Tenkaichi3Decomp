@@ -19,6 +19,7 @@
 #include <sys/memory.h>
 #include <sys/systime.h>
 #include <sysmodule/sysmodule.h>
+#include <sysutil/sysutil.h>
 #include <sysutil/video.h>
 
 /* The RSX sees main memory through the LV2 page tables, and it needs the buffer's pages mapped by
@@ -76,6 +77,50 @@ static void video_logf(const char *fmt, ...) {
     vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
     Port_BootLog(line);
+}
+
+/* ---- shutdown ----------------------------------------------------------------------------------------
+ * Closing the game has two paths: the port's own Exit choice (exit(0)) and the XMB's Quit Game. The XMB does
+ * not kill the process behind its back: it sends SYSUTIL_EXIT_GAME to the callback registered here, and the
+ * application has to poll for it (sysUtilCheckCallback) and leave. Neither path used to run, so the process
+ * (and its RSX display/flip state) was torn down while the GPU was still working; on a console that ends in
+ * a system error (the triple beep). Quiesce the RSX before sysProcessExit, and poll the system event at every
+ * blank and every presented picture. */
+static volatile int sSystemExit;
+static int sShutdownDone;
+
+static void video_sysutil_callback(u64 status, u64 param, void *userdata) {
+    (void)param;
+    (void)userdata;
+    if (status == SYSUTIL_EXIT_GAME) {
+        sSystemExit = 1;
+    }
+}
+
+static void video_shutdown(void) {
+    if (sShutdownDone) {
+        return;
+    }
+    sShutdownDone = 1;
+    sysUtilUnregisterCallback(SYSUTIL_EVENT_SLOT0);
+    if (sContext != NULL) {
+        /* The last frame is normally already waited for (present does it), but an exit can arrive between
+           queuing a flip and waiting on it. Let the GPU finish, then put the FIFO to rest. */
+        rsxSetWaitForIdle(sContext);
+        gcmSetWaitFlip(sContext);
+        rsxFinish(sContext, 1);
+        video_logf("vid: RSX stopped for exit");
+        sContext = NULL;
+    }
+}
+
+/* Called every game blank and every present: the system menu's Quit Game must be answered by the app. */
+void Port_Ps3VideoPoll(void) {
+    sysUtilCheckCallback();
+    if (sSystemExit) {
+        video_logf("vid: the system asked the game to exit");
+        exit(0); /* atexit runs video_shutdown: the GPU is idle before the process goes */
+    }
 }
 
 /* LV2's address allocator works in 256 MB spans (PSL1GHT's sbrk asks for exactly that), so one span is
@@ -271,6 +316,8 @@ int Port_Ps3VideoInit(void) {
        calls below say whether the modules are actually usable. */
     ret = sysModuleLoad(SYSMODULE_SYSUTIL);
     video_logf("vid: sysutil load=0x%x", (unsigned)ret);
+    ret = sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, video_sysutil_callback, NULL);
+    video_logf("vid: sysutil callback=0x%x", (unsigned)ret);
     ret = sysModuleLoad(SYSMODULE_GCM_SYS);
     video_logf("vid: gcm load=0x%x", (unsigned)ret);
 
@@ -309,6 +356,7 @@ int Port_Ps3VideoInit(void) {
         }
     }
     video_logf("vid: RSX ready");
+    atexit(video_shutdown);
 
     /* The official PSL1GHT sample brings RSX up first and reads the video state afterwards. Doing it in
        this order matters on a console: before GCM is initialised the state can read as disabled. */
@@ -427,14 +475,24 @@ void Port_Ps3VideoPresent(const uint32_t *xrgb, uint32_t width, uint32_t height)
     static int sLoggedPresent;
     static int sDumpCount;
     static int sPresentCount;
+    static int sExitAfter = -1;
     uint8_t back;
     uint32_t dw, dh, x0, y0, x, y;
     uint32_t stepX, stepY, sx, sy;
     uint32_t *dst;
 
     if (sContext == NULL) return;
+    Port_Ps3VideoPoll();
     if (xrgb == NULL || width == 0 || height == 0) return;
     sPresentCount++;
+    if (sExitAfter < 0) { /* test_exit_after: exercise the exit path in an emulator (0 = off) */
+        extern int Port_Setting(const char *name, int def);
+        sExitAfter = Port_Setting("test_exit_after", 0);
+    }
+    if (sExitAfter > 0 && sPresentCount >= sExitAfter) {
+        video_logf("vid: test exit after %d presents", sExitAfter);
+        exit(0);
+    }
     if (sCaptureEvery < 0) {
         extern int Port_Setting(const char *name, int def);
         sCaptureEvery = Port_Setting("test_capture_every", 0);

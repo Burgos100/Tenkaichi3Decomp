@@ -361,6 +361,12 @@ static void late_wait(void) {
     }
 }
 void Port_VBlank(void) {
+#if defined(PORT_PS3)
+    {   /* the XMB's Quit Game must be answered by the app (ps3video.c) */
+        extern void Port_Ps3VideoPoll(void);
+        Port_Ps3VideoPoll();
+    }
+#endif
     Port_LagMark('W'); /* (the game has come to wait for a blank) */
     {
         extern void Port_SessionPoll(void); /* gs/state.c: the state at the first blank is kept; an online session
