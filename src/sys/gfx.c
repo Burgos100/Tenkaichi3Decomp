@@ -98,9 +98,9 @@ extern volatile u32 *Port_DmaReg(u32 addr);
 #define GS_DISPLAY2 GS_REG64(0x120000A0)
 #define GS_EXTWRITE GS_REG64(0x120000D0)
 
-/* Switches the GS to interlaced NTSC field mode and builds the 512x448 double buffer in gGfx. */
-void Gfx_InitDrawEnv(void) {
-    sceGsResetGraph(0, 1, 2, 0);
+/* Builds the 512x448 double buffer in gGfx: the per-frame draw env + clear packet of each buffer, what
+   sceGsSwapDBuff sends. Pure data, so the PS3 build can build it too (it has no libgraph). */
+static void Gfx_BuildDBuff(void) {
     sceGsSetDefDBuff(&gGfx.db, 0, GFX_WIDTH, GFX_HEIGHT, 3, GS_PSMZ24, 1);
     gGfx.db.clear0.xyz2a = GS_SET_XYZ(GFX_OFX, GFX_OFY, 0);
     gGfx.db.clear0.xyz2b = GS_SET_XYZ(GFX_OFX + (GFX_WIDTH << 4), GFX_OFY + (GFX_HEIGHT << 4), 0);
@@ -118,6 +118,12 @@ void Gfx_InitDrawEnv(void) {
     gGfx.db.draw1.xyoffset1 = GS_SET_XYOFFSET(GFX_OFX, GFX_OFY);
     gGfx.db.draw1.scissor1 = GS_SET_SCISSOR(0, GFX_WIDTH - 1, 0, GFX_HEIGHT - 1);
     gGfx.db.draw1.zbuf1 = GS_SET_ZBUF(GFX_ZBP, GS_PSMZ24, 0);
+}
+
+/* Switches the GS to interlaced NTSC field mode and builds the 512x448 double buffer in gGfx. */
+void Gfx_InitDrawEnv(void) {
+    sceGsResetGraph(0, 1, 2, 0);
+    Gfx_BuildDBuff();
     FlushCache(0);
 }
 
@@ -161,8 +167,13 @@ void Gfx_Init(void) {
     /* The PS3 port initializes RSX scanout in main_ps3.c and feeds GIF packets
        to its own GS implementation. The libgraph/PS2 draw-environment calls
        below target GS registers and crash under the PPU runtime. Set up the
-       software rasteriser's GS state directly so frames have a valid target. */
+       software rasteriser's GS state directly so frames have a valid target.
+       The double buffer itself is only data (sceGsSetDefDBuff), and its clear
+       packet is what clears the next frame's buffer: without it, screens that
+       leave the background to libgraph keep every frame's leftovers (the
+       memory-card window's close animation left a stack of outlines). */
     memset(&gGfx, 0, sizeof(gGfx));
+    Gfx_BuildDBuff();
     Gs_Ps3InitState();
     GTRACE("PS3 renderer initialized");
     return;
@@ -238,6 +249,9 @@ void Gfx_EndFrame(s32 vsyncs) {
     Vsync_Wait(vsyncs);
     gGfx.frame++;
     gGfx.field = gGfx.field == 0;
+    /* The draw env + clear of the buffer the frame about to be flushed draws into (libgraph's job): without it
+       the software GS keeps whatever the build left there. */
+    sceGsSwapDBuff(&gGfx.db, gGfx.frame);
 #else
     Fade_DrawScreen();
 #ifdef PORT
