@@ -330,6 +330,10 @@ u32 Port_TitleAutoButtons(void) {
     case 1:
         return PADG_START;
     case 2:
+        /* The menu opens on New Game; step down to Continue (cursor 1) and take it, as the test flow wants. */
+        if (gTitle->cursor == 0) {
+            return PADG_DOWN;
+        }
         return PADG_CROSS;
     }
     return 0;
