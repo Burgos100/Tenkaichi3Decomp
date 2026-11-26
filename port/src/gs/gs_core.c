@@ -1777,7 +1777,7 @@ static int tri_span(TriEdge *e0, TriEdge *e1, TriEdge *e2, int xa, int xb, int *
         return 0;
     }
     xl = (int)((lo + 15) >> 4);
-    xr = (int)(hi >> 4);
+    xr = (int)((hi - 1) >> 4); /* (a right edge is open: a sample exactly on it belongs to the triangle on its right) */
     if (xl < xa) xl = xa;
     if (xr > xb) xr = xb;
     if (xl > xr) {
