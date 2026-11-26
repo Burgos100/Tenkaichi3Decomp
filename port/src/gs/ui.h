@@ -87,6 +87,7 @@ void Ui_DrawGL(void); /* the OpenGL back end: draws this frame's window with the
 int Ui_Event(const SDL_Event *ev); /* 1 = the window used the event */
 int GsDraw_FrameSkip(void);       /* gs_draw.c */
 void GsDraw_FrameSkipSet(int on);
+void GsDraw_FrameSkipTick(void);  /* the decision for the coming picture, once a tick (the PS3 port; the windowed one calls it in GsGpu_FrameEnd) */
 void GsGpu_Vsync(int on); /* gs_gpu.c */
 void GsGl_Vsync(int on);  /* gs_gl.c */
 int Port_Setting(const char *name, int def); /* plat_settings.c */

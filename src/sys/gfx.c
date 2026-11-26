@@ -246,6 +246,14 @@ void Gfx_EndFrame(s32 vsyncs) {
     Dbg_ProfColor(gBattleProf, 0x80404040);
     Dbg_EndFrame();
     Vu0_CheckState();
+#ifdef PORT
+    /* A tick that is more than a blank behind its display clock is computed but not drawn or shown (the
+       "frame_skip" setting): the picture of the very list this tick ends with, which is flushed after this. */
+    {
+        extern void GsDraw_FrameSkipTick(void);
+        GsDraw_FrameSkipTick();
+    }
+#endif
     Vsync_Wait(vsyncs);
     gGfx.frame++;
     gGfx.field = gGfx.field == 0;

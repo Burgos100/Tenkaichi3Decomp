@@ -94,14 +94,12 @@ int Port_VBlankUsLeft(void) {
 }
 
 /* How far behind its grid the game is, in microseconds: the coming vertical blank was due that long ago (0: it
-   is not due yet, or there is no grid). For gs/gs_draw.c, which leaves pictures out when the machine is behind. */
+   is not due yet, or there is no grid). For gs/gs_draw.c, which leaves pictures out when the machine is behind.
+   On the PS3 the grid is the flap of the RSX display (Port_VBlank waits on it as the console's interrupt did), so
+   the same measurement holds there: a tick that is late by more than a blank may be shown without its picture. */
 int Port_PaceBehindUs(void) {
-#if defined(PORT_PS3)
-    return 0; /* the PS3 port presents every frame; the pace grid is not aligned to real time here */
-#else
     unsigned long long t = now_ns();
     return sPaceNext != 0 && t > sPaceNext && t - sPaceNext < 100000000ull ? (int)((t - sPaceNext) / 1000ull) : 0;
-#endif
 }
 
 /* The game's pace, 1000 = its own. Online it is the match's and nothing else (gs/net.c: 1000 or 1200, the same on
@@ -201,15 +199,6 @@ static void win_no_throttling(void) {
 #endif
 
 static void vblank_wait(void) {
-#if defined(PORT_PS3)
-    {
-        struct timespec ts;
-        ts.tv_sec = 0;
-        ts.tv_nsec = 16666666L;
-        nanosleep(&ts, NULL);
-    }
-    return;
-#endif
     struct timespec ts;
     unsigned long long t = now_ns(), after;
 
@@ -393,7 +382,14 @@ void Port_VBlank(void) {
                those due before this blank now, those due at it after the wait */
             extern void GsGpu_InterpPump(int ahead_ms, int all);
             extern int gsInterp; /* gs/gs_draw.c: in-between pictures (their timing counts from the blanks) */
+#if defined(PORT_PS3)
+            /* The console's clock is the RSX display's flap: the game's blanks are waited for on the same grid as
+               the windowed ports' (the flip in ps3video.c only keeps a picture from being overwritten), so speed,
+               frame skipping and the low-input-lag option all see real time here. */
+            int timed = getenv("BT3_UNCAPPED") == NULL && !warp && !again;
+#else
             int timed = (GsGpu_Enabled() || getenv("BT3_PACED") != NULL) && getenv("BT3_UNCAPPED") == NULL && !warp && !again;
+#endif
             /* (not while blanks are run again after a rollback or run ahead for an online session: those are
                not shown and not timed, and waiting for a picture here would slow the catching up) */
             if (timed && Port_LateInput() && !Port_NetSession() && sLateOwed < 2) {

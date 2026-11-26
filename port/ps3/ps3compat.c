@@ -166,3 +166,37 @@ void GsGpu_Native(int effect) { (void)effect; }
 void GsGpu_PagesMoved(uint32_t delta) { (void)delta; }
 int GsGpu_ReadFrame(uint32_t fbp, uint8_t *rgba) { (void)fbp; (void)rgba; return 0; }
 int GsGpu_Snapshot(uint32_t fbp) { (void)fbp; return 0; }
+
+/* ---- frame skipping (frame_skip) ----------------------------------------------------------------------------
+ * The decision lives in gs_draw.c on the PC, which this build does not compile (it is also the SDL/window half).
+ * The mechanism is shared (gs_internal.h: GS_NO_PICTURE leaves a tick's drawing and showing out); here is the
+ * decision once a tick. plat_stub.c holds the game to the display's blank grid even without a window, and says
+ * how far behind that grid the game is as a picture ends: more than a blank behind, the next picture is left
+ * out. At most four in a row, so something is shown at least every fifth tick. The "frame_skip" setting turns it
+ * off (the PC's "Skip frames instead of slowing down"); on by default as there. */
+int gsSkipFrame;
+static int sSkipOn = -1, sSkipRun;
+
+int GsDraw_FrameSkip(void) {
+    if (sSkipOn < 0) {
+        extern int Port_Setting(const char *name, int def);
+        sSkipOn = Port_Setting("frame_skip", 1) != 0;
+    }
+    return sSkipOn;
+}
+
+void GsDraw_FrameSkipSet(int on) {
+    extern void Port_SettingSave(const char *name, int value);
+    sSkipOn = on != 0;
+    Port_SettingSave("frame_skip", sSkipOn);
+}
+
+void GsDraw_FrameSkipTick(void) {
+    extern int Port_PaceBehindUs(void);
+    extern unsigned long long Port_BlankNs(void);
+    int behind = Port_PaceBehindUs();
+    int skip = GsDraw_FrameSkip() && behind > (int)(Port_BlankNs() / 1000ull) && sSkipRun < 4;
+
+    sSkipRun = skip ? sSkipRun + 1 : 0;
+    gsSkipFrame = skip;
+}

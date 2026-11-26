@@ -4229,7 +4229,7 @@ static void chain_end(void) {
                     sPix[3], sPix[0], sPix[1], sPix[2], sTriTested, sTriPassed, (unsigned long long)gs.xyoffset[0], (unsigned long long)fr);
             fflush(stderr);
         }
-        if (finished && fbw == 8 && fpsm == 0) {
+        if (finished && !GS_NO_PICTURE && fbw == 8 && fpsm == 0) {
             st0 = now_ns();
             Gs_StoreImage32(fbp * 32, 512, 448, frame32);
             sProfStoreNs = now_ns() - st0;

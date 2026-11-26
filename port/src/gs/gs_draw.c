@@ -5164,7 +5164,7 @@ void GsDraw_FrameSkipSet(int on) {
     Port_SettingSave("frame_skip", sSkipOn);
 }
 
-static void skip_decide(void) {
+void GsDraw_FrameSkipTick(void) {
     extern int Port_PaceBehindUs(void);        /* plat_stub.c */
     extern volatile int gPortNetWindowClose;   /* (any picture the settings or online window waits for is shown) */
     extern int gPortOverlayOpen;
@@ -5201,7 +5201,7 @@ void GsGpu_FrameEnd(void) {
         sInterpPrevCount = 0;
         sInterpPrevPrimCount = 0;
         gsVertCount = gsVuVertCount = gsVuIdxCount = gsVuUniCount = gsDrawCount = 0;
-        skip_decide();
+        GsDraw_FrameSkipTick();
         return;
     }
     uint64_t t0 = gpu_now();
@@ -5318,5 +5318,5 @@ void GsGpu_FrameEnd(void) {
         }
     }
     gGpuEndNs += gpu_now() - t0;
-    skip_decide();
+    GsDraw_FrameSkipTick();
 }
