@@ -1545,23 +1545,27 @@ static int draw_sprite_fast(Target *sf, int ctx, const Vertex *a, const Vertex *
     return 1;
 }
 
-/* A sprite with no texture and the plain "Cs * As + Cd * (1 - As)" blend: the fades' full-screen rectangles.
-   The state checks and the page layout are the fast sprite path's; the colour is flat, so a pixel is a palette-
-   free blend and a store (eight of them share one page group). */
+/* A sprite with no texture and a flat colour: the menus' full-screen rectangle (opaque, which is most of a menu
+   frame's pixels) and the fades' blends. The state checks and the page layout are the fast sprite path's; the
+   colour is flat, so a pixel is a palette-free blend (or a plain copy) and a store, eight of them sharing one page
+   group. With ABE on the blend is the menus' "Cs * As + Cd * (1 - As)"; with ABE off the colour and its alpha byte
+   are written as they are, as pixel() does. */
 static int draw_sprite_fill(Target *sf, int ctx, const Vertex *a, const Vertex *b) {
     static const uint8_t grp[8] = {0, 1, 4, 5, 8, 9, 12, 13};
     uint64_t test = gs.test[ctx], zb = gs.zbuf[ctx], pr = gs.prim, fr = gs.frame[ctx], al = gs.alpha[ctx],
              sc = gs.scissor[ctx];
     uint32_t fbp, fbw, zbp, zval, col, sa, inv, cr, cg, cb;
-    int zwrite;
+    int zwrite, blend;
     float x0, x1, y0, y1;
     int xa, xb, ya, yb, x, y;
     unsigned wrote = 0;
 
     if ((pr >> 4) & 1) return 0; /* textured: draw_sprite_fast */
-    if (((pr >> 5) & 1) || !((pr >> 6) & 1) || al != 0x44) return 0;
+    if ((pr >> 5) & 1) return 0; /* fog */
+    if (test & 1) return 0;      /* alpha test */
+    blend = (int)((pr >> 6) & 1);
+    if (blend && al != 0x44) return 0;
     if ((uint32_t)((fr >> 24) & 0x3F) != 0 || (fr >> 32) != 0) return 0;
-    if (test & 1) return 0;
     if ((test >> 16) & 1) {
         if (((test >> 17) & 3) != 1) return 0;
         if ((0x30 | (uint32_t)((zb >> 24) & 15)) != 0x31) return 0;
@@ -1569,13 +1573,21 @@ static int draw_sprite_fill(Target *sf, int ctx, const Vertex *a, const Vertex *
     } else {
         zwrite = 0;
     }
+    /* The colour of the sprite's second vertex, as the general path takes it. */
     col = vcol(b);
     sa = col >> 24;
-    if (sa == 0 || sa > 0x80) return 0;
-    inv = 128 - sa;
-    cr = ((col & 0xFF) * sa) >> 7;
-    cg = (((col >> 8) & 0xFF) * sa) >> 7;
-    cb = (((col >> 16) & 0xFF) * sa) >> 7;
+    if (blend) {
+        if (sa == 0 || sa > 0x80) return 0;
+        inv = 128 - sa;
+        cr = ((col & 0xFF) * sa) >> 7;
+        cg = (((col >> 8) & 0xFF) * sa) >> 7;
+        cb = (((col >> 16) & 0xFF) * sa) >> 7;
+    } else {
+        inv = 0;
+        cr = col & 0xFF;
+        cg = (col >> 8) & 0xFF;
+        cb = (col >> 16) & 0xFF;
+    }
 
     x0 = a->x; x1 = b->x; y0 = a->y; y1 = b->y;
     if (x0 > x1) {
@@ -1747,7 +1759,7 @@ static void tri_edge_init(TriEdge *e, int64_t px, int64_t py, int64_t qx, int64_
 }
 
 /* Steps to the next scanline. Returns 0 when a horizontal edge excludes it. */
-static int tri_edge_row(TriEdge *e, int64_t *lo, int64_t *hi) {
+static int tri_edge_row(TriEdge *e, int64_t *lo, int64_t *hi, int64_t *hi_r) {
     if (e->kind == 0) {
         e->val += e->step;
         return e->val >= 0;
@@ -1759,7 +1771,12 @@ static int tri_edge_row(TriEdge *e, int64_t *lo, int64_t *hi) {
         e->q++;
     }
     if (e->kind == 1) {
-        if (e->q < *hi) *hi = e->q;
+        /* q is the edge's X floored; r says whether the edge is on that sample (r = 0) or just past it. The
+           last sample inside an open right edge is q - 1 when r = 0, q when the edge lies between samples. */
+        if (e->q < *hi || (e->q == *hi && e->r == 0)) {
+            *hi = e->q;
+            *hi_r = e->r;
+        }
     } else if (-e->q > *lo) {
         *lo = -e->q;
     }
@@ -1769,15 +1786,19 @@ static int tri_edge_row(TriEdge *e, int64_t *lo, int64_t *hi) {
 /* The x range of one scanline's inside: the exact intersection of the three edge half-planes, so the pixel loop
    below tests no edges at all. The sample points are at X = x << 4 (the GS's 1/16-pixel unit). */
 static int tri_span(TriEdge *e0, TriEdge *e1, TriEdge *e2, int xa, int xb, int *pxl, int *pxr) {
-    int64_t lo = -((int64_t)1 << 40), hi = (int64_t)1 << 40;
-    int ok0 = tri_edge_row(e0, &lo, &hi), ok1 = tri_edge_row(e1, &lo, &hi), ok2 = tri_edge_row(e2, &lo, &hi);
+    int64_t lo = -((int64_t)1 << 40), hi = (int64_t)1 << 40, hi_r = 1;
+    int ok0 = tri_edge_row(e0, &lo, &hi, &hi_r), ok1 = tri_edge_row(e1, &lo, &hi, &hi_r),
+        ok2 = tri_edge_row(e2, &lo, &hi, &hi_r);
     int xl, xr;
 
     if (!(ok0 && ok1 && ok2)) {
         return 0;
     }
     xl = (int)((lo + 15) >> 4);
-    xr = (int)((hi - 1) >> 4); /* (a right edge is open: a sample exactly on it belongs to the triangle on its right) */
+    /* A right edge is open (a sample exactly on it belongs to the triangle on its right), but a sample to the
+       left of it is this triangle's even when the edge is only a fraction of a unit past the sample. Flooring
+       the edge and dropping the sample at the floor left a dot at every crossing of a 16-unit boundary. */
+    xr = (int)((hi - (hi_r == 0 ? 1 : 0)) >> 4);
     if (xl < xa) xl = xa;
     if (xr > xb) xr = xb;
     if (xl > xr) {
@@ -2647,6 +2668,261 @@ static void seam_widen(Vertex *t) {
     }
 }
 
+#if defined(PORT_PS3)
+/* Widescreen 2D layout (the PC's "Widescreen (beta)" menus, and a fight's HUD): the game draws its 2D for a 4:3
+   picture, and the picture is shown at the display's shape. The PC renderer narrows each 2D piece to the 4:3
+   picture's true shape and anchors it (port/src/gs/gs_draw.c, GsGpu_Draw); this build draws through the software
+   rasteriser, so the same markers and the same rule are applied here, to the vertices before they are drawn. */
+extern int Port_IsWide(void);
+extern int Port_MenusWide(void);
+extern int Port_PageAspectMilli(void);
+extern int Port_AspectMilli(void);
+extern int gPortMenuMode; /* ps3compat.c: the menus are running (Progress_Main) */
+extern int gGsMainFbp;    /* gs_sony.c: the frame buffer the game shows */
+
+static int sMenuAnchor;   /* gsAnchor: 0 none, 1..8 a HUD/2D part, 9..21 a widescreen menu part */
+static int sMenuEdgeTop;  /* the page-edge part's rule (0x30 / 0x31) */
+static int sMenuFillWide; /* pieces as wide as the 4:3 screen fill too (0x32) */
+static float sMenuNudge, sMenuNudgeY;
+static int sMenuFreeNow;  /* a piece that must not be cut at the 4:3 page's edge (0x2D / 0x2E) */
+
+static void menu_marker(int effect) {
+    if (effect >= 0x22 && effect <= 0x2C) { /* centre / fill / left / right; centre, left, right, bars too; page; top; edge */
+        sMenuAnchor = effect - 0x22 + 9;
+        sMenuEdgeTop = 0;
+        sMenuFillWide = 0;
+        sMenuNudge = 0.0f;
+        sMenuNudgeY = 0.0f;
+        return;
+    }
+    if (effect >= 0x15 && effect <= 0x18) { /* 5/6: extended life bar; 7: loading page; 8: an announcement */
+        sMenuAnchor = effect - 0x10;
+        return;
+    }
+    if (effect >= 0x10 && effect <= 0x14) {
+        sMenuAnchor = effect == 0x13 ? 0 : effect == 0x14 ? 4 : effect - 0x0F;
+        return;
+    }
+    if (effect == 0x2F) { sMenuAnchor = 21; return; } /* a split page */
+    if (effect == 0x34) { sMenuAnchor = 14; sMenuNudge = 0.0f; sMenuNudgeY = -24.0f; return; } /* LEFT_ALL moved up */
+    if (effect == 0x33) { sMenuAnchor = 13; sMenuNudge = 18.0f; sMenuNudgeY = 0.0f; return; } /* CENTER_ALL moved right */
+    if (effect == 0x32) { sMenuFillWide = 1; return; }
+    if (effect == 0x30 || effect == 0x31) { sMenuAnchor = 18; sMenuEdgeTop = effect == 0x30 ? 1 : 2; return; }
+    if (effect == 0x2D || effect == 0x2E) { sMenuFreeNow = effect == 0x2D; return; }
+}
+
+/* Whether a 2D piece is moving (sliding in or out), so that it is not cut at the 4:3 screen's edges: it then
+   comes in from the edge of the wide picture. The same rule as the PC renderer (gs_draw.c, menu_piece_moving). */
+#define MENU_MOVE_SLOTS 1024
+typedef struct { uint64_t key; float x0, x1; unsigned seen, moved; int count; } MenuMove;
+static MenuMove sMenuMove[MENU_MOVE_SLOTS];
+static int menu_piece_moving(const Vertex *v, const Vertex *last, float x0, float x1, float h) {
+    static int off = -1;
+    uint64_t key = 1469598103934665603ull;
+    float st[4];
+    const unsigned char *b = (const unsigned char *)st;
+    unsigned i, slot;
+    MenuMove *m;
+
+    if (off < 0) {
+        off = getenv("BT3_MENU_MOVECLIP") != NULL; /* (testing: cut moving pieces too, as before) */
+    }
+    if (off) {
+        return 0;
+    }
+    st[0] = v->s;
+    st[1] = v->t;
+    st[2] = last->s;
+    st[3] = last->t;
+    for (i = 0; i < sizeof(st); i++) {
+        key = (key ^ b[i]) * 1099511628211ull;
+    }
+    slot = (unsigned)(key ^ (key >> 32)) & (MENU_MOVE_SLOTS - 1);
+    for (i = 0; i < 8; i++, slot = (slot + 1) & (MENU_MOVE_SLOTS - 1)) {
+        m = &sMenuMove[slot];
+        if (m->key == key || m->key == 0 || gGsFrame - m->seen > 30) {
+            break;
+        }
+    }
+    if (i == 8) {
+        return 0;
+    }
+    if (m->key != key || gGsFrame - m->seen > 30) {
+        m->key = key; m->x0 = x0; m->x1 = x1; m->seen = gGsFrame; m->moved = 0; m->count = 1;
+        return 0;
+    }
+    if (m->seen == gGsFrame) { /* a second one alike in this frame: alike pieces are taken as still */
+        m->count++;
+        return 0;
+    }
+    if (m->count > 1) {
+        m->count = 1;
+        m->x0 = x0;
+        m->x1 = x1;
+        m->seen = gGsFrame;
+        return 0;
+    }
+    if ((x0 - m->x0 > 0.25f || m->x0 - x0 > 0.25f || x1 - m->x1 > 0.25f || m->x1 - x1 > 0.25f) &&
+        x0 - m->x0 < 128.0f && m->x0 - x0 < 128.0f) {
+        m->moved = gGsFrame;
+    }
+    m->x0 = x0;
+    m->x1 = x1;
+    m->seen = gGsFrame;
+    return m->moved != 0 && gGsFrame - m->moved <= 1;
+}
+
+/* The picture's 2D pieces at the true shape of the 4:3 art, anchored where the screen's design has them; the
+   PC renderer's rule (gs_draw.c, GsGpu_Draw), on the software rasteriser's vertices. Returns 1 if the vertices
+   were moved (and the scissor may have been narrowed; the caller restores gs.scissor[ctx]). */
+static int menu_layout(int ctx, Vertex *v, int n, int type) {
+    uint64_t prim = gs.prim;
+    uint32_t t0 = (uint32_t)gs.tex0[ctx];
+    uint32_t tbp = t0 & 0x3FFF, tpsm = (t0 >> 20) & 0x3F;
+    uint32_t zbp = (uint32_t)gs.zbuf[ctx] & 0x1FF;
+    int tme = (int)((prim >> 4) & 1), fst = (int)((prim >> 8) & 1);
+    int anchor = sMenuAnchor;
+    float x0 = v[0].x, x1 = x0, y0 = v[0].y, y1 = y0, pivot = -1.0f;
+    int i, whole, tex_is_target = 0;
+    float narrow;
+
+    if (!Port_IsWide()) {
+        return 0;
+    }
+    if (gPortMenuMode) {
+        if (!(((anchor == 9 || (anchor >= 11 && anchor <= 19) || anchor == 21) && Port_MenusWide()) ||
+              (anchor == 7 && Port_PageAspectMilli() > 1340))) {
+            return 0;
+        }
+    }
+    whole = tme && tpsm == 1 && type == 6 && tbp / 32 == zbp; /* the cross-fade's picture */
+    for (i = 0; i < sTargetCount; i++) {
+        if (sTargets[i].fbp == tbp / 32) {
+            tex_is_target = 1;
+            break;
+        }
+    }
+    if (whole || tex_is_target) {
+        return 0;
+    }
+    if (!(type == 6 || fst || anchor == 8 || (gPortMenuMode && anchor >= 9))) {
+        return 0;
+    }
+    if ((uint32_t)(gs.frame[ctx] & 0x1FF) != (uint32_t)gGsMainFbp) {
+        return 0;
+    }
+    for (i = 1; i < n; i++) {
+        if (v[i].x < x0) { x0 = v[i].x; }
+        if (v[i].x > x1) { x1 = v[i].x; }
+        if (v[i].y < y0) { y0 = v[i].y; }
+        if (v[i].y > y1) { y1 = v[i].y; }
+    }
+    if (type == 6 && !tme && y1 - y0 >= 400.0f) {
+        pivot = -1.0f; /* a full-screen fill or fade: it fills */
+    } else if ((anchor == 9 || anchor == 11 || anchor == 12 || anchor == 16 || anchor == 17 || anchor == 18 ||
+                (anchor >= 13 && anchor <= 15 && (!tme || (sMenuFillWide && y1 >= 447.5f) || (y0 <= 0.5f && y1 >= 447.5f)))) &&
+               x0 <= 0.5f && x1 >= 511.5f) {
+        pivot = -1.0f; /* a piece as wide as the whole 4:3 screen: scenery or a tint over all of it */
+    } else if (anchor == 9 || (anchor >= 11 && anchor <= 19) || anchor == 21) {
+        /* A menu screen converted for widescreen: each part at its true shape about the middle, the left edge or
+           the right edge; what fills the width is marked 10 and not narrowed. */
+        pivot = anchor == 11 || anchor == 14 ? 0.0f : anchor == 12 || anchor == 15 ? 512.0f : 256.0f;
+        if (anchor == 21) { /* (a split page: the edge of the half the piece is in) */
+            pivot = x0 < 250.0f ? 0.0f : 512.0f;
+        }
+        {
+            int corner = anchor == 16 || anchor == 17 || anchor == 18 || (anchor == 13 && x1 - x0 <= 260.0f && y1 <= 140.0f);
+            if (anchor == 18 && sMenuEdgeTop == 1 && x0 >= 200.0f && x1 >= 511.5f && y1 - y0 >= 440.0f) {
+                /* a character's page: the dark veil over the right of the 4:3 screen, from the picture's right edge
+                   against the left edge at its true shape, to the right edge */
+                float from = 256.0f * 1333.333f / (float)Port_AspectMilli();
+                for (i = 0; i < n; i++) {
+                    v[i].x = from + (v[i].x - x0) * (512.0f - from) / (x1 - x0);
+                }
+                pivot = -1.0f;
+            } else if ((corner && y0 <= 8.0f && x0 >= 256.0f && x1 >= 511.5f) ||
+                       (anchor == 17 && y1 <= 114.0f && x0 >= 256.0f)) {
+                pivot = 512.0f; /* a page's piece from the top edge, in the right half against the edge */
+            } else if (anchor == 17 && y1 - y0 > 100.0f) {
+                pivot = -1.0f; /* the item shop's room: scenery in big pieces fills the width */
+            } else if (anchor == 18 && sMenuEdgeTop == 1 && y1 <= 70.0f && (x0 <= 0.5f || x1 >= 511.5f)) {
+                pivot = -1.0f; /* the band behind a character's title: its two halves across the width */
+            } else if (anchor == 18 && sMenuEdgeTop == 1 && y0 >= 200.0f) {
+                pivot = 256.0f;
+            } else if (anchor == 18 && sMenuEdgeTop == 2 && x0 >= 100.0f && y1 <= 400.0f) {
+                pivot = 512.0f; /* Character Reference's list: its window, body, scroll bar and frame, together */
+            } else if (anchor == 18 && x1 >= 511.5f && x0 >= 200.0f) {
+                pivot = 512.0f; /* a page's piece cut off at the right edge */
+            } else if (anchor == 18 && x0 <= 0.5f && x1 <= 312.0f) {
+                pivot = 0.0f;
+            } else if (corner && y0 <= 8.0f && x1 <= 256.0f && x0 <= 0.5f) {
+                pivot = 0.0f;
+            }
+            if (anchor == 11 && x0 >= 256.0f && x1 >= 511.5f) {
+                pivot = 512.0f; /* a piece of a left column that lies in the right half against its edge */
+            } else if (anchor == 12 && x1 <= 256.0f && x0 <= 0.5f) {
+                pivot = 0.0f;
+            }
+        }
+    } else if (x1 - x0 >= 480.0f && anchor != 5 && anchor != 6 && anchor != 8) {
+        pivot = -1.0f; /* other screen-wide flashes and speed lines still reach the edges */
+    } else if (anchor == 7) {
+        pivot = 0.0f; /* the loading screens keep their left margin */
+    } else if (anchor != 0) {
+        pivot = (anchor == 1 || anchor == 5) ? 0.0f : (anchor == 2 || anchor == 6) ? 512.0f : 256.0f;
+        if (anchor == 4) { /* a part without a fixed side (captions): the side it is on */
+            float cx = (x0 + x1) * 0.5f;
+            pivot = x1 <= 300.0f || cx < 180.0f ? 0.0f : x0 >= 212.0f || cx > 332.0f ? 512.0f : 256.0f;
+        }
+    } else {
+        pivot = 256.0f; /* 2D outside the HUD (the pause menu, messages): one page about the middle */
+    }
+    if (pivot >= 0.0f) {
+        narrow = 1333.333f / (float)Port_AspectMilli();
+        for (i = 0; i < n; i++) {
+            v[i].x = pivot + (v[i].x - pivot) * narrow + sMenuNudge;
+            v[i].y += sMenuNudgeY;
+        }
+        {
+            int sx0 = (int)(gs.scissor[ctx] & 0x7FF), sx1 = (int)((gs.scissor[ctx] >> 16) & 0x7FF);
+            int sy0 = (int)((gs.scissor[ctx] >> 32) & 0x7FF), sy1 = (int)((gs.scissor[ctx] >> 48) & 0x7FF);
+            if ((anchor == 9 || (anchor >= 11 && anchor <= 19) || anchor == 21) && (sx0 > 0 || sx1 < 511)) {
+                /* the game's own clipping window (a roster's bar) is in 4:3 positions: narrow it about the same
+                   point as the piece, or the cells moved out of it and were cut while scrolling */
+                float a = (float)sx0, b = (float)(sx1 + 1);
+                a = pivot + (a - pivot) * narrow;
+                b = pivot + (b - pivot) * narrow;
+                sx0 = (int)a;
+                sx1 = (int)(b + 0.5f) - 1;
+                if (sx1 < sx0) {
+                    sx1 = sx0 - 1;
+                }
+                gs.scissor[ctx] = GS_SET_SCISSOR(sx0, sx1, sy0, sy1);
+            }
+            if ((anchor == 9 || (anchor >= 11 && anchor <= 19) || anchor == 21) && !sMenuFreeNow &&
+                !(anchor == 13 && y1 - y0 >= 300.0f) && anchor != 19 &&
+                !menu_piece_moving(&v[0], &v[n - 1], x0, x1, y1 - y0)) {
+                /* what lies beyond the page's edge (plates sliding in) stays out of sight, as on the 4:3 screen */
+                int lo = (int)(pivot - pivot * narrow);
+                int hi = (int)(pivot + (512.0f - pivot) * narrow + 0.5f);
+                if (sx0 < lo) {
+                    sx0 = lo;
+                }
+                if (sx1 + 1 > hi) {
+                    sx1 = hi - 1;
+                }
+                if (sx1 < sx0) {
+                    sx1 = sx0 - 1;
+                }
+                gs.scissor[ctx] = GS_SET_SCISSOR(sx0, sx1, sy0, sy1);
+            }
+        }
+        return 1;
+    }
+    return 0;
+}
+#endif
+
 /* A vertex arrives (XYZ2 / XYZF2 with kick = 1, XYZ3 / XYZF3 with kick = 0). */
 static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
     int seamHit = 0;
@@ -2747,39 +3023,63 @@ static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
             fclose(f);
         }
     }
-    switch (type) {
-    case 0: if (kick) { if (sGpu) { GsGpu_Draw(0, ctx, &v); } else { pixel(sf, ctx, (int)v.x, (int)v.y, v.z, vcol(&v)); } } gs.vcount = 0; break;
-    case 1: if (gs.vcount == 2) { if (kick) { if (sGpu) { GsGpu_Draw(1, ctx, gs.vtx); } else { draw_line(sf, ctx, &gs.vtx[0], &gs.vtx[1]); } } gs.vcount = 0; } break;
-    case 2: if (gs.vcount == 2) { if (kick) { if (sGpu) { GsGpu_Draw(1, ctx, gs.vtx); } else { draw_line(sf, ctx, &gs.vtx[0], &gs.vtx[1]); } } gs.vtx[0] = gs.vtx[1]; gs.vcount = 1; } break;
-    case 3: if (gs.vcount == 3) { if (kick) { if (sGpu && sVtxSeam[0] && sVtxSeam[1] && sVtxSeam[2] && sSeamWiden) { Vertex t[3] = {gs.vtx[0], gs.vtx[1], gs.vtx[2]}; seam_widen(t); GsGpu_Draw(3, ctx, t); } else if (sGpu) { GsGpu_Draw(3, ctx, gs.vtx); } else { draw_triangle(sf, ctx, &gs.vtx[0], &gs.vtx[1], &gs.vtx[2]); } } gs.vcount = 0; } break;
-    case 4: if (gs.vcount == 3 && kick) { if (sGpu) { GsGpu_Draw(3, ctx, gs.vtx); } else { draw_triangle(sf, ctx, &gs.vtx[0], &gs.vtx[1], &gs.vtx[2]); } } break;
-    case 5:
-        if (gs.vcount == 3) {
-            if (kick) { if (sGpu) { GsGpu_Draw(3, ctx, gs.vtx); } else { draw_triangle(sf, ctx, &gs.vtx[0], &gs.vtx[1], &gs.vtx[2]); } }
-            gs.vtx[1] = gs.vtx[2]; /* fan: keep the first vertex */
-            gs.vcount = 2;
-        }
-        break;
-    case 6:
-        if (gs.vcount == 2) {
-            /* A rectangle drawn into TEXTURE memory (a page the game uploads to, addressed as a 64-pixel-wide
-               buffer): the game paints over its fighters' palettes this way, to give them all one alpha before the
-               see-through pass. That has to happen in GS memory, where the GPU back end reads palettes from. */
-            uint32_t fb = (uint32_t)(gs.frame[ctx] & 0x1FF);
-            if (kick && sGpu && ((gs.frame[ctx] >> 16) & 0x3F) == 1 && gGsPageGen[fb] != 0) {
-                draw_sprite(sf, ctx, &gs.vtx[0], &gs.vtx[1]);
-                gGsPageGen[fb]++;
-                gGsPageGen[(fb + 1) & 511]++;
-                gGsPageHash[fb] = page_mix(gGsPageHash[fb], 0x9E3779B97F4A7C15ull + gGsPageGen[fb]);
-                gGsPageHash[(fb + 1) & 511] =
-                    page_mix(gGsPageHash[(fb + 1) & 511], 0xC2B2AE3D27D4EB4Full + gGsPageGen[(fb + 1) & 511]);
-            } else if (kick) {
-                if (sGpu) { GsGpu_Draw(6, ctx, gs.vtx); } else { draw_sprite(sf, ctx, &gs.vtx[0], &gs.vtx[1]); }
+    {
+        const Vertex *vv = gs.vtx;
+#if defined(PORT_PS3)
+        Vertex tv[3];
+        uint64_t scSave = 0;
+        int laid = 0;
+
+        if (kick && type != 0 && gs.vcount >= (type == 6 || type == 1 || type == 2 ? 2 : 3)) {
+            int nv = type == 6 || type == 1 || type == 2 ? 2 : 3;
+
+            memcpy(tv, gs.vtx, (size_t)nv * sizeof(Vertex));
+            scSave = gs.scissor[ctx];
+            laid = menu_layout(ctx, tv, nv, type == 6 ? 6 : type <= 2 ? 1 : 3);
+            if (laid) {
+                vv = tv;
             }
-            gs.vcount = 0;
         }
-        break;
-    default: break;
+#endif
+        switch (type) {
+        case 0: if (kick) { if (sGpu) { GsGpu_Draw(0, ctx, &v); } else { pixel(sf, ctx, (int)v.x, (int)v.y, v.z, vcol(&v)); } } gs.vcount = 0; break;
+        case 1: if (gs.vcount == 2) { if (kick) { if (sGpu) { GsGpu_Draw(1, ctx, vv); } else { draw_line(sf, ctx, &vv[0], &vv[1]); } } gs.vcount = 0; } break;
+        case 2: if (gs.vcount == 2) { if (kick) { if (sGpu) { GsGpu_Draw(1, ctx, vv); } else { draw_line(sf, ctx, &vv[0], &vv[1]); } } gs.vtx[0] = gs.vtx[1]; gs.vcount = 1; } break;
+        case 3: if (gs.vcount == 3) { if (kick) { if (sGpu && sVtxSeam[0] && sVtxSeam[1] && sVtxSeam[2] && sSeamWiden) { Vertex t[3] = {vv[0], vv[1], vv[2]}; seam_widen(t); GsGpu_Draw(3, ctx, t); } else if (sGpu) { GsGpu_Draw(3, ctx, vv); } else { draw_triangle(sf, ctx, &vv[0], &vv[1], &vv[2]); } } gs.vcount = 0; } break;
+        case 4: if (gs.vcount == 3 && kick) { if (sGpu) { GsGpu_Draw(3, ctx, vv); } else { draw_triangle(sf, ctx, &vv[0], &vv[1], &vv[2]); } } break;
+        case 5:
+            if (gs.vcount == 3) {
+                if (kick) { if (sGpu) { GsGpu_Draw(3, ctx, vv); } else { draw_triangle(sf, ctx, &vv[0], &vv[1], &vv[2]); } }
+                gs.vtx[1] = gs.vtx[2]; /* fan: keep the first vertex */
+                gs.vcount = 2;
+            }
+            break;
+        case 6:
+            if (gs.vcount == 2) {
+                /* A rectangle drawn into TEXTURE memory (a page the game uploads to, addressed as a 64-pixel-wide
+                   buffer): the game paints over its fighters' palettes this way, to give them all one alpha before the
+                   see-through pass. That has to happen in GS memory, where the GPU back end reads palettes from. */
+                uint32_t fb = (uint32_t)(gs.frame[ctx] & 0x1FF);
+                if (kick && sGpu && ((gs.frame[ctx] >> 16) & 0x3F) == 1 && gGsPageGen[fb] != 0) {
+                    draw_sprite(sf, ctx, &vv[0], &vv[1]);
+                    gGsPageGen[fb]++;
+                    gGsPageGen[(fb + 1) & 511]++;
+                    gGsPageHash[fb] = page_mix(gGsPageHash[fb], 0x9E3779B97F4A7C15ull + gGsPageGen[fb]);
+                    gGsPageHash[(fb + 1) & 511] =
+                        page_mix(gGsPageHash[(fb + 1) & 511], 0xC2B2AE3D27D4EB4Full + gGsPageGen[(fb + 1) & 511]);
+                } else if (kick) {
+                    if (sGpu) { GsGpu_Draw(6, ctx, vv); } else { draw_sprite(sf, ctx, &vv[0], &vv[1]); }
+                }
+                gs.vcount = 0;
+            }
+            break;
+        default: break;
+        }
+#if defined(PORT_PS3)
+        if (laid) {
+            gs.scissor[ctx] = scSave;
+        }
+#endif
     }
 }
 
@@ -3231,7 +3531,13 @@ static void reg_write(uint32_t addr, uint64_t d) {
     case 0x52: gs.trxreg = d; break;
     case 0x53: gs.trxdir = d; transfer_begin(); break;
     case 0x61: sFinish = 1; break; /* the port's end-of-display-list marker (GS_FINISH in Dma_Flush) */
-    case 0x7F: if (sGpu) { GsGpu_Native((int)d); } break; /* not a GS register: the port's marker (gs_marker.c) */
+    case 0x7F: /* not a GS register: the port's marker (gs_marker.c) */
+#if defined(PORT_PS3)
+        menu_marker((int)d);
+#else
+        if (sGpu) { GsGpu_Native((int)d); }
+#endif
+        break;
     default: break;
     }
 }
@@ -4037,6 +4343,9 @@ static void run_frozen(void) {
     size_t at = 0;
     extern void GsGpu_ListStart(void); /* gs_draw.c: BT3_DRAW_LOG times a picture from here */
 
+#if defined(PORT_PS3)
+    sMenuFreeNow = 0;
+#endif
     GsGpu_ListStart();
     while (at < sFrozenUsed) {
         const uint32_t *b = sFrozen + at;

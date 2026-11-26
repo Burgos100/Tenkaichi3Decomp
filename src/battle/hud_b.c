@@ -803,6 +803,7 @@ void HudGauge_UpdateStatIcons(void) {
 
 #ifdef PORT
 extern int Port_AspectMilli(void);
+extern int Port_IsWide(void);
 extern void Port_GsMarker(s32 effect);
 
 /* Marks the side's life bar so the renderer does not take it for a full-screen flash at very wide ratios. */
@@ -814,7 +815,7 @@ static void HudGauge_HpAnchor(s32 stretch) {
 static s32 HudGauge_WideHpExtra(void) {
     extern int Port_HudLayout(void); /* gs_draw.c: 1 = the long bars were asked for in the settings */
     s32 aspect = Port_AspectMilli();
-    return Port_HudLayout() == 1 && aspect > 1340 ? (256 * (aspect * 3 - 4000) + 2000) / 4000 : 0;
+    return Port_HudLayout() == 1 && Port_IsWide() ? (256 * (aspect * 3 - 4000) + 2000) / 4000 : 0;
 }
 
 /* Extends the life-bar frame and its flash mask through a plain strip; the portrait and lower gauges stay put. */

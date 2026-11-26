@@ -578,31 +578,40 @@ int sceVibSetActParam(int socket, int profileSize, unsigned char *profile, int d
 /* ---- MPEG movies: port/src/plat_movie.c ---- */
 
 /* ---- widescreen ----
-   The picture's shape, as width over height times 1000 (1333 = 4:3, the console's). Wider shapes keep the height
-   of view and add to the sides:
-       BT3_ASPECT=21:9 (or 16:9, 32:9, ...)    the shape asked for
-       BT3_WIDE=1                               16:9          (BT3_WIDE=0: 4:3 whatever else is said)
-       BT3_WINDOW=3440x1440                     a window wider than 3:2 asks for its own shape
+   The player's setting `widescreen` in bt3_settings.txt is the shape the game is drawn for:
+       0  the console's own 4:3 picture;
+       1  true widescreen (beta): a wide picture that keeps the height of view and adds to the sides, with the
+          menus laid out for it (Port_MenusWide, gs_marker.c);
+       2  stretched widescreen: the 4:3 picture, menus and all, stretched across the screen.
+   With no setting, 1 (true widescreen) is used. BT3_WIDESCREEN=<n> over it for a run.
+   The picture's shape is width over height times 1000 (1333 = 4:3). Mode 0 is 1333; modes 1 and 2 are 16:9
+   (1778) unless aspect_milli asks for another shape. BT3_ASPECT=21:9 (or 16:9, 32:9, ...), BT3_WIDE=1 and
+   BT3_WINDOW=3440x1440 (a window wider than 3:2) still ask for a shape of their own for a test.
    The game's projection, culling and effect proportions take Port_WideFactor() (src/battle/btl_cam.c, stg_a.c,
-   eft_*.c, all #ifdef PORT); the renderer keeps 2D art in proportion and shows the picture at this shape
-   (port/src/gs/gs_gpu.c). */
-/* (PORT_HOST: the player's setting, not the game's state. Without it the shape was saved and put back with the
-   game: a session starts by going back to the state of the program's first moments, so a shape chosen in the
-   settings window during the run went back to what it was at start, 4:3 on a first run. Reported as "joining a
-   match resets the screen to 4:3".) */
+   eft_*.c, all #ifdef PORT); the renderer keeps 2D art in proportion and shows the picture at this shape.
+   (PORT_HOST: the player's setting, not the game's state.) */
 PORT_HOST static int sAspectMilli = -1;
+PORT_HOST static int sWidescreen = -1;
 extern int Port_Setting(const char *name, int def); /* plat_settings.c */
+
+int Port_Widescreen(void) {
+    if (sWidescreen < 0) {
+        const char *env = getenv("BT3_WIDESCREEN");
+        int mode = env != NULL && env[0] != '\0' ? atoi(env) : Port_Setting("widescreen", 1);
+        sWidescreen = mode <= 0 ? 0 : mode >= 2 ? 2 : 1;
+    }
+    return sWidescreen;
+}
+/* The settings overlay (PC) or a test changes the mode while the game runs. */
+void Port_WidescreenSet(int mode) {
+    sWidescreen = mode <= 0 ? 0 : mode >= 2 ? 2 : 1;
+    sAspectMilli = -1; /* the shape follows the mode */
+}
 int Port_AspectMilli(void) {
     if (sAspectMilli < 0) {
         int a = 0, b = 0, w = 0, h = 0;
-#if defined(PORT_PS3)
-        /* The console has no settings window; a TV is 16:9 by default, and the same aspect_milli key the PC port
-           saves can still ask for another shape. widescreen=0 in bt3_settings.txt forces the original 4:3. */
-        int def = Port_Setting("widescreen", 1) != 0 ? 1778 : 1333;
-        sAspectMilli = Port_Setting("aspect_milli", def); /* the saved choice; the variables below win */
-#else
-        sAspectMilli = Port_Setting("aspect_milli", 1333); /* the saved choice; the variables below win */
-#endif
+        int saved = Port_Setting("aspect_milli", 0); /* a custom shape (PC); the mode chooses the default */
+        sAspectMilli = Port_Widescreen() == 0 ? 1333 : saved > 1340 ? saved : 1778;
         if (getenv("BT3_WIDE") != NULL && atoi(getenv("BT3_WIDE")) == 0) {
             sAspectMilli = 1333; /* 4:3 */
         } else if (getenv("BT3_ASPECT") != NULL && sscanf(getenv("BT3_ASPECT"), "%d:%d", &a, &b) == 2 && a > 0 && b > 0) {
@@ -639,51 +648,41 @@ int Port_AspectMilli(void) {
 void Port_SetAspectMilli(int milli) {
     sAspectMilli = milli < 1333 ? 1333 : milli > 4000 ? 4000 : milli;
 }
+/* 1 only in true widescreen: the game shows more to the sides and the 2D art is laid out for it. In stretched
+   mode the game draws the 4:3 picture and the present step stretches it, so it must not add sides. */
 int Port_IsWide(void) {
-    return Port_AspectMilli() > 1340;
+    return Port_Widescreen() == 1 && Port_AspectMilli() > 1340;
 }
 /* The picture's width over the console's 4:3 width (1 = not wide). */
 /* In the menus it is 1: their pages are composed for 4:3 (backdrops, scrolling scenery, 2D and 3D placed against
-   each other), so they are shown as they are, stretched to the picture's width (the user's choice). */
-extern int gPortMenuMode; /* headless.c */
+   each other), so they are shown as they are, stretched to the picture's width in stretched mode, and laid out for
+   the wide picture in true widescreen (Port_MenusWide, gs_marker.c). */
+extern int gPortMenuMode; /* headless.c, ps3compat.c */
 float Port_WideFactor(void) {
     return Port_IsWide() && !gPortMenuMode ? (float)Port_AspectMilli() * 3.0f / 4000.0f : 1.0f;
 }
-/* "Menus in 4:3" (F1, UI; setting menus_43): the menus' pages are shown at the shape they were composed for, in the
-   middle with black at the sides, instead of stretched to the picture's width. A fight is not changed.
-   Port_PageAspectMilli is the shape of the page being shown now: what the present step and the loading screens
-   go by. (PORT_HOST: the player's setting, not the game's state.) */
-PORT_HOST static int sMenus43 = -1;
+/* The menu layout is part of the same setting: true widescreen lays the screens out for the wide picture
+   (Port_MenuPage, port/src/gs_marker.c); 4:3 and stretched use the console's 4:3 page. The old menus_43 /
+   menus_wide names are only kept for the PC settings window's setters. */
 int Port_Menus43(void) {
-    if (sMenus43 < 0) {
-        sMenus43 = Port_Setting("menus_43", 0) != 0;
-    }
-    return sMenus43;
+    return Port_Widescreen() == 0;
 }
 void Port_Menus43Set(int on) {
-    sMenus43 = on != 0;
+    if (on) { Port_WidescreenSet(0); }
 }
-/* The menu layout "Widescreen" (setting menus_wide; BT3_MENU_WIDE=0/1 over it): the screens converted for it
-   (Port_MenuPage, port/src/gs_marker.c) have their 2D at its true shape and their backdrops across the whole width;
-   the others are stretched as before. Not with "Menus in 4:3". The default since 0.1.39.3: a player who never chose a
-   layout has it; one who chose Stretched or 4:3 keeps that (the choice saves both settings; an older "Menus in 4:3"
-   saved menus_43 alone, which still wins). */
-PORT_HOST static int sMenusWide = -1;
 int Port_MenusWide(void) {
-    if (sMenusWide < 0) {
-        const char *env = getenv("BT3_MENU_WIDE");
-        sMenusWide = env != NULL && env[0] != '\0' ? atoi(env) != 0 : Port_Setting("menus_wide", 1) != 0;
-    }
-    return sMenusWide && !Port_Menus43();
+    return Port_Widescreen() == 1;
 }
 void Port_MenusWideSet(int on) {
-    sMenusWide = on != 0;
+    Port_WidescreenSet(on ? 1 : 2);
 }
-/* The Tenkaichi Budokai Online screens' letters across: 3/4 at 16:9 with the menu layout "Widescreen" (their page is
+/* The Tenkaichi Budokai Online screens' letters across: 3/4 at 16:9 with the widescreen layout (their page is
    stretched, the letters then keep their shape), else 1 */
 float Port_MenuTextNarrow(void) {
     return Port_MenusWide() && Port_IsWide() ? 1333.333f / (float)Port_AspectMilli() : 1.0f;
 }
+/* The shape the menus and the loading screens are composed for: true widescreen uses the wide page; 4:3 and
+   stretched use the console's 4:3 page (the present step stretches the latter). */
 int Port_PageAspectMilli(void) {
-    return gPortMenuMode && Port_Menus43() ? 1333 : Port_AspectMilli();
+    return Port_Widescreen() == 1 ? Port_AspectMilli() : 1333;
 }

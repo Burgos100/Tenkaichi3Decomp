@@ -358,8 +358,9 @@ int Port_Ps3VideoInit(void) {
     video_logf("vid: RSX ready");
     {
         extern int Port_AspectMilli(void);
+        extern int Port_Widescreen(void);
         video_logf("vid: picture aspect=%d/1000 (widescreen=%d)", Port_AspectMilli(),
-                   Port_AspectMilli() > 1340);
+                   Port_Widescreen());
     }
     atexit(video_shutdown);
 
@@ -580,8 +581,8 @@ void Port_Ps3VideoPresent(const uint32_t *xrgb, uint32_t width, uint32_t height)
 
     back = (uint8_t)(sFront ^ 1);
 
-    /* The picture's shape: 4:3 on the console by origin, 16:9 on PS3 (plat_stub.c: aspect_milli/widescreen), and
-       whatever the PC port's setting says. Bars appear only when the screen is narrower than the picture. */
+    /* The picture's shape from plat_stub.c's widescreen mode: 4:3, true widescreen (16:9 by default) or stretched
+       widescreen. Bars appear only when the screen is narrower than the picture. */
     {
         extern int Port_AspectMilli(void);
         uint32_t aspect = (uint32_t)Port_AspectMilli();
