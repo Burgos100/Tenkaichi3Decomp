@@ -30,6 +30,7 @@
 extern long long sysGetSystemTime(void);
 #endif
 #include "gs_internal.h"
+#include "gs_2d.h"
 #include "sys/gfx.h"
 #include "../port_addr.h"
 
@@ -56,6 +57,9 @@ typedef struct Target {
 } Target;
 
 GsState gGs;
+Gs2dBackend *gGs2d; /* the accelerated 2D backend, or NULL for the software reference */
+int gGs2dPresented; /* the backend has presented this frame; skip the software present */
+int gGs2dFrameClaimed; /* the previous frame was a fully claimed menu frame (N2: the native path owns its uploads) */
 uint32_t gGsPageGen[512];
 static uint64_t gGsPageHash[512]; /* what each page holds, as far as the uploads have written it */
 
@@ -67,10 +71,27 @@ static uint64_t page_mix(uint64_t h, uint64_t v) {
 }
 unsigned gGsFbUploads; /* bit 0 / 1: pixels were uploaded into display buffer 0 / 0x70 since the back end last looked */
 unsigned gGsFrame;
+/* test_blend: diagnostic for the menu's 8-pixel blend. 0 = auto (the vector path only where the GS
+   destination is 16-byte aligned), 1 = scalar, 2 = force the vector path (reproduces the odd-scanline
+   banding on hardware). Set from bt3_settings.txt in main_ps3.c; remove before delivery. */
+int gsBlendMode;
 #define gs gGs
 #define Vertex GsVertex
 #define sFrame gGsFrame
 static int sGpu; /* 1: the GPU back end draws (BT3_GS=gpu), 0: the software rasteriser below */
+
+/* The 2D backend's frame brackets: the reference path does nothing here. */
+static void gs2d_frame_begin(void) {
+    gGs2dPresented = 0;
+    if (gGs2d != NULL && gGs2d->frame_begin != NULL) {
+        gGs2d->frame_begin(sFrame);
+    }
+}
+static void gs2d_frame_end(void) {
+    if (gGs2d != NULL && gGs2d->frame_end != NULL) {
+        gGs2d->frame_end(sFrame);
+    }
+}
 
 static int sFinish;   /* the current transfer carried the display list's GS_FINISH */
 static unsigned sLists; /* display lists (transfers ending in GS_FINISH) seen so far */
@@ -90,6 +111,22 @@ void Gs_Ps3InitState(void) {
     gGs.alpha[1] = 0;
     gGs.primRaw = 0;
     gGs.rgbaq = 0x80808080;
+    /* Phase 1A: the decoded mirrors start from the same register values. */
+    Gs_DecodePrim(gGs.prim, &gGs.primd);
+    Gs_DecodeTex0(gGs.tex0[0], &gGs.tex0d[0]);
+    Gs_DecodeTex0(gGs.tex0[1], &gGs.tex0d[1]);
+    Gs_DecodeTex1(gGs.tex1[0], &gGs.tex1d[0]);
+    Gs_DecodeTex1(gGs.tex1[1], &gGs.tex1d[1]);
+    Gs_DecodeAlpha(gGs.alpha[0], &gGs.alphad[0]);
+    Gs_DecodeAlpha(gGs.alpha[1], &gGs.alphad[1]);
+    Gs_DecodeFrame(gGs.frame[0], &gGs.framed[0]);
+    Gs_DecodeFrame(gGs.frame[1], &gGs.framed[1]);
+    Gs_DecodeScissor(gGs.scissor[0], &gGs.scissord[0]);
+    Gs_DecodeScissor(gGs.scissor[1], &gGs.scissord[1]);
+    Gs_DecodeTest(gGs.test[0], &gGs.testd[0]);
+    Gs_DecodeTest(gGs.test[1], &gGs.testd[1]);
+    Gs_DecodeZbuf(gGs.zbuf[0], &gGs.zbufd[0]);
+    Gs_DecodeZbuf(gGs.zbuf[1], &gGs.zbufd[1]);
     fprintf(stderr, "bt3: Gs_Ps3InitState xyoff=%016llx frame=%016llx\n",
             (unsigned long long)gGs.xyoffset[0], (unsigned long long)gGs.frame[0]);
     fflush(stderr);
@@ -116,9 +153,15 @@ static uint64_t sSlow2Test, sSlow2Alpha, sSlow2Zbuf, sSlow2Frame, sSlow2Prim, sS
 static uint64_t sProfTest, sProfAlphaReg, sProfZbuf, sProfFrame, sProfPrim0, sProfTex0, sProfClamp;
 static uint64_t sTriTest, sTriAlpha, sTriZbuf, sTriFrame, sTriPrim, sTriTex0, sTriClamp;
 static uint64_t sProfRasterNs, sProfUploadNs, sProfWalkNs, sProfStoreNs, sProfPresentNs, sProfDecodeNs, sProfHashNs;
+static uint64_t sProfBeginNs, sProfGpuListNs; /* temporary: walk phases */
+static unsigned sProfWalkCalls;
 static uint64_t sProfTriNs, sProfSprNs; /* the raster's two fast paths, to see which one to attack */
 static uint64_t sProfSpanNs, sProfSprSpanNs; /* their row loops (spans + span setup), against the totals */
+static uint64_t sProfFillNs; /* draw_sprite_fill's row loop: the menus' full-screen fills */
 static unsigned sMenuPathPix[5], sMenuPathSpans[5]; /* menu_span_blend_fast: pixels and spans per loop */
+static uint64_t sProfMspNs[5];      /* menu_span_blend_fast: the five loops' own time */
+static int32_t sMspDu[5][4];        /* the u steps (16.16 texels) each loop saw, by pixels */
+static unsigned sMspDuPix[5][4];
 /* The menu triangles the fast spans take, and those their state almost fits (to see what keeps them out). */
 static uint32_t sMenuTri, sMenuPix, sMenuNear, sMenuNearCol;
 static uint64_t sProfVifNs, sProfGifNs, sProfUnpackNs; /* (the first two include the raster and uploads) */
@@ -138,6 +181,21 @@ static int sDecodeSerial;        /* every decoded texture's number, so a primiti
 static unsigned sCurPrim;        /* the primitive being drawn, numbered like the dump's "prim #" lines */
 static uint8_t sTexPic[1024u * 1024u]; /* (a decoded picture as RGBA, for the dump) */
 static uint32_t sUpDumpDbp, sUpDumpDbw, sUpDumpPsm, sUpDumpTx, sUpDumpTy, sUpDumpTw, sUpDumpTh;
+
+#if defined(PORT_PS3)
+/* Per-frame diagnostics write to the HDD synchronously on a console, so a bench run keeps them
+   off: test_perf_log=1 turns the frame/PROF dumps back on for development. */
+static int perf_log_on(void) {
+    static int on = -1;
+
+    if (on < 0) {
+        extern int Port_Setting(const char *name, int def);
+
+        on = Port_Setting("test_perf_log", 0) != 0;
+    }
+    return on;
+}
+#endif
 
 /* Writes a VRAM rectangle as RGBA bytes in the source's own byte order, so it can be compared with the
    bytes the game gave the upload. */
@@ -664,42 +722,90 @@ static void fasttex_palette(FastTex *ft) {
     fasttex_rows(ft);
 }
 
-/* The texture the current state draws from, decoded; NULL when the state is not one the fast path can sample
-   (only 8-bit paletted textures with a 32-bit palette, as the menus use). */
-static FastTex *fasttex_get(int ctx) {
-    uint64_t t0 = gs.tex0[ctx], cl = gs.clamp[ctx], ta = gs.texa, fr = gs.frame[ctx], zb = gs.zbuf[ctx];
-    uint32_t psm = (uint32_t)(t0 >> 20) & 0x3F, cpsm = (uint32_t)(t0 >> 51) & 15;
-    uint32_t tbp = (uint32_t)(t0 & 0x3FFF), tbw = (uint32_t)((t0 >> 14) & 0x3F);
-    uint32_t tw = 1u << ((t0 >> 26) & 15), th = 1u << ((t0 >> 30) & 15);
-    uint32_t cbp = (uint32_t)((t0 >> 37) & 0x3FFF);
-    uint64_t idxGen, palGen;
-    uint32_t i, u, v, tp0, tp1, fp0, fp1, zp0, zp1;
-    FastTex *ft;
+typedef struct {
+    uint32_t psm, cpsm, tbp, tbw, tw, th, cbp;
+    uint64_t clamp, texa;
+} FastTexRegs;
 
-    if (tbw == 0) {
-        tbw = 1; /* (the GS treats TBW = 0 as one block wide; the menus' small 32x32 textures use it) */
+/* Decodes the texture registers and applies the conditions the fast paths require. Returns 0 when the state
+   can be sampled, else the reject reason (1: format, 2: palette format, 3: size, 4: frame pages, 5: depth
+   pages). The mirror decode and the upload-source decode both use this, so they accept exactly the same
+   states. */
+static int fasttex_regs(int ctx, FastTexRegs *r) {
+    uint64_t t0 = gs.tex0[ctx], fr = gs.frame[ctx], zb = gs.zbuf[ctx];
+    uint32_t tp0, tp1, fp0, fp1, zp0, zp1;
+
+    r->psm = (uint32_t)(t0 >> 20) & 0x3F;
+    r->cpsm = (uint32_t)(t0 >> 51) & 15;
+    r->tbp = (uint32_t)(t0 & 0x3FFF);
+    r->tbw = (uint32_t)((t0 >> 14) & 0x3F);
+    r->tw = 1u << ((t0 >> 26) & 15);
+    r->th = 1u << ((t0 >> 30) & 15);
+    r->cbp = (uint32_t)((t0 >> 37) & 0x3FFF);
+    r->clamp = gs.clamp[ctx];
+    r->texa = gs.texa;
+
+    if (r->tbw == 0) {
+        r->tbw = 1; /* (the GS treats TBW = 0 as one block wide; the menus' small 32x32 textures use it) */
     }
-    if ((psm != 0x13 && psm != 0x14) || cpsm != 0 || tw * th > 256u * 1024u) {
-        sFastTexReject[psm != 0x13 && psm != 0x14 ? 0 : cpsm != 0 ? 1 : 2]++;
-        return NULL;
+    if ((r->psm != 0x13 && r->psm != 0x14) || r->cpsm != 0 || r->tw * r->th > 256u * 1024u) {
+        return r->psm != 0x13 && r->psm != 0x14 ? 1 : r->cpsm != 0 ? 2 : 3;
     }
     /* A texture that shares pages with the frame or depth buffer being drawn to changes as it is drawn: leave it
        to the slow path (the menus never do this). The depth pages only matter when the depth is read or written:
        a depth-tested-but-masked draw (ZBUF.ZMSK) never touches them. */
-    tp0 = tbp >> 5;
+    tp0 = r->tbp >> 5;
     /* The last page the texture's bytes occupy, inclusive. (A page of margin used to be hashed too; the
        menus stream different textures through the pages right after each one, so that margin changed every
        frame and no decoded texture was ever reused.) */
-    tp1 = (tbp + (tw * th) / (psm == 0x13 ? 256u : 512u) - 1u) >> 5;
+    tp1 = (r->tbp + (r->tw * r->th) / (r->psm == 0x13 ? 256u : 512u) - 1u) >> 5;
+    /* The colour and depth buffers are the port's fixed 512x448 32-bit ones: 0x70 pages (sys/gfx.h). A
+       texture sharing one of those pages changes as it is drawn, so the fast path leaves it to the slow one.
+       (This was 120 pages, the largest texture the GS can hold; the eight pages of margin past the depth
+       buffer rejected every menu texture placed just above it, which is exactly where the port now puts
+       its persistent slots.) */
     fp0 = (uint32_t)(fr & 0x1FF);
-    fp1 = fp0 + 120;
+    fp1 = fp0 + (GFX_FBW * 64 * GFX_HEIGHT * 4 / 8192) - 1;
     zp0 = (uint32_t)(zb & 0x1FF);
-    zp1 = zp0 + 120;
-    if ((tp1 >= fp0 && tp0 <= fp1) ||
-        ((((gs.test[ctx] >> 16) & 1) && ((zb >> 32) & 1) == 0) && tp1 >= zp0 && tp0 <= zp1)) {
-        sFastTexReject[(tp1 >= fp0 && tp0 <= fp1) ? 3 : 4]++;
+    zp1 = zp0 + (GFX_FBW * 64 * GFX_HEIGHT * 4 / 8192) - 1;
+    if (tp1 >= fp0 && tp0 <= fp1) {
+        return 4;
+    }
+    if ((((gs.test[ctx] >> 16) & 1) && ((zb >> 32) & 1) == 0) && tp1 >= zp0 && tp0 <= zp1) {
+        return 5;
+    }
+    return 0;
+}
+
+/* N2: rebuild any of the texture's blocks whose mirror write was deferred. */
+static int up_materialize_texture(uint32_t tbp, uint32_t tw, uint32_t th, uint32_t psm);
+
+/* The texture the current state draws from, decoded; NULL when the state is not one the fast path can sample
+   (only 8-bit paletted textures with a 32-bit palette, as the menus use). */
+static FastTex *fasttex_get(int ctx) {
+    FastTexRegs r;
+    uint64_t idxGen, palGen;
+    uint32_t i, u, v, tp0, tp1;
+    FastTex *ft;
+    int why = fasttex_regs(ctx, &r);
+    uint32_t psm, cpsm, tbp, tbw, tw, th, cbp;
+    uint64_t cl, ta;
+
+    if (why != 0) {
+        sFastTexReject[why - 1]++;
         return NULL;
     }
+    psm = r.psm;
+    cpsm = r.cpsm;
+    tbp = r.tbp;
+    tbw = r.tbw;
+    tw = r.tw;
+    th = r.th;
+    cbp = r.cbp;
+    cl = r.clamp;
+    ta = r.texa;
+    tp0 = tbp >> 5;
+    tp1 = (tbp + (tw * th) / (psm == 0x13 ? 256u : 512u) - 1u) >> 5;
     /* The pages the decode reads, by address: a texture smaller than one page (the menus' 32x32 face and eye
        sprites are 1 KB) used to give a count of zero here, and a zero-page hash is a constant, so every small
        sprite matched the first one decoded and the characters wore its pixels (flat faces, the dragon's
@@ -729,7 +835,7 @@ static FastTex *fasttex_get(int ctx) {
                 }
                 c->tbp = tbp;
                 c->tbw = tbw;
-                c->twlog = (uint32_t)((t0 >> 26) & 15);
+                c->twlog = (uint32_t)((gs.tex0[ctx] >> 26) & 15);
                 c->clamp = cl;
                 c->texa = ta;
                 sFastTexHits++;
@@ -770,11 +876,16 @@ static FastTex *fasttex_get(int ctx) {
     ft->th = th;
     ft->cbp = cbp;
     ft->cpsm = cpsm;
-    ft->twlog = (uint32_t)((t0 >> 26) & 15);
+    ft->twlog = (uint32_t)((gs.tex0[ctx] >> 26) & 15);
     ft->clamp = cl;
     ft->texa = ta;
     ft->idxGen = idxGen;
     ft->palGen = palGen;
+    if (!up_materialize_texture(tbp, tw, th, psm)) {
+        ft->valid = 0;
+        sFastTexReject[2]++;
+        return NULL;
+    }
     if (psm == 0x13) {
         if (tw >= 16 && th >= 16) {
             /* A block is 16 x 16 texels = 256 bytes = 64 words: read a word and scatter its four bytes to the
@@ -918,6 +1029,630 @@ static FastTex *fasttex_get(int ctx) {
     }
 #endif
     return ft;
+}
+
+/* ---- N1: the uploads' own source data.
+   transfer_data writes the GS mirror from the game's linear source. For a full-block upload the backend can
+   decode the texture straight from that source instead of from the swizzled mirror, which is the first step
+   towards not writing the mirror for uploads only the backend samples. The menus upload a paletted texture
+   as a 32-bit picture (the same bytes, four to a word), so a record can also describe a texture whose
+   sampling format differs from the upload's; menu2d_map() composes the two layouts.
+   The record remembers the last upload at each destination key; the block writers say whether a later upload
+   has covered any of the blocks a texture spans, in which case the record no longer describes them. */
+typedef struct {
+    int valid;
+    uint32_t dbp, dbw, dpsm, tw, th, bytes;
+    const uint8_t *src;
+    uint64_t hash;   /* the content of the bytes last recorded at this key (0: not hashed) */
+    uint32_t serial; /* one per recorded upload: a stable identity for the expanded texture */
+    uint32_t frame;  /* the frame the source pointer was refreshed in (N2 materialisation trusts only this one) */
+} UpSource;
+#define UP_SOURCE_SLOTS 512
+static UpSource sUpSource[UP_SOURCE_SLOTS];
+static uint32_t sUpSerial; /* one per recorded upload (0 means "not a recorded upload") */
+/* The recorded upload that last wrote each 256-byte GS block. A palette upload sits next to its pixels
+   in the same 8 KB page, so a page-granular writer would invalidate the pixel record as soon as the
+   palette followed it; at block granularity the two do not overlap. A rect's blocks are not always
+   contiguous, so a record marks the whole range it could cover: a later upload to any of those blocks
+   invalidates it, which is conservative (a fallback to the mirror decode) but never stale. */
+static uint32_t sUpBlockWriter[0x4000];
+/* N2: the mirror does not hold this block's bytes; the record named by sUpBlockWriter does. Set when the
+   native path owns a streamed upload and its mirror write is skipped, cleared when anything writes the
+   block eagerly or materialises it. */
+static uint8_t sUpSkipped[0x4000];
+static unsigned sUpSkipCalls, sUpMaterialized, sUpMatFail;
+static unsigned long long sUpSkipBytes;
+static unsigned sUpDbg3000; /* temporary N1 diagnosis */
+
+static int sMenu2dSource = -1;
+static int sMenu2dSkipMirror = -1;
+static unsigned sMenu2dHits, sMenu2dMisses, sMenu2dNoRec, sMenu2dStale;
+static unsigned sMenu2dMapNew, sMenu2dMapHit; /* temporary N1 diagnosis */
+
+/* Reads test_menu2d once: N1's direct-source decode. */
+static int menu2d_source_on(void) {
+    if (sMenu2dSource < 0) {
+        extern int Port_Setting(const char *name, int def);
+
+        sMenu2dSource = Port_Setting("test_menu2d", 0) != 0;
+    }
+    return sMenu2dSource;
+}
+
+/* Reads test_menu2d_skipmirror once: N2's deferred mirror writes. Off by default; the hardware build
+   turns it on only for measurement. */
+static int menu2d_skipmirror_on(void) {
+    if (sMenu2dSkipMirror < 0) {
+        extern int Port_Setting(const char *name, int def);
+
+        sMenu2dSkipMirror = Port_Setting("test_menu2d_skipmirror", 0) != 0;
+    }
+    return sMenu2dSkipMirror;
+}
+
+/* The uploads the direct decode can describe: a full-pitch, whole-page rectangle of 32-bit, 8-bit or
+   4-bit data starting at the rectangle's origin. The caller marks the blocks as one contiguous run. */
+static int up_source_eligible(uint32_t dbp, uint32_t dbw, uint32_t dpsm, uint32_t tx, uint32_t ty,
+                              uint32_t tw, uint32_t th, uint32_t tpos0, uint32_t bytes) {
+    uint32_t need;
+
+    (void)dbp;
+    if ((dpsm != 0x13 && dpsm != 0x14 && dpsm != 0x00) || tx != 0 || ty != 0 || tpos0 != 0) {
+        return 0;
+    }
+    if (tw == 0 || th == 0 || (tw & (tw - 1)) != 0 || (th & (th - 1)) != 0) {
+        return 0;
+    }
+    need = dpsm == 0x00 ? tw * th * 4u : dpsm == 0x13 ? tw * th : tw * th / 2;
+    if (bytes != need) {
+        return 0;
+    }
+    if (dbw == 0) {
+        dbw = 1;
+    }
+    if (tw != dbw * 64u) {
+        return 0;
+    }
+    if (th < (dpsm == 0x14 ? 128u : dpsm == 0x13 ? 64u : 32u)) {
+        return 0;
+    }
+    return 1;
+}
+
+/* N2: whether this upload's mirror write can wait. Every 32-bit picture the native path can decode
+   from its source is deferred: the menus stream these to the same addresses every frame (so the upload
+   key was seen before), the previous frame was a fully claimed menu frame, and menu2d_source() reads
+   the source, not the mirror. The movie's display-buffer pictures and the first send of a key keep
+   their eager write, as does everything the direct decode cannot describe. */
+static int up_source_skip_mirror(uint32_t dbp, uint32_t dbw, uint32_t dpsm, uint32_t tx, uint32_t ty,
+                                 uint32_t tw, uint32_t th, uint32_t tpos0, uint32_t bytes, int fbpic) {
+    if (!menu2d_skipmirror_on() || !menu2d_source_on() || gGs2d == NULL || !gGs2dFrameClaimed) {
+        return 0;
+    }
+    if (dpsm != 0x00 || fbpic) {
+        return 0;
+    }
+    return up_source_eligible(dbp, dbw, dpsm, tx, ty, tw, th, tpos0, bytes);
+}
+
+/* Records a full-block upload's source, or returns NULL when this upload is not one the direct decode can
+   describe (a sub-rectangle, an unsupported format, a size that does not match the rectangle). The caller
+   then marks the blocks as written by no record, which invalidates any older record overlapping them. */
+static UpSource *up_source_put(uint32_t dbp, uint32_t dbw, uint32_t dpsm, uint32_t tx, uint32_t ty,
+                               uint32_t tw, uint32_t th, uint32_t tpos0, uint32_t bytes,
+                               const uint8_t *src, uint64_t hash) {
+    UpSource *rec = NULL;
+    uint32_t i;
+
+    if (!up_source_eligible(dbp, dbw, dpsm, tx, ty, tw, th, tpos0, bytes)) {
+        return NULL;
+    }
+    if (dbw == 0) {
+        dbw = 1;
+    }
+    for (i = 0; i < UP_SOURCE_SLOTS; i++) {
+        if (sUpSource[i].valid && sUpSource[i].dbp == dbp && sUpSource[i].dbw == dbw &&
+            sUpSource[i].dpsm == dpsm && sUpSource[i].tw == tw && sUpSource[i].th == th &&
+            sUpSource[i].bytes == bytes) {
+            rec = &sUpSource[i];
+            break;
+        }
+    }
+    if (rec == NULL) {
+        for (i = 0; i < UP_SOURCE_SLOTS; i++) {
+            if (!sUpSource[i].valid) {
+                rec = &sUpSource[i];
+                break;
+            }
+        }
+    }
+    if (rec == NULL) {
+        /* Recycle the oldest serial. Its block writers still name that serial, and serials are never reused,
+           so the lookup by serial finds no record and the draw falls back to the mirror decode: recycling
+           can lose the direct path for a texture, never correctness. */
+        rec = &sUpSource[0];
+        for (i = 1; i < UP_SOURCE_SLOTS; i++) {
+            if (sUpSource[i].serial < rec->serial) {
+                rec = &sUpSource[i];
+            }
+        }
+    }
+    rec->valid = 1;
+    rec->dbp = dbp;
+    rec->dbw = dbw;
+    rec->dpsm = dpsm;
+    rec->tw = tw;
+    rec->th = th;
+    rec->bytes = bytes;
+    rec->src = src;
+    rec->hash = hash;
+    rec->serial = ++sUpSerial;
+    rec->frame = (uint32_t)sFrame;
+    return rec;
+}
+
+/* The same upload was skipped because its bytes are already in the mirror: the record's contents stay
+   valid, but point it at the source just offered so it cannot outlive the game buffer it named. The serial
+   stays the same, so the backend's texture cache keeps the expansion across frames. When the record was
+   recycled, this makes a new one: the source still holds the bytes the mirror has. */
+static UpSource *up_source_touch(uint32_t dbp, uint32_t dbw, uint32_t dpsm, uint32_t tx, uint32_t ty,
+                                 uint32_t tw, uint32_t th, uint32_t tpos0, uint32_t bytes,
+                                 const uint8_t *src, uint64_t hash) {
+    uint32_t i;
+
+    if (tpos0 != 0) {
+        return NULL;
+    }
+    if (dbw == 0) {
+        dbw = 1;
+    }
+    for (i = 0; i < UP_SOURCE_SLOTS; i++) {
+        UpSource *rec = &sUpSource[i];
+
+        if (rec->valid && rec->dbp == dbp && rec->dbw == dbw && rec->dpsm == dpsm &&
+            rec->tw == tw && rec->th == th && rec->bytes == bytes) {
+            rec->src = src;
+            rec->hash = hash;
+            rec->frame = (uint32_t)sFrame;
+            return rec;
+        }
+    }
+    return up_source_put(dbp, dbw, dpsm, tx, ty, tw, th, tpos0, bytes, src, hash);
+}
+
+/* The palette a texture draws with, decoded from the mirror. Palettes stay eagerly written (one or two
+   blocks), and their pages are read by every texture decode, so this is a small cache like the fast path's
+   palette half. Keyed by the palette pages' generation, which changes only when they are re-uploaded. */
+typedef struct {
+    int valid;
+    uint32_t cbp, cpsm, psm;
+    uint64_t pal_gen;
+    uint32_t pal[256];
+    int opaque, alpha_hi, alpha_none;
+} PalSlot;
+#define PAL_SLOTS 16
+static PalSlot sPalSlots[PAL_SLOTS];
+static int sPalNext;
+
+static PalSlot *palette_slot(uint32_t cbp, uint32_t cpsm, uint32_t psm, uint64_t pal_gen) {
+    uint32_t i, n = psm == 0x13 ? 256u : 16u;
+    PalSlot *p;
+
+    for (i = 0; i < PAL_SLOTS; i++) {
+        p = &sPalSlots[i];
+        if (p->valid && p->cbp == cbp && p->cpsm == cpsm && p->psm == psm && p->pal_gen == pal_gen) {
+            return p;
+        }
+    }
+    p = &sPalSlots[sPalNext++ % PAL_SLOTS];
+    p->valid = 0;
+    if (psm == 0x13) {
+        for (i = 0; i < 256; i++) {
+            uint32_t c = (i & 0xE7) | ((i & 8) << 1) | ((i & 0x10) >> 1);
+
+            p->pal[i] = Gs_Expand(vram_rw(cbp, 1, cpsm, c & 15, c >> 4, 0, 0), cpsm);
+        }
+    } else {
+        for (i = 0; i < 16; i++) {
+            p->pal[i] = Gs_Expand(vram_rw(cbp, 1, cpsm, i & 7, i >> 3, 0, 0), cpsm);
+        }
+    }
+    {
+        uint32_t ok = 1, hi = 0, any = 0;
+
+        for (i = 0; i < n; i++) {
+            if ((p->pal[i] >> 24) != 0x80) {
+                ok = 0;
+            }
+            if ((p->pal[i] >> 24) > 0x80) {
+                hi = 1;
+            }
+            if ((p->pal[i] >> 24) != 0) {
+                any = 1;
+            }
+        }
+        p->opaque = (int)ok;
+        p->alpha_hi = (int)hi;
+        p->alpha_none = !any;
+    }
+    p->valid = 1;
+    p->cbp = cbp;
+    p->cpsm = cpsm;
+    p->psm = psm;
+    p->pal_gen = pal_gen;
+    return p;
+}
+
+/* The recorded upload that last wrote a block, by the serial the block writer kept. */
+static UpSource *up_source_by_serial(uint32_t serial) {
+    uint32_t i;
+
+    for (i = 0; i < UP_SOURCE_SLOTS; i++) {
+        if (sUpSource[i].valid && sUpSource[i].serial == serial) {
+            return &sUpSource[i];
+        }
+    }
+    return NULL;
+}
+
+/* N2: put a deferred 32-bit record's bytes back into the mirror. Only the blocks the record still owns
+   are written, so a later upload that reuses part of the rectangle is not clobbered with older data.
+   The caller has checked that the record's source was refreshed this frame: the game reuses the buffer
+   that carried the upload as soon as its packet is consumed. */
+static void up_replay32(const UpSource *rec) {
+    uint32_t bw = rec->dbw ? rec->dbw : 1;
+    uint32_t v, u, b;
+
+    for (v = 0; v < rec->th; v++) {
+        const uint8_t *row = rec->src + (size_t)v * rec->tw * 4u;
+        const uint16_t *in = sIn32[v & 31];
+        uint32_t base = (rec->dbp + (v >> 5) * 32u * bw) << 6;
+
+        for (u = 0; u < rec->tw; u++) {
+            uint32_t word = (base + ((u >> 6) << 11) + in[u & 63]) & 0xFFFFFu;
+            uint32_t blk = word >> 6;
+            uint32_t val;
+
+            if (sUpBlockWriter[blk] != rec->serial || !sUpSkipped[blk]) {
+                continue;
+            }
+            memcpy(&val, row + (size_t)u * 4u, 4);
+#if defined(PORT_PS3)
+            val = __builtin_bswap32(val);
+#endif
+            sVram[word] = val;
+        }
+    }
+    for (b = 0; b < rec->bytes / 256u; b++) {
+        uint32_t blk = (rec->dbp + b) & 0x3FFF;
+
+        if (sUpBlockWriter[blk] == rec->serial) {
+            sUpSkipped[blk] = 0;
+        }
+    }
+}
+
+static int up_materialize_block(uint32_t blk) {
+    uint32_t serial = sUpBlockWriter[blk];
+    UpSource *rec = serial != 0 ? up_source_by_serial(serial) : NULL;
+
+    if (rec == NULL || rec->dpsm != 0x00 || rec->frame != (uint32_t)sFrame) {
+        sUpMatFail++;
+        return 0;
+    }
+    up_replay32(rec);
+    if (sUpSkipped[blk] != 0) {
+        sUpMatFail++;
+        return 0;
+    }
+    sUpMaterialized++;
+    return 1;
+}
+
+/* The software decoder calls this before reading a texture: any block whose eager write was deferred is
+   rebuilt from the record that still owns it. Everything the menus defer is a full-pitch 32-bit picture
+   whose blocks are contiguous, so a conservative range from tbp is enough. */
+static int up_materialize_texture(uint32_t tbp, uint32_t tw, uint32_t th, uint32_t psm) {
+    uint32_t texels = tw * th;
+    uint32_t texbytes = psm == 0x13 ? texels : (texels + 1u) / 2u;
+    uint32_t blocks = (texbytes + 255u) >> 8, i;
+
+    for (i = 0; i < blocks; i++) {
+        uint32_t blk = (tbp + i) & 0x3FFF;
+
+        if (sUpSkipped[blk] && !up_materialize_block(blk)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* ---- N1 cross-format: a paletted texture uploaded as a 32-bit picture.
+   The menus store an 8- or 4-bit texture in a 32-bit image (the same bytes, four to a word). The GS writes
+   it with the 32-bit layout and samples it with the 8-/4-bit one, so each texel reads a fixed byte of the
+   upload's linear source. The map is that permutation for one upload/sample shape: `source byte << 1`, bit 0
+   set when the texel takes the high nibble (4-bit sources). */
+typedef struct {
+    int valid;
+    uint32_t uw, uh, dbw, w, h, tbw, psm;
+    uint32_t id;    /* unique per built map; the backend caches by this, not by the address */
+    uint32_t bytes; /* the map's allocation size; the cache keeps its memory bounded */
+    uint32_t used;  /* the use stamp, for evicting the least recently used map */
+    uint32_t *map;
+} Menu2dMap;
+#define MENU2D_MAP_SLOTS 32
+#define MENU2D_MAP_BYTES (3u * 1024u * 1024u) /* the C heap is 8 MB, shared with the rest of the port */
+static Menu2dMap sMenu2dMap[MENU2D_MAP_SLOTS];
+static uint32_t sMenu2dMapClock;
+static uint32_t sMenu2dMapSerial;
+static size_t sMenu2dMapBytes;
+
+static const uint32_t *menu2d_map(const UpSource *rec, uint32_t psm, uint32_t w, uint32_t h, uint32_t tbw,
+                                  uint32_t *id_out) {
+    Menu2dMap *slot;
+    uint32_t *perm, *map;
+    uint32_t i, u, v, x, y, need, bytes = rec->bytes;
+
+    *id_out = 0;
+    for (i = 0; i < MENU2D_MAP_SLOTS; i++) {
+        slot = &sMenu2dMap[i];
+        if (slot->valid && slot->uw == rec->tw && slot->uh == rec->th && slot->dbw == rec->dbw &&
+            slot->w == w && slot->h == h && slot->tbw == tbw && slot->psm == psm) {
+            sMenu2dMapHit++;
+            slot->used = ++sMenu2dMapClock;
+            *id_out = slot->id;
+            return slot->map;
+        }
+    }
+    need = (uint32_t)((size_t)w * h * sizeof(*map));
+    if (bytes > 0x400000u || (uint64_t)w * h > 0x100000u || need > MENU2D_MAP_BYTES) {
+        return NULL;
+    }
+    /* Take a free slot, else the least recently used one. The records and the backend's texture
+       slots identify a map by its id, not its address, so a map may be freed at any time. */
+    slot = NULL;
+    for (i = 0; i < MENU2D_MAP_SLOTS; i++) {
+        if (!sMenu2dMap[i].valid) {
+            slot = &sMenu2dMap[i];
+            break;
+        }
+    }
+    if (slot == NULL) {
+        slot = &sMenu2dMap[0];
+        for (i = 1; i < MENU2D_MAP_SLOTS; i++) {
+            if (sMenu2dMap[i].used < slot->used) {
+                slot = &sMenu2dMap[i];
+            }
+        }
+    }
+    if (slot->valid) {
+        free(slot->map);
+        sMenu2dMapBytes -= slot->bytes;
+        slot->valid = 0;
+    }
+    while (sMenu2dMapBytes + need > MENU2D_MAP_BYTES) {
+        Menu2dMap *victim = NULL;
+
+        for (i = 0; i < MENU2D_MAP_SLOTS; i++) {
+            if (sMenu2dMap[i].valid && (victim == NULL || sMenu2dMap[i].used < victim->used)) {
+                victim = &sMenu2dMap[i];
+            }
+        }
+        if (victim == NULL) {
+            break;
+        }
+        free(victim->map);
+        sMenu2dMapBytes -= victim->bytes;
+        victim->valid = 0;
+    }
+    perm = malloc((size_t)bytes * sizeof(*perm));
+    map = malloc((size_t)w * h * sizeof(*map));
+    if (perm == NULL || map == NULL) {
+        free(perm);
+        free(map);
+        return NULL;
+    }
+    for (i = 0; i < bytes; i++) {
+        perm[i] = 0xFFFFFFFFu;
+    }
+    /* The 32-bit write layout: every source byte's place in the upload's destination. */
+    for (v = 0; v < rec->th; v++) {
+        for (u = 0; u < rec->tw; u++) {
+            uint32_t word = (((v & ~31u) * rec->dbw + ((u >> 1) & ~31u) +
+                              kBlock32[(v >> 3) & 3][(u >> 3) & 7]) << 6) + kCol32[v & 7][u & 7];
+            uint32_t at = (v * rec->tw + u) * 4;
+
+            if ((uint64_t)word * 4 + 3 >= bytes) {
+                goto fail; /* the rectangle does not fit the recorded byte count */
+            }
+            perm[word * 4 + 0] = at + 0;
+            perm[word * 4 + 1] = at + 1;
+            perm[word * 4 + 2] = at + 2;
+            perm[word * 4 + 3] = at + 3;
+        }
+    }
+    /* The paletted read layout: which destination byte each texel samples. */
+    for (y = 0; y < h; y++) {
+        for (x = 0; x < w; x++) {
+            uint32_t s, high = 0;
+
+            if (psm == 0x13) {
+                s = ((((y >> 1) & ~31u) * (tbw >> 1) + ((x >> 2) & ~31u) +
+                      kBlock32[(y >> 4) & 3][(x >> 4) & 7]) << 8) + sCol8[y & 15][x & 15];
+            } else {
+                uint32_t nib = ((((y >> 2) & ~31u) * (tbw >> 1) + ((x >> 2) & ~31u) +
+                                 kBlock16[(y >> 4) & 7][(x >> 5) & 3]) << 9) + sCol4[y & 15][x & 31];
+
+                s = nib >> 1;
+                high = nib & 1;
+            }
+            if (s >= bytes || perm[s] == 0xFFFFFFFFu) {
+                goto fail; /* the sample reaches a byte the upload did not write */
+            }
+            map[(size_t)y * w + x] = (perm[s] << 1) | high;
+        }
+    }
+    free(perm);
+    slot->valid = 1;
+    slot->uw = rec->tw;
+    slot->uh = rec->th;
+    slot->dbw = rec->dbw;
+    slot->w = w;
+    slot->h = h;
+    slot->tbw = tbw;
+    slot->psm = psm;
+    slot->id = ++sMenu2dMapSerial;
+    slot->used = ++sMenu2dMapClock;
+    slot->bytes = (uint32_t)((size_t)w * h * sizeof(*map));
+    slot->map = map;
+    sMenu2dMapBytes += slot->bytes;
+    sMenu2dMapNew++;
+    *id_out = slot->id;
+    return map;
+fail:
+    free(perm);
+    free(map);
+    return NULL;
+}
+
+/* The current state's texture decoded from its upload's source. 0 means the state or the record is not one
+   this path describes, and the caller falls back to the mirror decode. */
+static int menu2d_source(int ctx, Gs2dTexture *out) {
+    FastTexRegs r;
+    UpSource *rec;
+    PalSlot *pal;
+    uint32_t i, texels, texbytes, blocks, serial;
+    uint64_t palGen;
+
+    out->map = NULL;
+    out->map_id = 0;
+    if (!menu2d_source_on() || fasttex_regs(ctx, &r) != 0) {
+        return 0;
+    }
+    /* The block writer names the upload that last wrote the texture's first block; every block the texture
+       spans must still carry that serial (a later upload to part of it makes the record stale). */
+    serial = sUpBlockWriter[r.tbp & 0x3FFF];
+    rec = serial != 0 ? up_source_by_serial(serial) : NULL;
+    texels = r.tw * r.th;
+    texbytes = r.psm == 0x13 ? texels : (texels + 1u) / 2u;
+    blocks = (texbytes + 255u) >> 8;
+    if (rec == NULL || rec->dbp != r.tbp || rec->bytes < texbytes) {
+        sMenu2dNoRec++;
+        if (perf_log_on() && sFrame == 850 && sMenu2dNoRec <= 8) {
+            unsigned k, shown = 0;
+
+            fprintf(stderr, "bt3: M2D norec tbp=%04x tbw=%u psm=%02x tw=%u th=%u cbp=%04x tex0=%016llx mirror=",
+                    r.tbp, r.tbw, r.psm, r.tw, r.th, r.cbp, (unsigned long long)gs.tex0[ctx]);
+            for (k = 0; k < 16; k++) {
+                fprintf(stderr, "%02x", vram_rw(r.tbp, r.tbw, r.psm, k, 0, 0, 0) & 0xFF);
+            }
+            fprintf(stderr, " nextrow=");
+            for (k = 0; k < 16; k++) {
+                fprintf(stderr, "%02x", vram_rw(r.tbp, r.tbw, r.psm, k, 1, 0, 0) & 0xFF);
+            }
+            fprintf(stderr, "\n");
+            for (k = 0; k < UP_SOURCE_SLOTS && shown < 4; k++) {
+                UpSource *c = &sUpSource[k];
+
+                if (c->valid && c->dbp == r.tbp) {
+                    fprintf(stderr, "bt3:   rec dbp=%04x dbw=%u psm=%02x tw=%u th=%u bytes=%u serial=%u\n",
+                            c->dbp, c->dbw, c->dpsm, c->tw, c->th, c->bytes, c->serial);
+                    shown++;
+                }
+            }
+            fflush(stderr);
+        }
+        return 0;
+    }
+    for (i = 0; i < blocks; i++) {
+        if (sUpBlockWriter[(r.tbp + i) & 0x3FFF] != serial) {
+            sMenu2dStale++;
+            if (perf_log_on() && sFrame == 850 && sMenu2dStale <= 8) {
+                fprintf(stderr, "bt3: M2D stale tbp=%04x tbw=%u psm=%02x tw=%u th=%u cbp=%04x "
+                                "rec(dbp=%04x dbw=%u serial=%u) block=%04x writer=%u\n",
+                        r.tbp, r.tbw, r.psm, r.tw, r.th, r.cbp,
+                        rec->dbp, rec->dbw, rec->serial, (r.tbp + i) & 0x3FFF,
+                        sUpBlockWriter[(r.tbp + i) & 0x3FFF]);
+                fflush(stderr);
+            }
+            return 0;
+        }
+    }
+    if (rec->dpsm == r.psm) {
+        /* The source is exactly the texture, linear and row-major. */
+        if (rec->tw != r.tw || rec->th != r.th) {
+            sMenu2dNoRec++;
+            return 0;
+        }
+        out->src_psm = rec->dpsm;
+    } else if (rec->dpsm == 0x00 && (r.psm == 0x13 || r.psm == 0x14)) {
+        out->map = menu2d_map(rec, r.psm, r.tw, r.th, r.tbw, &out->map_id);
+        if (out->map == NULL) {
+            sMenu2dNoRec++;
+            return 0;
+        }
+        out->src_psm = 0x00;
+    } else {
+        sMenu2dNoRec++;
+        return 0;
+    }
+    palGen = fast_pages_gen(r.cbp >> 5, (((r.cbp + (r.psm == 0x13 ? 3u : 0u)) >> 5) - (r.cbp >> 5)) + 1);
+    pal = palette_slot(r.cbp, r.cpsm, r.psm, palGen);
+    out->idx = NULL;
+    out->pal = pal->pal;
+    out->src = rec->src;
+    out->src_w = rec->tw;
+    out->src_h = rec->th;
+    out->width = r.tw;
+    out->height = r.th;
+    out->twlog = (uint32_t)((gs.tex0[ctx] >> 26) & 15);
+    out->psm = r.psm;
+    out->tbw = r.tbw;
+    out->serial = rec->serial;
+    out->content = rec->hash;
+    out->pal_gen = palGen;
+    out->texa = r.texa;
+    out->opaque = pal->opaque;
+    out->alpha_hi = pal->alpha_hi;
+    out->alpha_none = pal->alpha_none;
+    return 1;
+}
+
+/* The accelerated backend's view of the cache above. Same decode, same palette; the backend only
+   reads it and uploads its own copy, so the cache stays the reference's. */
+int Gs_2dTexture(int ctx, Gs2dTexture *out) {
+    FastTex *ft;
+
+    out->src = NULL;
+    out->map = NULL;
+    out->map_id = 0;
+    out->content = 0;
+    if (menu2d_source_on()) {
+        if (menu2d_source(ctx, out)) {
+            sMenu2dHits++;
+            return 1;
+        }
+        sMenu2dMisses++;
+    }
+    ft = fasttex_get(ctx);
+
+    if (ft == NULL) {
+        return 0;
+    }
+    out->idx = ft->idx;
+    out->pal = ft->pal;
+    out->width = ft->tw;
+    out->height = ft->th;
+    out->twlog = ft->twlog;
+    out->psm = ft->psm;
+    out->tbw = ft->tbw;
+    out->serial = ft->serial;
+    out->pal_gen = ft->palGen;
+    out->texa = ft->texa;
+    out->opaque = ft->opaque;
+    out->alpha_hi = ft->alpha_hi;
+    out->alpha_none = ft->alpha_none;
+    return 1;
 }
 
 /* ------------------------------------------------------------------------------------------------ pixels */
@@ -1176,6 +1911,115 @@ static uint32_t vcol(const Vertex *v) {
         wrote++;\
     }\
 } while (0)
+
+/* The scalar form of menu_blend8_vec's eight pixels. The vector path needs a 16-byte-aligned destination,
+   which the GS page layout does not give every scanline (see menu_blend8_vec); this form reads the exact
+   words it writes. It is also what test_blend=1 forces for an A/B on hardware. */
+static __attribute__((noinline)) void menu_blend8_scalar(uint32_t *d, const uint32_t *q)
+{
+    unsigned wrote = 0; /* MENU_BLEND_AT counts its writes; the caller counts the group itself */
+
+    MENU_BLEND_AT(d + 0, q[0]);
+    MENU_BLEND_AT(d + 1, q[1]);
+    MENU_BLEND_AT(d + 4, q[2]);
+    MENU_BLEND_AT(d + 5, q[3]);
+    MENU_BLEND_AT(d + 8, q[4]);
+    MENU_BLEND_AT(d + 9, q[5]);
+    MENU_BLEND_AT(d + 12, q[6]);
+    MENU_BLEND_AT(d + 13, q[7]);
+}
+
+/* Eight pixels at once, the PPU's vector unit. The destination words of a group sit at offsets 0, 1, 4, 5,
+   8, 9, 12, 13 from the group's base; four of them are two adjacent words in each of two 16-byte halves.
+   A 32-bit word is R | G << 8 | B << 16 | A << 24, which big-endian stores as the bytes A, B, G, R, so the
+   channel gathers below take the low byte of each 16-bit lane after selecting the right byte pair. The
+   multiply is 16-bit: every channel and the inverse alpha are <= 255, and q.rgb + d.rgb * inv >> 7 is a
+   convex combination, so nothing overflows. Only for inverse alphas <= 0x80 (the pre-multiplied constants);
+   entries above alpha 1.0 keep the scalar subtraction form. */
+typedef unsigned char v16u8 __attribute__((vector_size(16)));
+typedef unsigned short v8u16 __attribute__((vector_size(16)));
+typedef uint32_t v4u __attribute__((vector_size(16)));
+typedef uint64_t v2u64 __attribute__((vector_size(16)));
+
+static inline v16u8 menu_quad(v16u8 a, v16u8 b)
+{
+    return __builtin_shufflevector(a, b, 0,1,2,3,4,5,6,7, 16,17,18,19,20,21,22,23);
+}
+
+static inline void menu_blend4_vec(uint32_t *d, const uint32_t *q)
+{
+    v16u8 zero = (v16u8){0};
+    v16u8 w = menu_quad(*(const v16u8 *)(const void *)&d[0], *(const v16u8 *)(const void *)&d[4]);
+    v16u8 qw = *(const v16u8 *)(const void *)q;
+    v8u16 drg = (v8u16)__builtin_shufflevector(zero, w,
+                                               0,19, 0,23, 0,27, 0,31,
+                                               0,18, 0,22, 0,26, 0,30);
+    v8u16 dba = (v8u16)__builtin_shufflevector(zero, w,
+                                               0,17, 0,21, 0,25, 0,29,
+                                               0,16, 0,20, 0,24, 0,28);
+    v8u16 qrg = (v8u16)__builtin_shufflevector(zero, qw,
+                                               0,19, 0,23, 0,27, 0,31,
+                                               0,18, 0,22, 0,26, 0,30);
+    v8u16 qba = (v8u16)__builtin_shufflevector(zero, qw,
+                                               0,17, 0,21, 0,25, 0,29,
+                                               0,16, 0,20, 0,24, 0,28);
+    v8u16 inv = (v8u16)__builtin_shufflevector(zero, qw,
+                                               0,16, 0,20, 0,24, 0,28,
+                                               0,16, 0,20, 0,24, 0,28);
+    v8u16 org = qrg + (((drg * inv) >> 7));
+    v8u16 ob = qba + (((dba * inv) >> 7));
+    v8u16 alpha = (v8u16){128u,128u,128u,128u,128u,128u,128u,128u} - inv;
+    v16u8 out;
+
+    /* A fully transparent texel (inverse alpha 128) leaves the destination word alone, alpha included;
+       the scalar path skips it. Every other texel stores its own alpha, 128 - inverse. */
+    {
+        v8u16 dalpha = __builtin_shufflevector(dba, dba, 4,5,6,7, 4,5,6,7);
+        v8u16 clear = (inv == (v8u16){128u,128u,128u,128u,128u,128u,128u,128u});
+
+        alpha = (alpha & ~clear) | (dalpha & clear);
+    }
+    ob = (v8u16)__builtin_shufflevector((v16u8)ob, (v16u8)alpha,
+                                        0,1,2,3,4,5,6,7, 16,17,18,19,20,21,22,23);
+    out = __builtin_shufflevector((v16u8)ob, (v16u8)org,
+                                  9,1,25,17, 11,3,27,19, 13,5,29,21, 15,7,31,23);
+    {
+        v2u64 o64 = (v2u64)out;
+
+        *(uint64_t *)(void *)&d[0] = o64[0];
+        *(uint64_t *)(void *)&d[4] = o64[1];
+    }
+}
+
+static inline void menu_blend8_vec(uint32_t *d, const uint32_t *q)
+{
+    /* The GS page layout puts an 8-pixel group at word offset 0, 16, 32 or 48 on even scanlines, but at
+       2, 18, 34 or 50 on odd ones: 16-byte aligned on even rows, only 8-byte aligned on odd rows. The vector
+       loads below are lvx, which reads the 16-byte block containing the address; on an odd row that block
+       starts at the row above, so the blend would use the wrong destination (the title's banner showed as
+       alternating lines). Take the scalar form when the destination is not 16-byte aligned. test_blend=2
+       forces the vector form anyway, to reproduce the bug on hardware. */
+    if (gsBlendMode == 1 || (gsBlendMode != 2 && ((uintptr_t)d & 15u) != 0)) {
+        menu_blend8_scalar(d, q);
+        return;
+    }
+    menu_blend4_vec(d, q);
+    menu_blend4_vec(d + 8, q + 4);
+}
+
+/* The menus' blends four pixels at a time. The scalar form below is what the PS3 uses when a group has an
+   entry above alpha 1.0 (the vector unit's form cannot express the subtraction-and-clamp case). */
+#define MENU_BLEND8_MIXED(D, Q0, Q1, Q2, Q3, Q4, Q5, Q6, Q7) do { \
+    MENU_BLEND_AT((D) + 0, (Q0)); \
+    MENU_BLEND_AT((D) + 1, (Q1)); \
+    MENU_BLEND_AT((D) + 4, (Q2)); \
+    MENU_BLEND_AT((D) + 5, (Q3)); \
+    MENU_BLEND_AT((D) + 8, (Q4)); \
+    MENU_BLEND_AT((D) + 9, (Q5)); \
+    MENU_BLEND_AT((D) + 12, (Q6)); \
+    MENU_BLEND_AT((D) + 13, (Q7)); \
+} while (0)
+
 #define MENU_BLEND8(D, I0, I1, I2, I3, I4, I5, I6, I7) do {\
     uint32_t *d_ = (D);\
     uint32_t q0_ = bl[I0], q1_ = bl[I1], q2_ = bl[I2], q3_ = bl[I3];\
@@ -1192,16 +2036,132 @@ static uint32_t vcol(const Vertex *v) {
         d_[13] = q7_ | 0x80000000u;\
         wrote += 8;\
     } else if (((q0_ & q1_ & q2_ & q3_ & q4_ & q5_ & q6_ & q7_) >> 24) != 0x80) { /* not all transparent */\
-        MENU_BLEND_AT(d_ + 0, q0_);\
-        MENU_BLEND_AT(d_ + 1, q1_);\
-        MENU_BLEND_AT(d_ + 4, q2_);\
-        MENU_BLEND_AT(d_ + 5, q3_);\
-        MENU_BLEND_AT(d_ + 8, q4_);\
-        MENU_BLEND_AT(d_ + 9, q5_);\
-        MENU_BLEND_AT(d_ + 12, q6_);\
-        MENU_BLEND_AT(d_ + 13, q7_);\
+        if ((qt_ >> 24) <= 0x80) { \
+            uint32_t qv_[8] __attribute__((aligned(16))) = { q0_, q1_, q2_, q3_, q4_, q5_, q6_, q7_ }; \
+            menu_blend8_vec(d_, qv_); \
+            wrote += 8; \
+        } else { \
+            MENU_BLEND8_MIXED(d_, q0_, q1_, q2_, q3_, q4_, q5_, q6_, q7_); \
+        } \
     }\
 } while (0)
+/* The byte-wise average of two packed RGBA words (no carry between channels). */
+#define MENU_AVG2(A, B) (((((A) ^ (B)) & 0xFEFEFEFEu) >> 1) + ((A) & (B)))
+
+/* Eight pixels at once from two texel rows, the rows averaged: the Flash art's two-row colour dither (meant
+   for the PS2's 16-bit output) would otherwise stay visible as bands at 720p. */
+#define MENU_BLEND8_AVG(D, A0, A1, A2, A3, A4, A5, A6, A7, B0, B1, B2, B3, B4, B5, B6, B7) do { \
+    uint32_t *d_ = (D); \
+    uint32_t q0_ = MENU_AVG2(bl[A0], bl[B0]), q1_ = MENU_AVG2(bl[A1], bl[B1]); \
+    uint32_t q2_ = MENU_AVG2(bl[A2], bl[B2]), q3_ = MENU_AVG2(bl[A3], bl[B3]); \
+    uint32_t q4_ = MENU_AVG2(bl[A4], bl[B4]), q5_ = MENU_AVG2(bl[A5], bl[B5]); \
+    uint32_t q6_ = MENU_AVG2(bl[A6], bl[B6]), q7_ = MENU_AVG2(bl[A7], bl[B7]); \
+    uint32_t qt_ = q0_ | q1_ | q2_ | q3_ | q4_ | q5_ | q6_ | q7_; \
+    if ((qt_ >> 24) == 0) { \
+        d_[0] = q0_ | 0x80000000u; d_[1] = q1_ | 0x80000000u; \
+        d_[4] = q2_ | 0x80000000u; d_[5] = q3_ | 0x80000000u; \
+        d_[8] = q4_ | 0x80000000u; d_[9] = q5_ | 0x80000000u; \
+        d_[12] = q6_ | 0x80000000u; d_[13] = q7_ | 0x80000000u; \
+        wrote += 8; \
+    } else if ((qt_ >> 24) <= 0x80) { \
+        if (((q0_ & q1_ & q2_ & q3_ & q4_ & q5_ & q6_ & q7_) >> 24) != 0x80) { \
+            uint32_t qv_[8] __attribute__((aligned(16))) = { q0_, q1_, q2_, q3_, q4_, q5_, q6_, q7_ }; \
+            menu_blend8_vec(d_, qv_); \
+            wrote += 8; \
+        } \
+    } else { \
+        MENU_BLEND8_MIXED(d_, q0_, q1_, q2_, q3_, q4_, q5_, q6_, q7_); \
+    } \
+} while (0)
+
+/* Temporary: check the vector blend against the scalar reference on random premultiplied groups, so a
+   mis-shuffled lane shows up in the boot log instead of as a colour bug in a captured frame. */
+void Gs_MenuBlendSelfTest(void)
+{
+    static const int off[8] = { 0, 1, 4, 5, 8, 9, 12, 13 };
+    uint32_t rng = 0x9E3779B9u;
+    int iter, bad_aligned = 0, bad_unaligned = 0, shown = 0;
+
+    for (iter = 0; iter < 20000; iter++) {
+        uint32_t q[8] __attribute__((aligned(16)));
+        uint32_t d0[16], dv[18] __attribute__((aligned(16))) = { 0 }, ds[16] __attribute__((aligned(16)));
+        int i, k, wrote = 0;
+
+        for (i = 0; i < 8; i++) {
+            uint32_t a, b;
+            uint32_t as1, as2, c1, c2;
+
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; a = rng;
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; b = rng;
+            as1 = (a >> 24) % 129u;
+            as2 = (b >> 24) % 129u;
+            c1 = (((a & 0xFFu) * as1) >> 7) | (((((a >> 8) & 0xFFu) * as1) >> 7) << 8) |
+                 (((((a >> 16) & 0xFFu) * as1) >> 7) << 16) | ((128u - as1) << 24);
+            c2 = (((b & 0xFFu) * as2) >> 7) | (((((b >> 8) & 0xFFu) * as2) >> 7) << 8) |
+                 (((((b >> 16) & 0xFFu) * as2) >> 7) << 16) | ((128u - as2) << 24);
+            q[i] = (iter & 1) ? MENU_AVG2(c1, c2) : c1;
+        }
+        for (i = 0; i < 16; i++) {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            d0[i] = rng;
+        }
+        memcpy(dv, d0, sizeof(d0));
+        memcpy(ds, d0, sizeof(d0));
+        MENU_BLEND8_MIXED(ds, q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
+        menu_blend8_vec(dv, q);
+        for (k = 0; k < 8; k++) {
+            if (dv[off[k]] != ds[off[k]]) {
+                bad_aligned++;
+                if (shown < 8) {
+                    fprintf(stderr, "blend selftest mismatch (aligned) iter=%d pixel=%d q=%08x d=%08x scalar=%08x vector=%08x\n",
+                            iter, k, q[k], d0[off[k]], ds[off[k]], dv[off[k]]);
+                    shown++;
+                }
+            }
+        }
+        /* The GS's odd scanlines put the same group at a word offset of 2 mod 4: 8-byte aligned, not 16.
+           Run the production entry there too, so a regression in its alignment check shows up here rather
+           than as alternating lines on the title. test_blend=2 forces the vector form and reproduces them. */
+        for (k = 0; k < 8; k++) {
+            dv[2 + off[k]] = d0[off[k]];
+        }
+        menu_blend8_vec(dv + 2, q);
+        for (k = 0; k < 8; k++) {
+            if (dv[2 + off[k]] != ds[off[k]]) {
+                bad_unaligned++;
+                if (shown < 8) {
+                    fprintf(stderr, "blend selftest mismatch (unaligned) iter=%d pixel=%d q=%08x d=%08x scalar=%08x vector=%08x\n",
+                            iter, k, q[k], d0[off[k]], ds[off[k]], dv[2 + off[k]]);
+                    shown++;
+                }
+            }
+        }
+    }
+    fprintf(stderr, "blend selftest: %d mismatches in 20000 groups\n", bad_aligned);
+    fprintf(stderr, "blend selftest unaligned: %d mismatches in 20000 groups\n", bad_unaligned);
+    fflush(stderr);
+}
+
+/* Eight pixels at once from a table of already-averaged colours (menu_span_box's per-scanline table): the same
+   blend as MENU_BLEND8, one lookup a pixel. */
+#define MENU_BLEND8_TAB(D, T, I0, I1, I2, I3, I4, I5, I6, I7) do { \
+    uint32_t *d_ = (D); \
+    uint32_t q0_ = (T)[I0], q1_ = (T)[I1], q2_ = (T)[I2], q3_ = (T)[I3]; \
+    uint32_t q4_ = (T)[I4], q5_ = (T)[I5], q6_ = (T)[I6], q7_ = (T)[I7]; \
+    uint32_t qt_ = q0_ | q1_ | q2_ | q3_ | q4_ | q5_ | q6_ | q7_; \
+    if ((qt_ >> 24) == 0) { \
+        d_[0] = q0_ | 0x80000000u; d_[1] = q1_ | 0x80000000u; \
+        d_[4] = q2_ | 0x80000000u; d_[5] = q3_ | 0x80000000u; \
+        d_[8] = q4_ | 0x80000000u; d_[9] = q5_ | 0x80000000u; \
+        d_[12] = q6_ | 0x80000000u; d_[13] = q7_ | 0x80000000u; \
+        wrote += 8; \
+    } else { \
+        MENU_BLEND8_MIXED(d_, q0_, q1_, q2_, q3_, q4_, q5_, q6_, q7_); \
+    } \
+} while (0)
+
 /* The state of a sprite's pixels, hoisted out of draw_sprite_fast so its loop can keep it in registers. */
 typedef struct {
     const uint8_t *idx;
@@ -1215,8 +2175,28 @@ typedef struct {
                   with the subtraction form and a clamp) */
     int zwrite;
     int ufree; /* the sprite's span stays inside the texture's u range (the same on every row) */
+    int bilinear; /* TEX1 asks for linear filtering: the Flash quads' dithered gradients need it */
+    int alpha_hi; /* a palette entry above alpha 1.0: the box's average cannot pre-multiply it */
     uint32_t zval;
 } SprSpan;
+
+/* Four palette entries at the corners of a texel cell, weighted by the texture coordinate's fractions. The
+   entries are the fast path's pre-multiplied blend constants (fasttex_palette), so filtering them filters
+   colour * alpha; the caller then blends the result with the same formula as a nearest sample. */
+static inline uint32_t bilin4(uint32_t c00, uint32_t c10, uint32_t c01, uint32_t c11, int fx, int fy) {
+    int w00 = (256 - fx) * (256 - fy), w10 = fx * (256 - fy);
+    int w01 = (256 - fx) * fy, w11 = fx * fy;
+    uint32_t out = 0;
+    int s;
+
+    for (s = 0; s < 32; s += 8) {
+        int v = (int)((c00 >> s) & 0xFF) * w00 + (int)((c10 >> s) & 0xFF) * w10 +
+                (int)((c01 >> s) & 0xFF) * w01 + (int)((c11 >> s) & 0xFF) * w11;
+
+        out |= (uint32_t)((v + 32768) >> 16) << s;
+    }
+    return out;
+}
 
 /* One scanline of a fast sprite: u runs along x, v is fixed for the row, the colour is the sprite's (flat) vertex
    colour, and the texture is modulated by it and blended as the triangle path does. */
@@ -1241,6 +2221,87 @@ static __attribute__((noinline)) unsigned sprite_span(const SprSpan *s, uint32_t
 
         int ufree = s->ufree && vv >= 0 && vv < (int)th;
 
+        if (s->bilinear) {
+            /* The Flash quads: TEX1's linear filter over a dithered source (the PS2 GS smoothed the bands).
+               v is fixed for the row, so its weights are hoisted; u's fraction changes every pixel. */
+            int fy = (int)((vf >> 28) & 0xFF);
+            int v0 = vv < 0 ? 0 : vv >= (int)th ? (int)th - 1 : vv;
+            int v1 = v0 + 1 < (int)th ? v0 + 1 : v0;
+            uint32_t rb0 = (uint32_t)v0 * tw, rb1 = (uint32_t)v1 * tw;
+
+            if (vv < 0) {
+                /* The GS clamps the sample coordinate to the texture edge, so a negative v samples row 0
+                   exactly, not row 0 blended with row 1. */
+                fy = 0;
+            }
+            /* The Flash art is stored with a two-row colour dither (for the PS2's 16-bit output). With u at
+               an integer texel (the menus' 1:1 horizontal mapping) and fy near 0, linear sampling still takes
+               single texel rows, so the dither stays visible as bands at 720p. Average the two rows instead:
+               a half-texel vertical box, which is also the right filter for the quads' 8/7 vertical squeeze.
+               It is cheaper than the four-tap sample, and the horizontal mapping is 1:1 so nothing is lost. */
+            if (((ur >> 28) & 0xFF) == 0 && (ufx & (((int64_t)1 << 36) - 1)) == 0) {
+                int uu = (int)(ur >> 36);
+
+                if (!s->alpha_hi && uu >= 0 && uu + (xb - xa) <= (int)tw) {
+                    /* The whole span inside one texture row and no entry above alpha 1.0: eight pixels at a
+                       time, the two rows averaged. */
+                    uint32_t ti = rb0 + (uint32_t)uu, tj = rb1 + (uint32_t)uu;
+
+                    x = xa;
+                    for (; x < xb && (x & 7) != 0; x++, ti++, tj++) {
+                        MENU_BLEND_BP(x, MENU_AVG2(bl[idx[ti]], bl[idx[tj]]));
+                    }
+                    for (; x + 7 < xb; x += 8, ti += 8, tj += 8) {
+                        MENU_BLEND8_AVG(MENU_DST8(crb, off, x), idx[ti], idx[ti + 1], idx[ti + 2], idx[ti + 3],
+                                        idx[ti + 4], idx[ti + 5], idx[ti + 6], idx[ti + 7],
+                                        idx[tj], idx[tj + 1], idx[tj + 2], idx[tj + 3],
+                                        idx[tj + 4], idx[tj + 5], idx[tj + 6], idx[tj + 7]);
+                    }
+                    for (; x < xb; x++, ti++, tj++) {
+                        MENU_BLEND_BP(x, MENU_AVG2(bl[idx[ti]], bl[idx[tj]]));
+                    }
+                    return wrote;
+                }
+                for (x = xa; x < xb; x++) {
+                    int u0 = uu < 0 ? 0 : uu >= (int)tw ? (int)tw - 1 : uu;
+                    uint32_t c00 = bl[idx[rb0 + u0]], c01 = bl[idx[rb1 + u0]];
+                    uint32_t c;
+
+                    if ((c00 >> 24) > 0x80 || (c01 >> 24) > 0x80) {
+                        c = c00;
+                    } else {
+                        c = (((c00 ^ c01) & 0xFEFEFEFEu) >> 1) + (c00 & c01);
+                    }
+                    MENU_BLEND_BP(x, c);
+                    uu++;
+                }
+                return wrote;
+            }
+            for (x = xa; x < xb; x++) {
+                int uu = (int)(ur >> 36);
+                int fx = (int)((ur >> 28) & 0xFF);
+                int u0 = uu < 0 ? 0 : uu >= (int)tw ? (int)tw - 1 : uu;
+                int u1 = u0 + 1 < (int)tw ? u0 + 1 : u0;
+                uint32_t c00 = bl[idx[rb0 + u0]], c10 = bl[idx[rb0 + u1]];
+                uint32_t c01 = bl[idx[rb1 + u0]], c11 = bl[idx[rb1 + u1]];
+                uint32_t c;
+
+                if (uu < 0) {
+                    fx = 0;
+                }
+                /* An entry above alpha 1.0 is stored un-premultiplied; blending its neighbours as if it
+                   were would ring at the edges. Keep the nearest texel for those pixels only. */
+                if ((c00 >> 24) > 0x80 || (c10 >> 24) > 0x80 || (c01 >> 24) > 0x80 || (c11 >> 24) > 0x80) {
+                    c = c00;
+                } else {
+                    c = bilin4(c00, c10, c01, c11, fx, fy);
+                }
+
+                MENU_BLEND_BP(x, c);
+                ur += ufx;
+            }
+            return wrote;
+        }
         if (ufree && ufx == ((int64_t)1 << 36)) {
             /* A 1:1 copy: u runs with x and v is fixed, so the texture is walked linearly. The row's empty
                margins (the faces' corners) are skipped with two compares. */
@@ -1391,8 +2452,14 @@ static __attribute__((noinline)) unsigned sprite_span(const SprSpan *s, uint32_t
    texture, and the sprite's own mapping (u along x, v along y). The state is hoisted and the coordinates step by
    fixed-point additions, as there. Returns 0 when the state is not the fast one. */
 static int draw_sprite_fast(Target *sf, int ctx, const Vertex *a, const Vertex *b) {
-    uint64_t test = gs.test[ctx], zb = gs.zbuf[ctx], pr = gs.prim, t0 = gs.tex0[ctx], fr = gs.frame[ctx];
-    uint64_t sc = gs.scissor[ctx], al = gs.alpha[ctx], cl = gs.clamp[ctx];
+    uint64_t al = gs.alpha[ctx], cl = gs.clamp[ctx];
+    const GsTest *td = &gs.testd[ctx];
+    const GsZbuf *zd = &gs.zbufd[ctx];
+    const GsPrim *pd = &gs.primd;
+    const GsTex0 *t0d = &gs.tex0d[ctx];
+    const GsFrame *fd = &gs.framed[ctx];
+    const GsScissor *sd = &gs.scissord[ctx];
+    const GsTex1 *t1d = &gs.tex1d[ctx];
     uint32_t fbp, fbw, zbp, tfx, tcc, tw, th, col, zval;
     FastTex *ft;
     int wms, wmt, minu, maxu, minv, maxv, zwrite;
@@ -1400,32 +2467,32 @@ static int draw_sprite_fast(Target *sf, int ctx, const Vertex *a, const Vertex *
     int xa, xb, ya, yb, x, y;
     int64_t uf, ufx, vf;
 
-    if ((uint32_t)((fr >> 24) & 0x3F) != 0 || (fr >> 32) != 0) {
+    if (fd->psm != 0 || fd->fbmsk != 0) {
         sFastMiss[7]++;
         return 0;
     }
-    if ((test >> 16) & 1) {
-        if (((test >> 17) & 3) != 1) {
+    if (td->zte) {
+        if (td->ztst != 1) {
             sFastMiss[8]++;
             return 0; /* depth test on and always passing */
         }
-        if ((0x30 | (uint32_t)((zb >> 24) & 15)) != 0x31) {
+        if (zd->zpsm != 1) {
             sFastMiss[9]++;
             return 0; /* a 32-bit depth buffer */
         }
-        zwrite = ((zb >> 32) & 1) == 0; /* ZBUF.ZMSK: depth tested but not written */
+        zwrite = zd->zmsk == 0; /* ZBUF.ZMSK: depth tested but not written */
     } else {
         zwrite = 0; /* no depth test: no depth written either */
     }
-    if (test & 1) {
+    if (td->ate) {
         sFastMiss[10]++;
         return 0;
     }
-    if (!((pr >> 4) & 1) || !((pr >> 8) & 1)) {
+    if (!pd->texture || !pd->fst) {
         sFastMiss[11]++;
         return 0;
     }
-    if (!((pr >> 6) & 1) || al != 0x44) {
+    if (!pd->abe || al != 0x44) {
         sFastMiss[12]++;
         return 0;
     }
@@ -1447,11 +2514,11 @@ static int draw_sprite_fast(Target *sf, int ctx, const Vertex *a, const Vertex *
         sFastMiss[13]++;
         return 0;
     }
-    fbp = (uint32_t)(fr & 0x1FF) << 5;
-    fbw = (uint32_t)((fr >> 16) & 0x3F);
-    zbp = (uint32_t)(zb & 0x1FF) << 5;
-    tfx = (uint32_t)((t0 >> 35) & 3);
-    tcc = (uint32_t)((t0 >> 34) & 1);
+    fbp = fd->fbp << 5;
+    fbw = fd->fbw;
+    zbp = zd->zbp << 5;
+    tfx = t0d->tfx;
+    tcc = t0d->tcc;
     tw = ft->tw;
     th = ft->th;
     wms = (int)(cl & 3);
@@ -1479,8 +2546,8 @@ static int draw_sprite_fast(Target *sf, int ctx, const Vertex *a, const Vertex *
         yb = (int)(y0 + 0.9375f);
     }
     {
-        int sx0 = (int)(sc & 0x7FF), sx1 = (int)((sc >> 16) & 0x7FF);
-        int sy0 = (int)((sc >> 32) & 0x7FF), sy1 = (int)((sc >> 48) & 0x7FF);
+        int sx0 = sd->x0, sx1 = sd->x1;
+        int sy0 = sd->y0, sy1 = sd->y1;
         if (xa < sx0) xa = sx0;
         if (xb > sx1 + 1) xb = sx1 + 1;
         if (ya < sy0) ya = sy0;
@@ -1526,6 +2593,12 @@ static int draw_sprite_fast(Target *sf, int ctx, const Vertex *a, const Vertex *
         st.ufree = (uf >> 36) >= 0 && (uf >> 36) < (int64_t)tw &&
                    ((uf + ufx * (int64_t)(xb - xa - 1)) >> 36) >= 0 &&
                    ((uf + ufx * (int64_t)(xb - xa - 1)) >> 36) < (int64_t)tw;
+        /* The Flash quads set TEX1 = 0x60 (linear magnification and minification) over their dithered
+           gradients; nearest sampling turns the dither into the visible bands. A palette entry above alpha
+           1.0 cannot be pre-multiplied, so a pixel whose four texels include one keeps the nearest sample
+           (sprite_span); everything else is filtered. */
+        st.bilinear = t1d->mmag || (t1d->mmin & 1);
+        st.alpha_hi = ft->alpha_hi;
         {
         uint64_t sp0 = now_ns();
         for (y = ya; y < yb; y++) {
@@ -1552,24 +2625,28 @@ static int draw_sprite_fast(Target *sf, int ctx, const Vertex *a, const Vertex *
    are written as they are, as pixel() does. */
 static int draw_sprite_fill(Target *sf, int ctx, const Vertex *a, const Vertex *b) {
     static const uint8_t grp[8] = {0, 1, 4, 5, 8, 9, 12, 13};
-    uint64_t test = gs.test[ctx], zb = gs.zbuf[ctx], pr = gs.prim, fr = gs.frame[ctx], al = gs.alpha[ctx],
-             sc = gs.scissor[ctx];
-    uint32_t fbp, fbw, zbp, zval, col, sa, inv, cr, cg, cb;
+    uint64_t al = gs.alpha[ctx];
+    const GsTest *td = &gs.testd[ctx];
+    const GsZbuf *zd = &gs.zbufd[ctx];
+    const GsPrim *pd = &gs.primd;
+    const GsFrame *fd = &gs.framed[ctx];
+    const GsScissor *sd = &gs.scissord[ctx];
+    uint32_t fbp, fbw, zbp, zval, col, sa, inv, cr, cg, cb, w;
     int zwrite, blend;
     float x0, x1, y0, y1;
     int xa, xb, ya, yb, x, y;
     unsigned wrote = 0;
 
-    if ((pr >> 4) & 1) return 0; /* textured: draw_sprite_fast */
-    if ((pr >> 5) & 1) return 0; /* fog */
-    if (test & 1) return 0;      /* alpha test */
-    blend = (int)((pr >> 6) & 1);
+    if (pd->texture) return 0; /* textured: draw_sprite_fast */
+    if (pd->fog) return 0;     /* fog */
+    if (td->ate) return 0;     /* alpha test */
+    blend = pd->abe;
     if (blend && al != 0x44) return 0;
-    if ((uint32_t)((fr >> 24) & 0x3F) != 0 || (fr >> 32) != 0) return 0;
-    if ((test >> 16) & 1) {
-        if (((test >> 17) & 3) != 1) return 0;
-        if ((0x30 | (uint32_t)((zb >> 24) & 15)) != 0x31) return 0;
-        zwrite = ((zb >> 32) & 1) == 0;
+    if (fd->psm != 0 || fd->fbmsk != 0) return 0;
+    if (td->zte) {
+        if (td->ztst != 1) return 0;
+        if (zd->zpsm != 1) return 0;
+        zwrite = zd->zmsk == 0;
     } else {
         zwrite = 0;
     }
@@ -1607,8 +2684,8 @@ static int draw_sprite_fill(Target *sf, int ctx, const Vertex *a, const Vertex *
         yb = (int)(y0 + 0.9375f);
     }
     {
-        int sx0 = (int)(sc & 0x7FF), sx1 = (int)((sc >> 16) & 0x7FF);
-        int sy0 = (int)((sc >> 32) & 0x7FF), sy1 = (int)((sc >> 48) & 0x7FF);
+        int sx0 = sd->x0, sx1 = sd->x1;
+        int sy0 = sd->y0, sy1 = sd->y1;
         if (xa < sx0) xa = sx0;
         if (xb > sx1 + 1) xb = sx1 + 1;
         if (ya < sy0) ya = sy0;
@@ -1619,11 +2696,18 @@ static int draw_sprite_fill(Target *sf, int ctx, const Vertex *a, const Vertex *
         if (yb > SURF_H) yb = SURF_H;
         if (xa >= xb || ya >= yb) return 1;
     }
-    fbp = (uint32_t)(fr & 0x1FF) << 5;
-    fbw = (uint32_t)((fr >> 16) & 0x3F);
-    zbp = (uint32_t)(zb & 0x1FF) << 5;
+    fbp = fd->fbp << 5;
+    fbw = fd->fbw;
+    zbp = zd->zbp << 5;
     zval = b->z;
     if (zval > 0xFFFFFFu) zval = 0xFFFFFFu; /* the accepted depth format is 24-bit */
+    /* An opaque fill (the clear, and the menus' solid panels) has no destination term: the same word goes to
+       every pixel. The blend loop's load and three multiplies were most of a menu frame's fill cost. */
+    w = cr | cg << 8 | cb << 16 | sa << 24;
+#if defined(PORT_PS3)
+    {
+    uint64_t ft0 = now_ns();
+#endif
     for (y = ya; y < yb; y++) {
         const uint16_t *off = sOff32[y & 31], *offz = sOff32Z[y & 31];
         uint32_t crb = (fbp + ((uint32_t)y & ~0x1Fu) * fbw) << 6;
@@ -1634,15 +2718,23 @@ static int draw_sprite_fill(Target *sf, int ctx, const Vertex *a, const Vertex *
                 uint32_t *d = &sVram[(crb + (((uint32_t)x >> 6) << 11) + off[(uint32_t)x & 56u]) & 0xFFFFF];
                 unsigned k;
 
-                for (k = 0; k < 8; k++) {
-                    uint32_t *dp = d + grp[k];
-                    uint32_t dv = *dp;
-                    uint32_t nr = cr + (((dv & 0xFF) * inv) >> 7);
-                    uint32_t ng = cg + ((((dv >> 8) & 0xFF) * inv) >> 7);
-                    uint32_t nb = cb + ((((dv >> 16) & 0xFF) * inv) >> 7);
+                if (inv == 0) {
+                    for (k = 0; k < 8; k++) {
+                        d[grp[k]] = w;
+                    }
+                } else {
+                    for (k = 0; k < 8; k++) {
+                        uint32_t *dp = d + grp[k];
+                        uint32_t dv = *dp;
+                        uint32_t nr = cr + (((dv & 0xFF) * inv) >> 7);
+                        uint32_t ng = cg + ((((dv >> 8) & 0xFF) * inv) >> 7);
+                        uint32_t nb = cb + ((((dv >> 16) & 0xFF) * inv) >> 7);
 
-                    *dp = nr | ng << 8 | nb << 16 | sa << 24;
-                    if (zwrite) {
+                        *dp = nr | ng << 8 | nb << 16 | sa << 24;
+                    }
+                }
+                if (zwrite) {
+                    for (k = 0; k < 8; k++) {
                         uint32_t xx = (uint32_t)(x + (int)k);
                         sVram[(zrb + ((xx >> 6) << 11) + offz[xx & 63]) & 0xFFFFF] = zval;
                     }
@@ -1651,12 +2743,17 @@ static int draw_sprite_fill(Target *sf, int ctx, const Vertex *a, const Vertex *
                 wrote += 8;
             } else {
                 uint32_t *dp = &sVram[(crb + (((uint32_t)x >> 6) << 11) + off[(uint32_t)x & 63]) & 0xFFFFF];
-                uint32_t dv = *dp;
-                uint32_t nr = cr + (((dv & 0xFF) * inv) >> 7);
-                uint32_t ng = cg + ((((dv >> 8) & 0xFF) * inv) >> 7);
-                uint32_t nb = cb + ((((dv >> 16) & 0xFF) * inv) >> 7);
 
-                *dp = nr | ng << 8 | nb << 16 | sa << 24;
+                if (inv == 0) {
+                    *dp = w;
+                } else {
+                    uint32_t dv = *dp;
+                    uint32_t nr = cr + (((dv & 0xFF) * inv) >> 7);
+                    uint32_t ng = cg + ((((dv >> 8) & 0xFF) * inv) >> 7);
+                    uint32_t nb = cb + ((((dv >> 16) & 0xFF) * inv) >> 7);
+
+                    *dp = nr | ng << 8 | nb << 16 | sa << 24;
+                }
                 if (zwrite) {
                     sVram[(zrb + (((uint32_t)x >> 6) << 11) + offz[(uint32_t)x & 63]) & 0xFFFFF] = zval;
                 }
@@ -1665,6 +2762,10 @@ static int draw_sprite_fill(Target *sf, int ctx, const Vertex *a, const Vertex *
             }
         }
     }
+#if defined(PORT_PS3)
+    sProfFillNs += now_ns() - ft0;
+    }
+#endif
     sf->drawn += wrote;
     sPix[3] += wrote;
     return 1;
@@ -1825,6 +2926,7 @@ typedef struct {
     const uint16_t *rowmin, *rowmax; /* per row: the first and last texel that is not fully transparent */
     uint32_t twlog, twm, thm;
     int repeat;
+    int bilin; /* TEX1 asks for linear filtering: the Flash art's two-row dither must be averaged away */
     int64_t ufx, vfx;
 } MenuSpan;
 
@@ -1850,21 +2952,90 @@ static void menu_mod_table(uint32_t *dst, const uint32_t *pal, uint32_t col) {
 
 /* One scanline of a menu triangle whose palette is all opaque: the source colour is the palette entry and the
    blend is a copy, so a pixel is a texture lookup and a store. */
+static unsigned menu_span_box(const MenuSpan *ms, uint32_t crb, const uint16_t *off, int xl, int xr,
+                              int uvfree, int64_t ur, int64_t vr);
+
 static __attribute__((noinline)) unsigned menu_span_opaque(const MenuSpan *ms, uint32_t crb, const uint16_t *off,
                                                            int xl, int xr, int uvfree, int64_t ur, int64_t vr) {
     const uint8_t *idx = ms->idx;
     const uint32_t *pal = ms->pal;
     uint32_t twlog = ms->twlog, twm = ms->twm, thm = ms->thm;
     int64_t ufx = ms->ufx, vfx = ms->vfx;
+    /* u is 16.16 texels here, as in menu_span_blend_fast: a 32-bit add a pixel. */
+    int32_t u16 = (int32_t)(ur >> 20), du = (int32_t)((ufx + (ufx < 0 ? 0xFFFFF : 0)) >> 20);
+    unsigned wrote = 0;
     int x;
 
+    if (ms->bilin && ms->vfx == 0) {
+        return menu_span_box(ms, crb, off, xl, xr, uvfree, ur, vr);
+    }
     if (ms->repeat) {
         if (vfx == 0) { /* horizontal spans (the menus' panels): v is fixed, so its texel row is hoisted */
             uint32_t vbase = ((uint32_t)(vr >> 36) & thm) << twlog;
+            int u0 = (int)(u16 >> 16);
 
-            for (x = xl; x <= xr; x++) {
-                *MENU_DST(x) = pal[idx[vbase + ((uint32_t)(ur >> 36) & twm)]];
-                ur += ufx;
+            if (ufx == ((int64_t)1 << 36) && u0 >= 0 && u0 + (xr - xl) <= (int)twm) {
+                /* A repeating texture mapped one texel per pixel, with the span inside one row: no mask
+                   needed (the menus' background tiles). */
+                uint32_t ti = vbase + (uint32_t)u0;
+
+                x = xl;
+                for (; x <= xr && (x & 7) != 0; x++, ti++) {
+                    *MENU_DST(x) = pal[idx[ti]];
+                    wrote++;
+                }
+                for (; x + 7 <= xr; x += 8, ti += 8) {
+                    uint32_t *d = MENU_DST8(crb, off, x);
+
+                    d[0] = pal[idx[ti]];
+                    d[1] = pal[idx[ti + 1]];
+                    d[4] = pal[idx[ti + 2]];
+                    d[5] = pal[idx[ti + 3]];
+                    d[8] = pal[idx[ti + 4]];
+                    d[9] = pal[idx[ti + 5]];
+                    d[12] = pal[idx[ti + 6]];
+                    d[13] = pal[idx[ti + 7]];
+                    wrote += 8;
+                }
+                for (; x <= xr; x++, ti++) {
+                    *MENU_DST(x) = pal[idx[ti]];
+                    wrote++;
+                }
+            } else {
+                x = xl;
+                for (; x <= xr && (x & 7) != 0; x++) {
+                    *MENU_DST(x) = pal[idx[vbase + (((uint32_t)u16 >> 16) & twm)]];
+                    u16 += du;
+                    wrote++;
+                }
+                for (; x + 7 <= xr; x += 8) {
+                    uint32_t u0_ = ((uint32_t)u16 >> 16) & twm, u1_, u2_, u3_, u4_, u5_, u6_, u7_;
+                    uint32_t *d;
+
+                    u16 += du; u1_ = ((uint32_t)u16 >> 16) & twm;
+                    u16 += du; u2_ = ((uint32_t)u16 >> 16) & twm;
+                    u16 += du; u3_ = ((uint32_t)u16 >> 16) & twm;
+                    u16 += du; u4_ = ((uint32_t)u16 >> 16) & twm;
+                    u16 += du; u5_ = ((uint32_t)u16 >> 16) & twm;
+                    u16 += du; u6_ = ((uint32_t)u16 >> 16) & twm;
+                    u16 += du; u7_ = ((uint32_t)u16 >> 16) & twm;
+                    u16 += du;
+                    d = MENU_DST8(crb, off, x);
+                    d[0] = pal[idx[vbase + u0_]];
+                    d[1] = pal[idx[vbase + u1_]];
+                    d[4] = pal[idx[vbase + u2_]];
+                    d[5] = pal[idx[vbase + u3_]];
+                    d[8] = pal[idx[vbase + u4_]];
+                    d[9] = pal[idx[vbase + u5_]];
+                    d[12] = pal[idx[vbase + u6_]];
+                    d[13] = pal[idx[vbase + u7_]];
+                    wrote += 8;
+                }
+                for (; x <= xr; x++) {
+                    *MENU_DST(x) = pal[idx[vbase + (((uint32_t)u16 >> 16) & twm)]];
+                    u16 += du;
+                    wrote++;
+                }
             }
         } else {
             for (x = xl; x <= xr; x++) {
@@ -1873,22 +3044,71 @@ static __attribute__((noinline)) unsigned menu_span_opaque(const MenuSpan *ms, u
                 *MENU_DST(x) = pal[idx[(vv << twlog) + uu]];
                 ur += ufx;
                 vr += vfx;
+                wrote++;
             }
         }
     } else if (uvfree && ufx == ((int64_t)1 << 36) && vfx == 0) {
         /* A 1:1 copy: u runs with x and v is fixed, so the texture is walked linearly. */
         uint32_t ti = ((uint32_t)(vr >> 36) << twlog) + (uint32_t)(ur >> 36);
 
-        for (x = xl; x <= xr; x++) {
+        x = xl;
+        for (; x <= xr && (x & 7) != 0; x++, ti++) {
             *MENU_DST(x) = pal[idx[ti]];
-            ti++;
+            wrote++;
+        }
+        for (; x + 7 <= xr; x += 8, ti += 8) {
+            uint32_t *d = MENU_DST8(crb, off, x);
+
+            d[0] = pal[idx[ti]];
+            d[1] = pal[idx[ti + 1]];
+            d[4] = pal[idx[ti + 2]];
+            d[5] = pal[idx[ti + 3]];
+            d[8] = pal[idx[ti + 4]];
+            d[9] = pal[idx[ti + 5]];
+            d[12] = pal[idx[ti + 6]];
+            d[13] = pal[idx[ti + 7]];
+            wrote += 8;
+        }
+        for (; x <= xr; x++, ti++) {
+            *MENU_DST(x) = pal[idx[ti]];
+            wrote++;
         }
     } else if (uvfree && vfx == 0) {
         uint32_t vbase = (uint32_t)(vr >> 36) << twlog;
 
-        for (x = xl; x <= xr; x++) {
-            *MENU_DST(x) = pal[idx[vbase + (uint32_t)(ur >> 36)]];
-            ur += ufx;
+        x = xl;
+        for (; x <= xr && (x & 7) != 0; x++) {
+            *MENU_DST(x) = pal[idx[vbase + ((uint32_t)u16 >> 16)]];
+            u16 += du;
+            wrote++;
+        }
+        for (; x + 7 <= xr; x += 8) {
+            uint32_t u0_ = (uint32_t)u16 >> 16, u1_, u2_, u3_, u4_, u5_, u6_, u7_;
+            uint32_t *d;
+
+            u16 += du; u1_ = (uint32_t)u16 >> 16;
+            u16 += du; u2_ = (uint32_t)u16 >> 16;
+            u16 += du; u3_ = (uint32_t)u16 >> 16;
+            u16 += du; u4_ = (uint32_t)u16 >> 16;
+            u16 += du; u5_ = (uint32_t)u16 >> 16;
+            u16 += du; u6_ = (uint32_t)u16 >> 16;
+            u16 += du; u7_ = (uint32_t)u16 >> 16;
+            u16 += du;
+            d = MENU_DST8(crb, off, x);
+            d[0] = pal[idx[vbase + u0_]];
+            d[1] = pal[idx[vbase + u1_]];
+            d[4] = pal[idx[vbase + u2_]];
+            d[5] = pal[idx[vbase + u3_]];
+            d[8] = pal[idx[vbase + u4_]];
+            d[9] = pal[idx[vbase + u5_]];
+            d[12] = pal[idx[vbase + u6_]];
+            d[13] = pal[idx[vbase + u7_]];
+            wrote += 8;
+        }
+        for (; x <= xr; x++) {
+            *MENU_DST(x) = pal[idx[vbase + ((uint32_t)u16 >> 16)]];
+            u16 += du;
+            wrote++;
         }
     } else {
         for (x = xl; x <= xr; x++) {
@@ -1899,9 +3119,10 @@ static __attribute__((noinline)) unsigned menu_span_opaque(const MenuSpan *ms, u
             *MENU_DST(x) = pal[idx[((uint32_t)vv << twlog) + (uint32_t)uu]];
             ur += ufx;
             vr += vfx;
+            wrote++;
         }
     }
-    return (unsigned)(xr - xl + 1);
+    return wrote;
 }
 
 #define MENU_BLEND_PIXEL(X, UU, VV) MENU_BLEND_TEXEL(X, idx[((uint32_t)(VV) << twlog) + (uint32_t)(UU)])
@@ -1955,6 +3176,182 @@ static int menu_span_trim(int32_t u16, int32_t du, int xl, int xr, int lo, int h
     return 1;
 }
 
+/* One run of a menu span whose texels sit at consecutive bytes from vbase + u (no wrap inside the run). This is
+   the same eight-pixel loop as the 1:1 path, pulled out so the repeating layers can use it in pieces: they step
+   one texel a pixel but wrap at the texture edge, and the masked per-pixel address arithmetic is what made them
+   five times slower than the 1:1 sprites. */
+static __attribute__((noinline)) unsigned menu_span_linear(const uint8_t *idx, const uint32_t *bl,
+                                                           uint32_t vbase, uint32_t u, int xl, int xr,
+                                                           uint32_t crb, const uint16_t *off) {
+    uint32_t ti = vbase + u;
+    unsigned wrote = 0;
+    int x;
+
+    x = xl;
+    for (; x <= xr && (x & 7) != 0; x++, ti++) { /* the eight-pixel loop needs x on a group boundary */
+        MENU_BLEND_TEXEL(x, idx[ti]);
+    }
+    for (; x + 7 <= xr; x += 8, ti += 8) {
+        MENU_BLEND8(MENU_DST8(crb, off, x), idx[ti], idx[ti + 1], idx[ti + 2], idx[ti + 3],
+                    idx[ti + 4], idx[ti + 5], idx[ti + 6], idx[ti + 7]);
+    }
+    for (; x <= xr; x++, ti++) {
+        MENU_BLEND_TEXEL(x, idx[ti]);
+    }
+    return wrote;
+}
+
+/* Temporary: the four most common u steps of each loop, weighted by the pixels they covered. */
+static void msp_note_du(int path, int32_t du, unsigned n) {
+    int i, min = 0;
+
+    for (i = 0; i < 4; i++) {
+        if (sMspDuPix[path][i] != 0 && sMspDu[path][i] == du) {
+            sMspDuPix[path][i] += n;
+            return;
+        }
+        if (sMspDuPix[path][i] < sMspDuPix[path][min]) {
+            min = i;
+        }
+    }
+    if (n > sMspDuPix[path][min]) {
+        sMspDu[path][min] = du;
+        sMspDuPix[path][min] = n;
+    }
+}
+
+/* A menu span whose texture is drawn with TEX1's linear filter and whose v is fixed (the menus' horizontal
+   bands): average the two texel rows a sample sits between, once a pixel. The Flash art stores a two-row colour
+   dither for the PS2's 16-bit output; at 720p, with integer v, a true linear sample takes one row and the dither
+   shows as bands. The half-texel vertical box is the filter the art was authored for, and cheaper than four taps. */
+static __attribute__((noinline)) unsigned menu_span_box(const MenuSpan *ms, uint32_t crb, const uint16_t *off,
+                                                        int xl, int xr, int uvfree, int64_t ur, int64_t vr) {
+    const uint8_t *idx = ms->idx;
+    const uint32_t *bl = ms->bl;
+    uint32_t twlog = ms->twlog, twm = ms->twm, thm = ms->thm;
+    int32_t u16 = (int32_t)(ur >> 20), du = (int32_t)((ms->ufx + (ms->ufx < 0 ? 0xFFFFF : 0)) >> 20);
+    uint32_t v0, v1, b0, b1;
+    int lo = 0, hi = (int)twm, x;
+    unsigned wrote = 0;
+    uint64_t mt0 = now_ns();
+    uint32_t *bq = NULL;
+
+    if (ms->repeat) {
+        v0 = (uint32_t)(vr >> 36) & thm;
+        v1 = (v0 + 1) & thm;
+    } else {
+        int vv;
+
+        if (uvfree) {
+            vv = (int)(vr >> 36);
+        } else {
+            vv = (int)(vr >> 36);
+            vv = vv < 0 ? 0 : vv > (int)thm ? (int)thm : vv;
+        }
+        v0 = (uint32_t)vv;
+        v1 = v0 + 1 > thm ? thm : v0 + 1;
+    }
+    b0 = v0 << twlog;
+    b1 = v1 << twlog;
+    if (ms->rowmin != NULL) { /* the two rows' art as one range */
+        int lo0 = (int)ms->rowmin[v0], hi0 = (int)ms->rowmax[v0];
+        int lo1 = (int)ms->rowmin[v1], hi1 = (int)ms->rowmax[v1];
+
+        if (lo0 > hi0) { lo = lo1; hi = hi1; }
+        else if (lo1 > hi1) { lo = lo0; hi = hi0; }
+        else { lo = lo0 < lo1 ? lo0 : lo1; hi = hi0 > hi1 ? hi0 : hi1; }
+    }
+    if (lo > hi) {
+        return 0;
+    }
+    if (lo > 0 || hi < (int)twm) {
+        if (ms->repeat) {
+            int64_t uend = ur + ms->ufx * (int64_t)(xr - xl);
+
+            if (ur >= 0 && uend >= 0 && (ur >> 36) <= (int64_t)twm && (uend >> 36) <= (int64_t)twm &&
+                !menu_span_trim(u16, du, xl, xr, lo, hi, &xl, &xr, &u16)) {
+                return 0;
+            }
+        } else if (uvfree) {
+            if (!menu_span_trim(u16, du, xl, xr, lo, hi, &xl, &xr, &u16)) {
+                return 0;
+            }
+        }
+    }
+    if (ms->repeat) {
+        x = xl;
+        for (; x <= xr && (x & 7) != 0; x++) {
+            uint32_t u = ((uint32_t)u16 >> 16) & twm;
+
+            MENU_BLEND_BP(x, MENU_AVG2(bl[idx[b0 + u]], bl[idx[b1 + u]]));
+            u16 += du;
+        }
+        for (; x + 7 <= xr; x += 8) {
+            uint32_t u0_ = ((uint32_t)u16 >> 16) & twm, u1_, u2_, u3_, u4_, u5_, u6_, u7_;
+
+            u16 += du; u1_ = ((uint32_t)u16 >> 16) & twm;
+            u16 += du; u2_ = ((uint32_t)u16 >> 16) & twm;
+            u16 += du; u3_ = ((uint32_t)u16 >> 16) & twm;
+            u16 += du; u4_ = ((uint32_t)u16 >> 16) & twm;
+            u16 += du; u5_ = ((uint32_t)u16 >> 16) & twm;
+            u16 += du; u6_ = ((uint32_t)u16 >> 16) & twm;
+            u16 += du; u7_ = ((uint32_t)u16 >> 16) & twm;
+            u16 += du;
+            MENU_BLEND8_AVG(MENU_DST8(crb, off, x), idx[b0 + u0_], idx[b0 + u1_], idx[b0 + u2_], idx[b0 + u3_],
+                            idx[b0 + u4_], idx[b0 + u5_], idx[b0 + u6_], idx[b0 + u7_],
+                            idx[b1 + u0_], idx[b1 + u1_], idx[b1 + u2_], idx[b1 + u3_],
+                            idx[b1 + u4_], idx[b1 + u5_], idx[b1 + u6_], idx[b1 + u7_]);
+        }
+        for (; x <= xr; x++) {
+            uint32_t u = ((uint32_t)u16 >> 16) & twm;
+
+            MENU_BLEND_BP(x, MENU_AVG2(bl[idx[b0 + u]], bl[idx[b1 + u]]));
+            u16 += du;
+        }
+    } else if (uvfree) {
+        x = xl;
+        for (; x <= xr && (x & 7) != 0; x++) {
+            uint32_t u = (uint32_t)u16 >> 16;
+
+            MENU_BLEND_BP(x, MENU_AVG2(bl[idx[b0 + u]], bl[idx[b1 + u]]));
+            u16 += du;
+        }
+        for (; x + 7 <= xr; x += 8) {
+            uint32_t u0_ = (uint32_t)u16 >> 16, u1_, u2_, u3_, u4_, u5_, u6_, u7_;
+
+            u16 += du; u1_ = (uint32_t)u16 >> 16;
+            u16 += du; u2_ = (uint32_t)u16 >> 16;
+            u16 += du; u3_ = (uint32_t)u16 >> 16;
+            u16 += du; u4_ = (uint32_t)u16 >> 16;
+            u16 += du; u5_ = (uint32_t)u16 >> 16;
+            u16 += du; u6_ = (uint32_t)u16 >> 16;
+            u16 += du; u7_ = (uint32_t)u16 >> 16;
+            u16 += du;
+            MENU_BLEND8_AVG(MENU_DST8(crb, off, x), idx[b0 + u0_], idx[b0 + u1_], idx[b0 + u2_], idx[b0 + u3_],
+                            idx[b0 + u4_], idx[b0 + u5_], idx[b0 + u6_], idx[b0 + u7_],
+                            idx[b1 + u0_], idx[b1 + u1_], idx[b1 + u2_], idx[b1 + u3_],
+                            idx[b1 + u4_], idx[b1 + u5_], idx[b1 + u6_], idx[b1 + u7_]);
+        }
+        for (; x <= xr; x++) {
+            uint32_t u = (uint32_t)u16 >> 16;
+
+            MENU_BLEND_BP(x, MENU_AVG2(bl[idx[b0 + u]], bl[idx[b1 + u]]));
+            u16 += du;
+        }
+    } else {
+        for (x = xl; x <= xr; x++) {
+            int uu = (int)(u16 >> 16);
+
+            uu = uu < 0 ? 0 : uu > (int)twm ? (int)twm : uu;
+            MENU_BLEND_BP(x, MENU_AVG2(bl[idx[b0 + (uint32_t)uu]], bl[idx[b1 + (uint32_t)uu]]));
+            u16 += du;
+        }
+    }
+    sProfMspNs[4] += now_ns() - mt0;
+    msp_note_du(4, du, (unsigned)(xr - xl + 1));
+    return wrote;
+}
+
 /* A menu triangle's span with a palette that has transparent entries but no alpha above 0x80. Four loops: the
    texture repeats (mask), a 1:1 copy (u runs with x, v is fixed: the texture is walked linearly), the span's
    coordinates are all inside the texture (the menus' usual case: no clamp at all), and the general one. The clamp
@@ -1971,7 +3368,11 @@ static __attribute__((noinline)) unsigned menu_span_blend_fast(const MenuSpan *m
     int32_t u16 = (int32_t)(ur >> 20), du = (int32_t)((ufx + (ufx < 0 ? 0xFFFFF : 0)) >> 20);
     unsigned wrote = 0;
     int x;
+    uint64_t mt0 = now_ns();
 
+    if (ms->bilin && vfx == 0) {
+        return menu_span_box(ms, crb, off, xl, xr, uvfree, ur, vr);
+    }
     if (ms->repeat) {
         if (vfx == 0) {
             uint32_t vrow = ((uint32_t)(vr >> 36) & thm);
@@ -2010,7 +3411,33 @@ static __attribute__((noinline)) unsigned menu_span_blend_fast(const MenuSpan *m
                 for (; x <= xr; x++, ti++) {
                     MENU_BLEND_TEXEL(x, idx[ti]);
                 }
+                sProfMspNs[1] += now_ns() - mt0;
+                msp_note_du(1, du, (unsigned)(xr - xl + 1));
                 return wrote;
+            }
+            if (ufx == ((int64_t)1 << 36)) {
+                /* One texel a pixel, but the span crosses the texture edge (the scrolling cloud layers). Split it
+                   at the wrap and walk each piece with the linear loop instead of masking every pixel. */
+                uint32_t u = ((uint32_t)u16 >> 16) & twm;
+                int x = xl;
+                unsigned total = 0;
+
+                while (x <= xr) {
+                    uint32_t run = (twm + 1) - u;
+                    int n = xr - x + 1;
+
+                    if ((uint32_t)n < run) {
+                        run = (uint32_t)n;
+                    }
+                    total += menu_span_linear(idx, bl, vbase, u, x, x + (int)run - 1, crb, off);
+                    x += (int)run;
+                    u = 0;
+                }
+                sMenuPathPix[1] += (unsigned)(xr - xl + 1);
+                sMenuPathSpans[1]++;
+                sProfMspNs[1] += now_ns() - mt0;
+                msp_note_du(1, du, (unsigned)(xr - xl + 1));
+                return wrote + total;
             }
             sMenuPathPix[0] += (unsigned)(xr - xl + 1);
             x = xl;
@@ -2043,6 +3470,8 @@ static __attribute__((noinline)) unsigned menu_span_blend_fast(const MenuSpan *m
                 vr += vfx;
             }
         }
+        sProfMspNs[0] += now_ns() - mt0;
+        msp_note_du(0, du, (unsigned)(xr - xl + 1));
     } else if (uvfree && ufx == ((int64_t)1 << 36) && vfx == 0) {
         uint32_t vrow = (uint32_t)(vr >> 36);
         int lo = (int)ms->rowmin[vrow], hi = (int)ms->rowmax[vrow];
@@ -2076,6 +3505,8 @@ static __attribute__((noinline)) unsigned menu_span_blend_fast(const MenuSpan *m
         for (; x <= xr; x++, ti++) {
             MENU_BLEND_TEXEL(x, idx[ti]);
         }
+        sProfMspNs[1] += now_ns() - mt0;
+        msp_note_du(1, du, (unsigned)(xr - xl + 1));
     } else if (uvfree && vfx == 0) {
         uint32_t vrow = (uint32_t)(vr >> 36);
         uint32_t vbase = vrow << twlog;
@@ -2114,6 +3545,8 @@ static __attribute__((noinline)) unsigned menu_span_blend_fast(const MenuSpan *m
             MENU_BLEND_TEXEL(x, idx[vbase + ((uint32_t)u16 >> 16)]);
             u16 += du;
         }
+        sProfMspNs[2] += now_ns() - mt0;
+        msp_note_du(2, du, (unsigned)(xr - xl + 1));
     } else if (uvfree) {
         sMenuPathPix[3] += (unsigned)(xr - xl + 1);
         sMenuPathSpans[3]++;
@@ -2133,6 +3566,8 @@ static __attribute__((noinline)) unsigned menu_span_blend_fast(const MenuSpan *m
             ur += ufx;
             vr += vfx;
         }
+        sProfMspNs[3] += now_ns() - mt0;
+        msp_note_du(3, du, (unsigned)(xr - xl + 1));
     } else {
         sMenuPathPix[4] += (unsigned)(xr - xl + 1);
         sMenuPathSpans[4]++;
@@ -2145,6 +3580,8 @@ static __attribute__((noinline)) unsigned menu_span_blend_fast(const MenuSpan *m
             ur += ufx;
             vr += vfx;
         }
+        sProfMspNs[4] += now_ns() - mt0;
+        msp_note_du(4, du, (unsigned)(xr - xl + 1));
     }
     return wrote;
 }
@@ -2161,6 +3598,13 @@ static __attribute__((noinline)) unsigned menu_span_blend_fast(const MenuSpan *m
 static int draw_triangle_fast(Target *sf, int ctx, const Vertex *a, const Vertex *b, const Vertex *c) {
     uint64_t test = gs.test[ctx], zb = gs.zbuf[ctx], pr = gs.prim, t0 = gs.tex0[ctx], fr = gs.frame[ctx];
     uint64_t sc = gs.scissor[ctx], al = gs.alpha[ctx], cl = gs.clamp[ctx];
+    const GsTest *td = &gs.testd[ctx];
+    const GsZbuf *zd = &gs.zbufd[ctx];
+    const GsPrim *pd = &gs.primd;
+    const GsTex0 *t0d = &gs.tex0d[ctx];
+    const GsFrame *fd = &gs.framed[ctx];
+    const GsScissor *sd = &gs.scissord[ctx];
+    const GsTex1 *t1d = &gs.tex1d[ctx];
     uint32_t fbp, fbw, zbp, tfx, tcc, tw, th, flatcol;
     FastTex *ft;
     int gouraud, wms, wmt, minu, maxu, minv, maxv, zwrite, passthrough;
@@ -2170,32 +3614,32 @@ static int draw_triangle_fast(Target *sf, int ctx, const Vertex *a, const Vertex
     int64_t rf = 0, rgf = 0, rbf = 0, raf = 0, rfx = 0, rgx = 0, rbx = 0, rax = 0, rfy = 0, rgy = 0, rby = 0, ray = 0;
     int x, y, xa, xb, ya, yb;
 
-    if ((uint32_t)((fr >> 24) & 0x3F) != 0 || (fr >> 32) != 0) {
+    if (fd->psm != 0 || fd->fbmsk != 0) {
         sFastMiss[0]++;
         return 0; /* a 32-bit frame buffer, nothing masked */
     }
-    if ((test >> 16) & 1) {
-        if (((test >> 17) & 3) != 1) {
+    if (td->zte) {
+        if (td->ztst != 1) {
             sFastMiss[1]++;
             return 0; /* depth test on and always passing */
         }
-        if ((0x30 | (uint32_t)((zb >> 24) & 15)) != 0x31) {
+        if (zd->zpsm != 1) {
             sFastMiss[2]++;
             return 0; /* a 32-bit depth buffer */
         }
-        zwrite = ((zb >> 32) & 1) == 0; /* ZBUF.ZMSK: depth tested but not written */
+        zwrite = zd->zmsk == 0; /* ZBUF.ZMSK: depth tested but not written */
     } else {
         zwrite = 0; /* no depth test: no depth written either */
     }
-    if (test & 1) {
+    if (td->ate) {
         sFastMiss[3]++;
         return 0; /* no alpha test */
     }
-    if (!((pr >> 4) & 1) || !((pr >> 8) & 1)) {
+    if (!pd->texture || !pd->fst) {
         sFastMiss[4]++;
         return 0; /* textured, integer texture coordinates */
     }
-    if (!((pr >> 6) & 1) || al != 0x44) {
+    if (!pd->abe || al != 0x44) {
         sFastMiss[5]++;
         return 0; /* blending (Cs - Cd) * As + Cd */
     }
@@ -2226,12 +3670,12 @@ static int draw_triangle_fast(Target *sf, int ctx, const Vertex *a, const Vertex
         sTriTex0 = t0;
         sTriClamp = cl;
     }
-    fbp = (uint32_t)(fr & 0x1FF) << 5;
-    fbw = (uint32_t)((fr >> 16) & 0x3F);
-    zbp = (uint32_t)(zb & 0x1FF) << 5;
-    gouraud = (int)((pr >> 3) & 1);
-    tfx = (uint32_t)((t0 >> 35) & 3);
-    tcc = (uint32_t)((t0 >> 34) & 1);
+    fbp = fd->fbp << 5;
+    fbw = fd->fbw;
+    zbp = zd->zbp << 5;
+    gouraud = pd->gouraud;
+    tfx = t0d->tfx;
+    tcc = t0d->tcc;
     passthrough = (tfx == 1 && tcc == 1);
     tw = ft->tw;
     th = ft->th;
@@ -2272,8 +3716,8 @@ static int draw_triangle_fast(Target *sf, int ctx, const Vertex *a, const Vertex
         if (b->y > fmaxy) fmaxy = b->y;
         if (c->y > fmaxy) fmaxy = c->y;
         xa = (int)fminx; xb = (int)fmaxx; ya = (int)fminy; yb = (int)fmaxy;
-        sx0 = (int)(sc & 0x7FF); sx1 = (int)((sc >> 16) & 0x7FF);
-        sy0 = (int)((sc >> 32) & 0x7FF); sy1 = (int)((sc >> 48) & 0x7FF);
+        sx0 = sd->x0; sx1 = sd->x1;
+        sy0 = sd->y0; sy1 = sd->y1;
         if (xa < sx0) xa = sx0;
         if (xb > sx1) xb = sx1;
         if (ya < sy0) ya = sy0;
@@ -2357,6 +3801,7 @@ static int draw_triangle_fast(Target *sf, int ctx, const Vertex *a, const Vertex
         mspan.repeat = repeat;
         mspan.ufx = ufx;
         mspan.vfx = vfx;
+        mspan.bilin = t1d->mmag || (t1d->mmin & 1);
         if (menu_ok) {
             sMenuTri++;
         } else if (zwrite && !gouraud && wms <= 1 && wmt <= 1) {
@@ -2430,6 +3875,14 @@ static int draw_triangle_fast(Target *sf, int ctx, const Vertex *a, const Vertex
                         if (uu < 0) uu = 0; else if (uu >= (int)tw) uu = (int)tw - 1;
                         if (vv < 0) vv = 0; else if (vv >= (int)th) vv = (int)th - 1;
                         tc = ft->pal[ft->idx[((uint32_t)vv << twlog) + (uint32_t)uu]];
+                        if (mspan.bilin && vfx == 0) {
+                            /* TEX1's linear filter over the Flash art's two-row dither: average the next row
+                               in, as the fast span loops do. (These triangles miss the fast path, usually for
+                               a palette entry above alpha 1.0, but their art still needs the filter.) */
+                            int vv1 = wmt == 0 ? (vv + 1) & ((int)th - 1) : (vv + 1 < (int)th ? vv + 1 : vv);
+
+                            tc = MENU_AVG2(tc, ft->pal[ft->idx[((uint32_t)vv1 << twlog) + (uint32_t)uu]]);
+                        }
                         if (gouraud) {
                             col = (uint32_t)(rr >> 32) | (uint32_t)(rg2 >> 32) << 8 | (uint32_t)(rb2 >> 32) << 16 |
                                   (uint32_t)(ra2 >> 32) << 24;
@@ -2490,13 +3943,6 @@ static int draw_triangle_fast(Target *sf, int ctx, const Vertex *a, const Vertex
         sPix[3] += wrote;
         sTriPassed += wrote;
         sTriTested += tested;
-#if defined(PORT_PS3)
-        if (sFrame == 1200 && tested >= 4000) {
-            fprintf(stderr, "bt3: TRIDUMP tbp=%04x tw=%u th=%u tested=%u wrote=%u opaque=%d anone=%d white=%d\n",
-                    ft->tbp, ft->tw, ft->th, tested, wrote, ft->opaque, ft->alpha_none, menu_white);
-            fflush(stderr);
-        }
-#endif
     }
     return 1;
 }
@@ -2546,24 +3992,6 @@ static void draw_triangle(Target *sf, int ctx, const Vertex *a, const Vertex *b,
     if (b->y > maxy) { maxy = b->y; } if (c->y > maxy) { maxy = c->y; }
     if (minx < 0) { minx = 0; } if (miny < 0) { miny = 0; }
     if (maxx > SURF_W - 1) { maxx = SURF_W - 1; } if (maxy > SURF_H - 1) { maxy = SURF_H - 1; }
-#if defined(PORT_PS3)
-    if (sFrame >= 44 && sFrame <= 47) {
-        static unsigned td;
-        if (td < 32) {
-            uint64_t t0 = gs.tex0[ctx], fr = gs.frame[ctx], zb = gs.zbuf[ctx];
-            fprintf(stderr, "bt3: TRI %u frame=%u (%d,%d)-(%d,%d) area=%.1f g=%d tme=%d abe=%d fst=%d "
-                            "tbp=%x psm=%x tw=%u th=%u cbp=%x fpsm=%x fbw=%u fbp=%x test=%llx zbuf=%llx alpha=%llx prim=%llx\n",
-                    td, sFrame, (int)minx, (int)miny, (int)maxx, (int)maxy, (double)area,
-                    (int)((gs.prim >> 3) & 1), (int)((gs.prim >> 4) & 1), (int)((gs.prim >> 6) & 1), (int)((gs.prim >> 8) & 1),
-                    (unsigned)(t0 & 0x3FFF), (unsigned)((t0 >> 20) & 0x3F), 1u << ((t0 >> 26) & 15), 1u << ((t0 >> 30) & 15),
-                    (unsigned)((t0 >> 37) & 0x3FFF), (unsigned)((fr >> 24) & 0x3F), (unsigned)((fr >> 16) & 0x3F),
-                    (unsigned)(fr & 0x1FF), (unsigned long long)gs.test[ctx], (unsigned long long)zb,
-                    (unsigned long long)gs.alpha[ctx], (unsigned long long)gs.prim);
-            fflush(stderr);
-            td++;
-        }
-    }
-#endif
     sTriTested += (unsigned)((int)maxx - (int)minx + 1) * (unsigned)((int)maxy - (int)miny + 1);
     for (y = (int)miny; y <= (int)maxy; y++) {
         for (x = (int)minx; x <= (int)maxx; x++) {
@@ -2898,6 +4326,7 @@ static int menu_layout(int ctx, Vertex *v, int n, int type) {
                     sx1 = sx0 - 1;
                 }
                 gs.scissor[ctx] = GS_SET_SCISSOR(sx0, sx1, sy0, sy1);
+                Gs_DecodeScissor(gs.scissor[ctx], &gs.scissord[ctx]);
             }
             if ((anchor == 9 || (anchor >= 11 && anchor <= 19) || anchor == 21) && !sMenuFreeNow &&
                 !(anchor == 13 && y1 - y0 >= 300.0f) && anchor != 19 &&
@@ -2915,6 +4344,7 @@ static int menu_layout(int ctx, Vertex *v, int n, int type) {
                     sx1 = sx0 - 1;
                 }
                 gs.scissor[ctx] = GS_SET_SCISSOR(sx0, sx1, sy0, sy1);
+                Gs_DecodeScissor(gs.scissor[ctx], &gs.scissord[ctx]);
             }
         }
         return 1;
@@ -3042,14 +4472,14 @@ static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
         }
 #endif
         switch (type) {
-        case 0: if (kick) { if (sGpu) { GsGpu_Draw(0, ctx, &v); } else { pixel(sf, ctx, (int)v.x, (int)v.y, v.z, vcol(&v)); } } gs.vcount = 0; break;
-        case 1: if (gs.vcount == 2) { if (kick) { if (sGpu) { GsGpu_Draw(1, ctx, vv); } else { draw_line(sf, ctx, &vv[0], &vv[1]); } } gs.vcount = 0; } break;
-        case 2: if (gs.vcount == 2) { if (kick) { if (sGpu) { GsGpu_Draw(1, ctx, vv); } else { draw_line(sf, ctx, &vv[0], &vv[1]); } } gs.vtx[0] = gs.vtx[1]; gs.vcount = 1; } break;
-        case 3: if (gs.vcount == 3) { if (kick) { if (sGpu && sVtxSeam[0] && sVtxSeam[1] && sVtxSeam[2] && sSeamWiden) { Vertex t[3] = {vv[0], vv[1], vv[2]}; seam_widen(t); GsGpu_Draw(3, ctx, t); } else if (sGpu) { GsGpu_Draw(3, ctx, vv); } else { draw_triangle(sf, ctx, &vv[0], &vv[1], &vv[2]); } } gs.vcount = 0; } break;
-        case 4: if (gs.vcount == 3 && kick) { if (sGpu) { GsGpu_Draw(3, ctx, vv); } else { draw_triangle(sf, ctx, &vv[0], &vv[1], &vv[2]); } } break;
+        case 0: if (kick) { if (sGpu) { GsGpu_Draw(0, ctx, &v); } else if (gGs2d != NULL && gGs2d->point != NULL && gGs2d->point(ctx, &v)) { } else { pixel(sf, ctx, (int)v.x, (int)v.y, v.z, vcol(&v)); } } gs.vcount = 0; break;
+        case 1: if (gs.vcount == 2) { if (kick) { if (sGpu) { GsGpu_Draw(1, ctx, vv); } else if (gGs2d != NULL && gGs2d->line != NULL && gGs2d->line(ctx, &vv[0], &vv[1])) { } else { draw_line(sf, ctx, &vv[0], &vv[1]); } } gs.vcount = 0; } break;
+        case 2: if (gs.vcount == 2) { if (kick) { if (sGpu) { GsGpu_Draw(1, ctx, vv); } else if (gGs2d != NULL && gGs2d->line != NULL && gGs2d->line(ctx, &vv[0], &vv[1])) { } else { draw_line(sf, ctx, &vv[0], &vv[1]); } } gs.vtx[0] = gs.vtx[1]; gs.vcount = 1; } break;
+        case 3: if (gs.vcount == 3) { if (kick) { if (sGpu && sVtxSeam[0] && sVtxSeam[1] && sVtxSeam[2] && sSeamWiden) { Vertex t[3] = {vv[0], vv[1], vv[2]}; seam_widen(t); GsGpu_Draw(3, ctx, t); } else if (sGpu) { GsGpu_Draw(3, ctx, vv); } else if (gGs2d != NULL && gGs2d->triangle != NULL && gGs2d->triangle(ctx, &vv[0], &vv[1], &vv[2])) { } else { draw_triangle(sf, ctx, &vv[0], &vv[1], &vv[2]); } } gs.vcount = 0; } break;
+        case 4: if (gs.vcount == 3 && kick) { if (sGpu) { GsGpu_Draw(3, ctx, vv); } else if (gGs2d != NULL && gGs2d->triangle != NULL && gGs2d->triangle(ctx, &vv[0], &vv[1], &vv[2])) { } else { draw_triangle(sf, ctx, &vv[0], &vv[1], &vv[2]); } } break;
         case 5:
             if (gs.vcount == 3) {
-                if (kick) { if (sGpu) { GsGpu_Draw(3, ctx, vv); } else { draw_triangle(sf, ctx, &vv[0], &vv[1], &vv[2]); } }
+                if (kick) { if (sGpu) { GsGpu_Draw(3, ctx, vv); } else if (gGs2d != NULL && gGs2d->triangle != NULL && gGs2d->triangle(ctx, &vv[0], &vv[1], &vv[2])) { } else { draw_triangle(sf, ctx, &vv[0], &vv[1], &vv[2]); } }
                 gs.vtx[1] = gs.vtx[2]; /* fan: keep the first vertex */
                 gs.vcount = 2;
             }
@@ -3068,7 +4498,7 @@ static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
                     gGsPageHash[(fb + 1) & 511] =
                         page_mix(gGsPageHash[(fb + 1) & 511], 0xC2B2AE3D27D4EB4Full + gGsPageGen[(fb + 1) & 511]);
                 } else if (kick) {
-                    if (sGpu) { GsGpu_Draw(6, ctx, vv); } else { draw_sprite(sf, ctx, &vv[0], &vv[1]); }
+                    if (sGpu) { GsGpu_Draw(6, ctx, vv); } else if (gGs2d != NULL && gGs2d->sprite != NULL && gGs2d->sprite(ctx, &vv[0], &vv[1])) { } else { draw_sprite(sf, ctx, &vv[0], &vv[1]); }
                 }
                 gs.vcount = 0;
             }
@@ -3078,6 +4508,7 @@ static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
 #if defined(PORT_PS3)
         if (laid) {
             gs.scissor[ctx] = scSave;
+            Gs_DecodeScissor(scSave, &gs.scissord[ctx]);
         }
 #endif
     }
@@ -3161,14 +4592,24 @@ static uint64_t sUpSeq; /* one per upload: see the hash skip below */
 static void transfer_data(const uint8_t *p, uint32_t bytes) {
     uint32_t dbp = (gs.bitbltbuf >> 32) & 0x3FFF, dbw = (gs.bitbltbuf >> 48) & 0x3F, dpsm = (gs.bitbltbuf >> 56) & 0x3F;
     uint32_t bits, total, i;
+    int skipMirror = 0; /* N2: this upload's mirror write is deferred to the native path */
 #if defined(PORT_PS3)
-    uint64_t ut0, h = 0;
+    uint64_t ut0, h = 0, content = 0;
     UpKey *upEntry = NULL;
-    uint32_t upFirst = 0, upLast = 0;
+    uint32_t upFirst = 0, upLast = 0, upTpos0;
     int fbpic; /* a picture straight into a display buffer (the menus' background movie): never cached */
+    int sameContent = 0; /* this upload's bytes equal the last ones at its key, though its pages moved */
 #endif
 
     if (!gs.transfer || gs.tw == 0) {
+#if defined(PORT_PS3)
+        if (perf_log_on() && sFrame == 850 && dbp == 0x3000 && sUpDbg3000 < 60) {
+            fprintf(stderr, "bt3: UP3000 SKIP transfer=%d tw=%u th=%u psm=%02x bytes=%u\n",
+                    gs.transfer, gs.tw, gs.th, dpsm, bytes);
+            fflush(stderr);
+            sUpDbg3000++;
+        }
+#endif
         return;
     }
 #if defined(PORT_PS3)
@@ -3179,6 +4620,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
         sTexDumpArmed = 0;
     }
     ut0 = now_ns();
+    upTpos0 = gs.tpos;
 #endif
     /* A picture uploaded straight into a display buffer (the movies: page 0, 512 wide, the second buffer 448 lines
        down): the GPU back end has to copy it from GS memory into that buffer's texture at the end of the frame. */
@@ -3221,13 +4663,23 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
         sUpBytes += bytes;
         same_key = e->valid && e->dbp == dbp && e->dbw == dbw && e->dpsm == dpsm && e->tx == gs.tx &&
                    e->ty == gs.ty && e->tw == gs.tw && e->th == gs.th && e->tpos == gs.tpos && e->bytes == bytes;
+        /* N2: a streamed 32-bit menu tile whose previous frame was fully claimed by the native path does
+           not need the eager mirror write, and its hash would only tell us what we already know (it is
+           re-sent because it changed). */
+        skipMirror = same_key && up_source_skip_mirror(dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th,
+                                                       upTpos0, bytes, fbpic);
         /* The movie pictures change every frame, so hashing them (3 MB, 2 ms) only to find them changed is
            wasted; a value that changes per frame makes the cache miss without reading the data. The menus
            stream their background the same way, to the same addresses, so a key that has changed several
            frames in a row stops being hashed (uploading is always safe; only the chance to skip is lost).
            Every 32nd frame it is hashed again, so a picture that settles costs nothing but is still caught. */
         skiphash = !fbpic && same_key && e->changed >= 6 && (sFrame & 31u) != 0;
-        if (skiphash) {
+        if (skipMirror) {
+            /* A unique value per deferred upload: the page generations must change (the pixels did), and
+               this entry is never a hit anyway. Avoids reading the 128-256 KB of source just to learn it
+               differs. */
+            h = page_mix(((uint64_t)sFrame << 20) ^ ++sUpSeq, bytes);
+        } else if (skiphash) {
             /* The bytes change every frame, so the pages' generation has to change with them. A constant here
                gave every streamed picture the same generation, and the decode cache then drew the first one
                for all of them (bands of old background, grey faces). Unique per upload, so two pictures sent
@@ -3240,8 +4692,21 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
             h = hash_bytes64(p, bytes);
             sProfHashNs += now_ns() - ht0;
         }
+        /* The texture cache keys an expansion by the bytes themselves, not by this upload event: several
+           static pictures take turns in the menus' scratch block, and any one of them re-sent unchanged must
+           keep its expansion. A skipped mirror write still needs the real hash for that identity. */
+        content = h;
+        if ((skipMirror || skiphash) && !fbpic) {
+            uint64_t ct0 = now_ns();
+            content = hash_bytes64(p, bytes);
+            sProfHashNs += now_ns() - ct0;
+        }
         if (same_key) {
-            if (!fbpic && !skiphash && e->hash == h && e->gen == gen) { /* (the movies change every frame: see the movie-chunk corruption) */
+            /* N1: the record's serial is the texture-slot identity. The page generation also moves when a
+               different upload touches the same pages, so it must not invalidate a texture whose own bytes
+               did not change: only the content hash decides that. */
+            sameContent = !fbpic && !skiphash && e->hash == h;
+            if (sameContent && e->gen == gen) { /* (the movies change every frame: see the movie-chunk corruption) */
                 uint32_t used = (uint32_t)((uint64_t)bytes * 8u / bits);
                 if (used > total - gs.tpos) {
                     used = total - gs.tpos;
@@ -3254,6 +4719,27 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
                     fprintf(stderr, "bt3: UPLOAD hit  dbp=%04x dbw=%u psm=%02x tx=%u ty=%u tw=%u th=%u tpos=%u bytes=%u\n",
                             dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th, gs.tpos, bytes);
                     fflush(stderr);
+                }
+                /* The mirror already holds these bytes; keep (or make) the direct-source record pointed
+                   at the source just offered (the game may have moved the same data to another buffer),
+                   and mark its blocks so a record recycled since the upload is restored. */
+                {
+                    UpSource *touched = up_source_touch(dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th,
+                                                        upTpos0, bytes, p, h);
+
+                    if (touched != NULL) {
+                        uint32_t b, blocks = (bytes + 255u) / 256u;
+
+                        for (b = 0; b < blocks; b++) {
+                            sUpBlockWriter[(dbp + b) & 0x3FFF] = touched->serial;
+                        }
+                    }
+                }
+                if (perf_log_on() && sFrame == 850 && dbp == 0x3000 && sUpDbg3000 < 60) {
+                    fprintf(stderr, "bt3: UP3000 HIT dbw=%u psm=%02x tw=%u th=%u bytes=%u\n",
+                            dbw, dpsm, gs.tw, gs.th, bytes);
+                    fflush(stderr);
+                    sUpDbg3000++;
                 }
                 sProfUploadNs += now_ns() - ut0;
                 return;
@@ -3286,6 +4772,10 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
             }
         }
         e->valid = 0;
+        /* Reset the counter: keeping it made a stream that changed every frame stop being hashed
+           (the skip above), but every skipped hash then looked like a change and re-decoded the
+           texture. On the console that cost far more than the hash it saved (mode selection fell
+           from ~30 to ~15 FPS), so the upload is hashed every frame again. */
         e->changed = 0;
         e->dbp = dbp;
         e->dbw = dbw;
@@ -3294,7 +4784,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
         e->ty = gs.ty;
         e->tw = gs.tw;
         e->th = gs.th;
-        e->tpos = gs.tpos;
+        e->tpos = upTpos0; /* the key identifies the transfer by where it starts */
         e->bytes = bytes;
         e->hash = h;
         upEntry = e;
@@ -3337,6 +4827,20 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
        textures again and again in every frame: this loop was a quarter of the renderer's time). The same writes
        as vram_rw makes. The byte order of the source is the PS2's (a word is p[0] in the low byte), so the
        stores assemble the host's words instead of copying bytes, which works on big-endian hosts too. */
+    if (skipMirror) {
+        /* N2: the native path will decode this rectangle from the source just recorded; the soft path
+           materialises the blocks from that record if it ever needs them. */
+        uint32_t used = (uint32_t)((uint64_t)bytes * 8u / bits);
+
+        if (gs.tpos >= total) {
+            used = 0;
+        } else if (used > total - gs.tpos) {
+            used = total - gs.tpos;
+        }
+        gs.tpos += used;
+        sUpSkipCalls++;
+        sUpSkipBytes += bytes;
+    } else {
     i = 0;
     if (dpsm == 0x00 || dpsm == 0x02 || dpsm == 0x0A || dpsm == 0x13 || dpsm == 0x14) {
         uint32_t bw = dbw ? dbw : 1, count = bytes * 8 / bits;
@@ -3436,6 +4940,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
         }
         vram_rw(dbp, dbw, dpsm, x, y, 1, c);
     }
+    }
 #if defined(PORT_PS3)
     if (sUpDumpAfter) {
         char name[64];
@@ -3454,8 +4959,28 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
     {
         uint32_t first, last;
 #if defined(PORT_PS3)
+        uint32_t writer = 0;
+        UpSource *rec;
+
         first = upFirst;
         last = upLast;
+        /* N1: remember the source of a full-block paletted upload, and who wrote each page (0: an upload
+           the direct decode cannot describe, which invalidates older records overlapping these pages).
+           A gen-only mismatch means the bytes are the same as the record's, so keep its serial (the
+           backend's expansion is still valid) and just refresh the source pointer. */
+        rec = sameContent ? up_source_touch(dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th, upTpos0, bytes, p, content)
+                          : up_source_put(dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th, upTpos0, bytes, p, content);
+        if (rec != NULL) {
+            writer = rec->serial;
+        }
+        if (perf_log_on() && sFrame == 850 && dbp == 0x3000 && sUpDbg3000 < 60) {
+            fprintf(stderr, "bt3: UP3000 dbw=%u psm=%02x tx=%u ty=%u tw=%u th=%u tpos0=%u bytes=%u rec=%d src=%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x\n",
+                    dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th, upTpos0, bytes, rec != NULL,
+                    p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
+                    p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15]);
+            fflush(stderr);
+            sUpDbg3000++;
+        }
 #else
         upload_page_range(dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th, &first, &last);
 #endif
@@ -3471,6 +4996,17 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
 #endif
         }
 #if defined(PORT_PS3)
+        {
+            uint32_t b, blocks = (bytes + 255u) / 256u;
+
+            for (b = 0; b < blocks; b++) {
+                uint32_t blk = (dbp + b) & 0x3FFF;
+
+                sUpBlockWriter[blk] = writer;
+                /* A deferred write leaves the mirror without these bytes until the soft path asks. */
+                sUpSkipped[blk] = (uint8_t)(skipMirror && writer != 0);
+            }
+        }
         if (upEntry != NULL) {
             upEntry->gen = fast_pages_gen(upFirst, upLast - upFirst + 1);
             upEntry->valid = 1;
@@ -3486,6 +5022,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
    from PRMODE and PRIM only gives the primitive type. The game switches to PRMODE for its shadow passes. */
 static void prim_update(void) {
     gs.prim = (gs.prmodecont & 1) ? gs.primRaw : (gs.primRaw & 7) | (gs.prmode & 0x7F8);
+    Gs_DecodePrim(gs.prim, &gs.primd);
 }
 
 static void reg_write(uint32_t addr, uint64_t d) {
@@ -3501,12 +5038,15 @@ static void reg_write(uint32_t addr, uint64_t d) {
     case 0x03: gs.uv = d; break;
     case 0x04: vertex(d & 0xFFFF, (d >> 16) & 0xFFFF, (uint32_t)((d >> 32) & 0xFFFFFF), 1); break;
     case 0x05: vertex(d & 0xFFFF, (d >> 16) & 0xFFFF, (uint32_t)(d >> 32), 1); break;
-    case 0x06: case 0x07: gs.tex0[addr - 6] = d; break;
+    case 0x06: case 0x07: gs.tex0[addr - 6] = d; Gs_DecodeTex0(d, &gs.tex0d[addr - 6]); break;
     case 0x08: case 0x09: gs.clamp[addr - 8] = d; break;
     case 0x0C: vertex(d & 0xFFFF, (d >> 16) & 0xFFFF, (uint32_t)((d >> 32) & 0xFFFFFF), 0); break;
     case 0x0D: vertex(d & 0xFFFF, (d >> 16) & 0xFFFF, (uint32_t)(d >> 32), 0); break;
-    case 0x14: case 0x15: gs.tex1[addr - 0x14] = d; break;
-    case 0x16: case 0x17: gs.tex0[addr - 0x16] = (gs.tex0[addr - 0x16] & ~0x1FFFFFE003F00000ull) | (d & 0x1FFFFFE003F00000ull); break; /* TEX2: PSM and CLUT fields */
+    case 0x14: case 0x15: gs.tex1[addr - 0x14] = d; Gs_DecodeTex1(d, &gs.tex1d[addr - 0x14]); break;
+    case 0x16: case 0x17:
+        gs.tex0[addr - 0x16] = (gs.tex0[addr - 0x16] & ~0x1FFFFFE003F00000ull) | (d & 0x1FFFFFE003F00000ull); /* TEX2: PSM and CLUT fields */
+        Gs_DecodeTex0(gs.tex0[addr - 0x16], &gs.tex0d[addr - 0x16]);
+        break;
     case 0x18: case 0x19:
 #if defined(PORT_PS3)
         { static unsigned xy = 0; if (xy < 12) { xy++; fprintf(stderr, "bt3: XYOFFSET[%u] frame=%u = %016llx\n", addr - 0x18, sFrame, (unsigned long long)d); fflush(stderr); } }
@@ -3516,16 +5056,18 @@ static void reg_write(uint32_t addr, uint64_t d) {
     case 0x1A: gs.prmodecont = d; prim_update(); break;
     case 0x1B: gs.prmode = d; prim_update(); break;
     case 0x3B: gs.texa = d; break;
-    case 0x40: case 0x41: gs.scissor[addr - 0x40] = d; break;
-    case 0x42: case 0x43: gs.alpha[addr - 0x42] = d; break;
-    case 0x47: case 0x48: gs.test[addr - 0x47] = d; break;
+    case 0x40: case 0x41: gs.scissor[addr - 0x40] = d; Gs_DecodeScissor(d, &gs.scissord[addr - 0x40]); break;
+    case 0x42: case 0x43: gs.alpha[addr - 0x42] = d; Gs_DecodeAlpha(d, &gs.alphad[addr - 0x42]); break;
+    case 0x47: case 0x48: gs.test[addr - 0x47] = d; Gs_DecodeTest(d, &gs.testd[addr - 0x47]); break;
     case 0x4A: case 0x4B: gs.fba[addr - 0x4A] = d & 1; break;
     case 0x4C: case 0x4D:
 #if defined(PORT_PS3)
         { static int sdbg = 0; if (sdbg < 5) { sdbg++; fprintf(stderr, "bt3: reg_write FRAME=%llx\n", (unsigned long long)d); fflush(stderr); } }
 #endif
-        gs.frame[addr - 0x4C] = d; break;
-    case 0x4E: case 0x4F: gs.zbuf[addr - 0x4E] = d; break;
+        gs.frame[addr - 0x4C] = d;
+        Gs_DecodeFrame(d, &gs.framed[addr - 0x4C]);
+        break;
+    case 0x4E: case 0x4F: gs.zbuf[addr - 0x4E] = d; Gs_DecodeZbuf(d, &gs.zbufd[addr - 0x4E]); break;
     case 0x50: gs.bitbltbuf = d; break;
     case 0x51: gs.trxpos = d; break;
     case 0x52: gs.trxreg = d; break;
@@ -3807,8 +5349,6 @@ static void screenshot(void) {
         }
     }
     {
-        /* BT3_XFADE_AT=<frame> (testing): the fight's screen cross-fade is asked for at that frame, as the game does
-           between the shots of an intro, so a run without a window can show it in any fight. */
         static int at = -2;
         if (at == -2) {
             at = getenv("BT3_XFADE_AT") != NULL ? atoi(getenv("BT3_XFADE_AT")) : -1;
@@ -4055,9 +5595,9 @@ static void render_post(int job, uint32_t tadr, int tte) {
 
 static uint64_t now_ns(void) {
 #if defined(PORT_PS3)
-    /* The profiling clock: the processor's timebase (mftb), calibrated once against LV2's microsecond clock.
-       sysGetSystemTime is a syscall and now_ns is called thousands of times a frame: reading it there made the
-       measured frame times several times the real ones. */
+    /* The profiling clock: the processor's timebase (mftb). The frequency comes from LV2
+       directly: calibrating against sysGetSystemTime at startup gave a rate that was several
+       times off whenever the emulator fast-forwarded before the first vertical blank. */
     static uint64_t ticksPerSec, base;
     uint32_t hi, lo;
     uint64_t tb;
@@ -4065,14 +5605,11 @@ static uint64_t now_ns(void) {
     __asm__ __volatile__("mftbu %0; mftb %1" : "=r"(hi), "=r"(lo));
     tb = ((uint64_t)hi << 32) | lo;
     if (ticksPerSec == 0) {
-        uint64_t t0 = tb, u0 = (uint64_t)sysGetSystemTime(), u1;
-        do {
-            __asm__ __volatile__("mftbu %0; mftb %1" : "=r"(hi), "=r"(lo));
-            tb = ((uint64_t)hi << 32) | lo;
-            u1 = (uint64_t)sysGetSystemTime();
-        } while (u1 - u0 < 2000);
-        ticksPerSec = (tb - t0) * 1000000ull / (u1 - u0);
+        ticksPerSec = sysGetTimebaseFrequency();
         base = tb;
+        if (ticksPerSec == 0) {
+            ticksPerSec = 79800000ull;
+        }
     }
     return (tb - base) * 1000000000ull / ticksPerSec;
 #else
@@ -4184,13 +5721,56 @@ void Port_GsGifChannel(uint32_t addr, uint32_t qwc, int chain) {
 void Port_GsVif1Chain(uint32_t tadr, int tte) {
     static uint64_t next, start, sum, worst, sumGame, sumList, sumTex, sumPipe, sumEnd, perMin = ~0ull, perMax;
     static unsigned n, over;
+    static int sPerfLog = -1; /* test_fps_log: the once-a-second work split too (a console run cannot set BT3_GS_VERBOSE) */
     uint64_t t, tChain;
 
     if (!gs_on()) {
         return;
     }
+    if (sPerfLog < 0) {
+        extern int Port_Setting(const char *name, int def);
+        sPerfLog = Port_Setting("test_fps_log", 0) != 0;
+    }
     if (!sGpu) {
+#if defined(PORT_PS3)
+        {   /* the console's split: the display list (the GS emulation), the game's own blanks, and the rest
+               (its menu code and the present). One chain is one presented frame here. */
+            static uint64_t prevStart, sumList, sumSlept, sumRest, minGap = ~0ull, maxGap;
+            static unsigned count;
+            extern unsigned long long gPortSleptNs;
+            uint64_t e0 = now_ns();
+            uint64_t slept = (uint64_t)gPortSleptNs;
+            uint64_t list, gap, rest;
+
+            gPortSleptNs = 0;
+            run_chain(tadr, tte);
+            list = now_ns() - e0;
+            gap = prevStart != 0 ? e0 - prevStart : 0;
+            prevStart = e0;
+            rest = gap > list + slept ? gap - list - slept : 0;
+            sumList += list;
+            sumSlept += slept;
+            sumRest += rest;
+            if (gap != 0) {
+                if (gap < minGap) { minGap = gap; }
+                if (gap > maxGap) { maxGap = gap; }
+            }
+            if (++count == 60) {
+                if (sPerfLog) {
+                    fprintf(stderr, "time: ps3 frame: %.1f ms = list %.1f + sleep %.1f + rest %.1f (last 60, %.1f..%.1f)\n",
+                            (double)(sumList + sumSlept + sumRest) / 60e6, (double)sumList / 60e6,
+                            (double)sumSlept / 60e6, (double)sumRest / 60e6, (double)minGap / 1e6, (double)maxGap / 1e6);
+                    fflush(stderr);
+                }
+                count = 0;
+                sumList = sumSlept = sumRest = 0;
+                minGap = ~0ull;
+                maxGap = 0;
+            }
+        }
+#else
         run_chain(tadr, tte);
+#endif
 #if defined(PORT_PS3)
         if (sFrame <= 1) { fprintf(stderr, "bt3: VIF1 run_chain returned\n"); fflush(stderr); }
 #endif
@@ -4245,14 +5825,14 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
         if (work > worst) { worst = work; }
         if (work > 33366700ull) { over++; }
         if (++n == 60) {
-            if (getenv("BT3_GS_VERBOSE") != NULL) {
+            if (getenv("BT3_GS_VERBOSE") != NULL || sPerfLog) {
                 fprintf(stderr, "time: frame %u: work per frame: average %.1f ms, worst %.1f ms, %u of 60 over the 33.4 ms budget\n",
                         sFrame, (double)sum / 60e6, (double)worst / 1e6, over);
                 fprintf(stderr, "time:   of the average: game code %.1f ms, display list %.1f ms (of which: texture decoding %.1f, "
                                 "pipeline creation %.1f, ending and submitting the frame %.1f)\n",
                         (double)sumGame / 60e6, (double)sumList / 60e6, (double)sumTex / 60e6, (double)sumPipe / 60e6, (double)sumEnd / 60e6);
             }
-            if (getenv("BT3_GS_VERBOSE") != NULL) {
+            if (getenv("BT3_GS_VERBOSE") != NULL || sPerfLog) {
                 fprintf(stderr, "time:   frames lasted %.1f to %.1f ms (33.4 in a fight, 16.7 in the menus)\n", (double)perMin / 1e6, (double)perMax / 1e6);
             }
             n = 0; sum = 0; worst = 0; over = 0;
@@ -4346,6 +5926,7 @@ static void run_frozen(void) {
 #if defined(PORT_PS3)
     sMenuFreeNow = 0;
 #endif
+    gs2d_frame_begin();
     GsGpu_ListStart();
     while (at < sFrozenUsed) {
         const uint32_t *b = sFrozen + at;
@@ -4406,6 +5987,14 @@ static void run_chain(uint32_t tadr, int tte) {
 #if defined(PORT_PS3)
     uint64_t t0 = now_ns();
     {
+        static int dumpSet;
+        if (!dumpSet) {
+            extern int Port_Setting(const char *name, int def);
+            dumpSet = 1;
+            sDumpFrame = Port_Setting("test_gs_dump", -1);
+        }
+    }
+    {
         static int once;
         if (!once) {
             once = 1;
@@ -4433,7 +6022,31 @@ static void run_chain(uint32_t tadr, int tte) {
     }
 #endif
 
+    {
+        static int trace = -1;
+
+        if (trace < 0) {
+            extern int Port_Setting(const char *name, int def);
+
+            trace = Port_Setting("test_video_trace", 0) != 0;
+        }
+        if (trace && sFrame <= 200) {
+            fprintf(stderr, "bt3: chain begin frame=%u\n", sFrame);
+            fflush(stderr);
+        }
+    }
+    gs2d_frame_begin();
+#if defined(PORT_PS3)
+    {
+        uint64_t tb = now_ns();
+        sProfBeginNs = tb - t0;
+        GsGpu_ListStart();
+        sProfGpuListNs = now_ns() - tb;
+        sProfWalkCalls++;
+    }
+#else
     GsGpu_ListStart();
+#endif
     walk_chain(tadr, tte, chain_block);
 #if defined(PORT_PS3)
     {
@@ -4454,13 +6067,19 @@ static void chain_end(void) {
 #if defined(PORT_PS3)
     extern void Port_StageTrace(const char *what);
     {
-        static uint64_t last;
+        static uint64_t last, lastSys;
         uint64_t t = now_ns();
-        if ((sFrame % 10) == 0) {
-            fprintf(stderr, "bt3: FRAMETIME frame=%u dt=%.1fms\n", sFrame, last != 0 ? (double)(t - last) / 1e6 : 0.0);
+        uint64_t ts = (uint64_t)sysGetSystemTime();
+        double dtms = last != 0 ? (double)(t - last) / 1e6 : 0.0;
+
+        if (perf_log_on() && ((sFrame % 10) == 0 || dtms > 18.0)) {
+            fprintf(stderr, "bt3: FRAMETIME frame=%u dt=%.1fms sysdt=%.1fms\n", sFrame,
+                    dtms,
+                    lastSys != 0 ? (double)(ts - lastSys) / 1e3 : 0.0);
             fflush(stderr);
         }
         last = t;
+        lastSys = ts;
     }
     if (sFrame == 0) { Port_StageTrace("chain_end: enter"); Port_StageTrace("chain_end: before verbose getenv"); }
 #endif
@@ -4538,7 +6157,12 @@ static void chain_end(void) {
                     sPix[3], sPix[0], sPix[1], sPix[2], sTriTested, sTriPassed, (unsigned long long)gs.xyoffset[0], (unsigned long long)fr);
             fflush(stderr);
         }
+        /* The accelerated backend presents its own target here, before the software path would de-swizzle
+           and blit. gGs2dPresented then tells the block below to leave the frame alone. */
         if (finished && !GS_NO_PICTURE && fbw == 8 && fpsm == 0) {
+            gs2d_frame_end();
+        }
+        if (finished && !GS_NO_PICTURE && fbw == 8 && fpsm == 0 && !gGs2dPresented) {
             st0 = now_ns();
             Gs_StoreImage32(fbp * 32, 512, 448, frame32);
             sProfStoreNs = now_ns() - st0;
@@ -4574,7 +6198,7 @@ static void chain_end(void) {
     }
     sMissingTex = 0;
 #if defined(PORT_PS3)
-    if ((sFrame % 10) == 0) {
+    if (perf_log_on() && (sFrame % 10) == 0) {
         extern uint64_t gDrawVuNs;
         {
             /* Once: what this emulator gives us for a plain integer loop, to tell a slow loop from slow
@@ -4623,18 +6247,20 @@ static void chain_end(void) {
             }
         }
         fprintf(stderr, "bt3: PROF frame=%u walk=%.1fms raster=%.1fms dec=%.1fms upload=%.1fms hash=%.1fms store=%.1fms present=%.1fms "
-                        "tri=%.1fms spr=%.1fms span=%.1fms sspan=%.1fms menu(t=%u p=%u near=%u col=%08x) msp(r=%u,%u o=%u,%u f=%u,%u g=%u,%u c=%u,%u) "
+                        "begin=%.1fms list=%.1fms calls=%u "
+                        "tri=%.1fms spr=%.1fms span=%.1fms sspan=%.1fms fill=%.1fms menu(t=%u p=%u near=%u col=%08x) msp(r=%u,%u o=%u,%u f=%u,%u g=%u,%u c=%u,%u) "
                         "vif=%.1fms gif=%.1fms unpack=%.1fms vu=%.1fms "
                         "prims=%u sprites=%u pix(w=%u out=%u) tri(t=%u p=%u f=%u s=%u) spr(f=%u s=%u) tex(4=%u 8=%u 16=%u 32=%u) blend=%u depth=%u alpha=%u mask=%u "
                         "dfunc=%u,%u,%u,%u dwrite=%u tgts=%u,%u,%u,%u,%u miss=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u "
                         "stat(t=%u v=%u d=%u g=%u r=%u vt=%u i=%u) gifit=%u p=%u rl=%u im=%u nop=%u "
-                        "ftx(dec=%u/%u/%u pal=%u hit=%u tex=%u rej=%u,%u,%u,%u,%u) up(calls=%u hits=%u new=%u chg=%u gen=%u bytes=%llu hitbytes=%llu) "
+                        "ftx(dec=%u/%u/%u pal=%u hit=%u tex=%u rej=%u,%u,%u,%u,%u) m2d(hit=%u miss=%u norec=%u stale=%u map=%u/%u mapkb=%u) up(calls=%u hits=%u new=%u chg=%u gen=%u bytes=%llu hitbytes=%llu) "
                         "upfmt(4=%llu 8=%llu 16=%llu 32=%llu big=%u/%llu)\n",
                 sFrame, (double)sProfWalkNs / 1e6, (double)sProfRasterNs / 1e6, (double)sProfDecodeNs / 1e6,
                 (double)sProfUploadNs / 1e6, (double)sProfHashNs / 1e6,
                 (double)sProfStoreNs / 1e6, (double)sProfPresentNs / 1e6,
+                (double)sProfBeginNs / 1e6, (double)sProfGpuListNs / 1e6, sProfWalkCalls,
                 (double)sProfTriNs / 1e6, (double)sProfSprNs / 1e6,
-                (double)sProfSpanNs / 1e6, (double)sProfSprSpanNs / 1e6,
+                (double)sProfSpanNs / 1e6, (double)sProfSprSpanNs / 1e6, (double)sProfFillNs / 1e6,
                 sMenuTri, sMenuPix, sMenuNear, sMenuNearCol,
                 sMenuPathPix[0], sMenuPathSpans[0], sMenuPathPix[1], sMenuPathSpans[1],
                 sMenuPathPix[2], sMenuPathSpans[2], sMenuPathPix[3], sMenuPathSpans[3],
@@ -4653,11 +6279,23 @@ static void chain_end(void) {
                 sGifIters, sGifPacked, sGifReglist, sGifImage, sGifNop,
                 sFastTexDecodes, sFastTexStale, sFastTexFresh, sFastTexPals, sFastTexHits, sFastTexTexels, sFastTexReject[0], sFastTexReject[1], sFastTexReject[2],
                 sFastTexReject[3], sFastTexReject[4],
+                sMenu2dHits, sMenu2dMisses, sMenu2dNoRec, sMenu2dStale,
+                sMenu2dMapHit, sMenu2dMapNew, (unsigned)(sMenu2dMapBytes >> 10),
                 sUpCalls, sUpHits, sUpNew, sUpChanged, sUpGen,
                 (unsigned long long)sUpBytes, (unsigned long long)sUpHitBytes,
                 (unsigned long long)sUpBytesFmt[0], (unsigned long long)sUpBytesFmt[1],
                 (unsigned long long)sUpBytesFmt[2], (unsigned long long)sUpBytesFmt[3],
                 sUpBigCount, (unsigned long long)sUpBigBytes);
+        fflush(stderr);
+        fprintf(stderr, "bt3: N2 skip=%u mat=%u fail=%u skipkb=%llu\n",
+                sUpSkipCalls, sUpMaterialized, sUpMatFail, (unsigned long long)(sUpSkipBytes >> 10));
+        fflush(stderr);
+        fprintf(stderr, "bt3: MSPNS r=%.2fms o=%.2fms f=%.2fms g=%.2fms c=%.2fms "
+                        "du(r=%x:%u,%x:%u f=%x:%u,%x:%u)\n",
+                (double)sProfMspNs[0] / 1e6, (double)sProfMspNs[1] / 1e6, (double)sProfMspNs[2] / 1e6,
+                (double)sProfMspNs[3] / 1e6, (double)sProfMspNs[4] / 1e6,
+                (unsigned)sMspDu[0][0], sMspDuPix[0][0], (unsigned)sMspDu[0][1], sMspDuPix[0][1],
+                (unsigned)sMspDu[2][0], sMspDuPix[2][0], (unsigned)sMspDu[2][1], sMspDuPix[2][1]);
         fflush(stderr);
         fprintf(stderr, "bt3: SPRSTATE test=%llx alpha=%llx zbuf=%llx frame=%llx prim=%llx tex0=%llx clamp=%llx\n",
                 (unsigned long long)sSlow2Test, (unsigned long long)sSlow2Alpha, (unsigned long long)sSlow2Zbuf,
@@ -4681,14 +6319,21 @@ static void chain_end(void) {
     sProfBlend = sProfDepth = sProfAlpha = sProfMask = sProfPrims = sProfSprites = sProfDepthWrite = 0;
     sFastTri = sSlowTri = sFastSpr = sSlowSpr = 0;
     sProfRasterNs = sProfUploadNs = sProfWalkNs = sProfStoreNs = sProfPresentNs = sProfDecodeNs = sProfHashNs = 0;
+    sProfBeginNs = sProfGpuListNs = 0;
+    sProfWalkCalls = 0;
     sProfTriNs = sProfSprNs = 0;
-    sProfSpanNs = sProfSprSpanNs = 0;
+    sProfSpanNs = sProfSprSpanNs = sProfFillNs = 0;
     sMenuTri = sMenuPix = sMenuNear = 0;
     sProfVifNs = sProfGifNs = sProfUnpackNs = 0;
     sGifIters = sGifPacked = sGifReglist = sGifImage = sGifNop = 0;
     sFastTexDecodes = sFastTexPals = sFastTexHits = sFastTexTexels = sFastTexStale = sFastTexFresh = 0;
+    sMenu2dHits = sMenu2dMisses = sMenu2dNoRec = sMenu2dStale = 0;
+    sMenu2dMapHit = sMenu2dMapNew = 0;
     memset(sMenuPathPix, 0, sizeof(sMenuPathPix));
     memset(sMenuPathSpans, 0, sizeof(sMenuPathSpans));
+    memset(sProfMspNs, 0, sizeof(sProfMspNs));
+    memset(sMspDu, 0, sizeof(sMspDu));
+    memset(sMspDuPix, 0, sizeof(sMspDuPix));
     sUpCalls = sUpHits = sUpNew = sUpChanged = sUpGen = 0;
     sUpBytes = sUpHitBytes = 0;
     memset(sUpBytesFmt, 0, sizeof(sUpBytesFmt));
@@ -4809,9 +6454,8 @@ void Gs_StoreImage32(unsigned bp, unsigned w, unsigned h, uint32_t *xrgb) {
 }
 
 #if defined(PORT_PS3)
-/* Presents a movie picture the game uploaded on the GIF channel. A movie's uploads are not part of a VIF1
-   display list, so chain_end (which presents menus and fights) never sees them: the movie player calls this
-   after its upload. `page` is the 8 KB frame-buffer page the upload wrote (0 or 112, see Movie_Run). */
+/* Presents a frame-buffer page (kept for the software GS tests: the movie path now presents the decoder's linear
+   picture directly). `page` is the 8 KB page the upload wrote (0 or 112). */
 void Gs_Ps3PresentPage(unsigned page) {
     static uint32_t frame32[512 * 448] __attribute__((aligned(64)));
     extern void Port_Ps3VideoPresent(const uint32_t *xrgb, uint32_t width, uint32_t height);

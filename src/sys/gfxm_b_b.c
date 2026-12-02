@@ -18,27 +18,27 @@ _Static_assert(sizeof(TexEntry) == 0x40, "PS3 texture entries must retain the ga
 
 extern void *memset(void *dst, s32 c, u32 n);
 
-TexChain TexChain_Build(u8 *file);
-TexChain TexChain_BuildPair(u8 *file, s32 index);
-void TexChain_AddCbp(TexChain chain, s32 add);
+void TexChain_Build(TexChain *out, u8 *file);
+void TexChain_BuildPair(TexChain *out, u8 *file, s32 index);
+void TexChain_AddCbp(TexChain *chain, s32 add);
 void Tex_UploadPixels(TexEntry *e, s32 tbp);
 void Tex_UploadClut(TexEntry *e, s32 cbp);
 
 /* Writes the DMA chain of a chunk list: one REF tag per chunk, then an END tag. */
-void TexChain_WriteTags(TexChain chain) {
+void TexChain_WriteTags(TexChain *chain) {
     u32 i;
     s32 n = 0;
 
-    for (i = 0; i < chain.count; i++) {
-        chain.tags[n++] = DMA_TAG_REF + chain.list[i].size / 16;
-        chain.tags[n++] = (u32)chain.list[i].data;
-        chain.tags[n++] = 0;
-        chain.tags[n++] = 0;
+    for (i = 0; i < chain->count; i++) {
+        chain->tags[n++] = DMA_TAG_REF + chain->list[i].size / 16;
+        chain->tags[n++] = (u32)chain->list[i].data;
+        chain->tags[n++] = 0;
+        chain->tags[n++] = 0;
     }
-    chain.tags[n++] = DMA_TAG_END;
-    chain.tags[n++] = 0;
-    chain.tags[n++] = 0;
-    chain.tags[n++] = 0;
+    chain->tags[n++] = DMA_TAG_END;
+    chain->tags[n++] = 0;
+    chain->tags[n++] = 0;
+    chain->tags[n++] = 0;
 }
 
 /* The round-up of the end offset to 64 bytes is INSIDE the `if (next == 0)` that leaves the walk. The compiler
@@ -48,7 +48,7 @@ void TexChain_WriteTags(TexChain chain) {
    (`addiu s0,v0,16` for the original's `addu s0,v0,s0`) and the temporary of the alignment test is alone in its
    block and takes v0 (v1 in the original, where it shares a block with the size load). */
 /* Builds the chunk list and the DMA chain of a whole chunked file, in the free space behind its chunks. */
-TexChain TexChain_Build(u8 *file) {
+void TexChain_Build(TexChain *out, u8 *file) {
     TexChain chain;
     TexChunkHdr *hdr;
     s32 ofs = 0x10;
@@ -96,17 +96,17 @@ TexChain TexChain_Build(u8 *file) {
         ofs += hdr->next;
     } while (hdr->next != 0);
     chain.count = n;
-    TexChain_WriteTags(chain);
-    return chain;
+    TexChain_WriteTags(&chain);
+    *out = chain;
 }
 
 /* TexChain_Build, then moves every chunk's destination by `cbp` blocks. */
-TexChain TexChain_BuildAt(u8 *file, s32 unused, s32 cbp) {
+void TexChain_BuildAt(TexChain *out, u8 *file, s32 unused, s32 cbp) {
     TexChain chain;
 
-    chain = TexChain_Build(file);
-    TexChain_AddCbp(chain, cbp);
-    return chain;
+    TexChain_Build(&chain, file);
+    TexChain_AddCbp(&chain, cbp);
+    *out = chain;
 }
 
 /* Same walk as TexChain_Build. The pair count is a local set once at the top (the constant is then loaded behind
@@ -114,7 +114,7 @@ TexChain TexChain_BuildAt(u8 *file, s32 unused, s32 cbp) {
    plain `for` (both counters are a3 in the original). */
 /* Builds the list and chain of one pair of chunks (`index`-th pixel + CLUT pair) of a chunked file. Every pair has
    its own 0x20-byte list and 0x40-byte tag area behind the chunks. */
-TexChain TexChain_BuildPair(u8 *file, s32 index) {
+void TexChain_BuildPair(TexChain *out, u8 *file, s32 index) {
     TexChain chain;
     TexChunkHdr *hdr;
     s32 ofs = 0x10;
@@ -173,8 +173,8 @@ TexChain TexChain_BuildPair(u8 *file, s32 index) {
         ofs += hdr->next;
     }
     chain.count = count;
-    TexChain_WriteTags(chain);
-    return chain;
+    TexChain_WriteTags(&chain);
+    *out = chain;
 }
 
 /* Builds the chains of the first `count` pairs of a chunked file and moves each one's destination by `cbp`. */
@@ -182,17 +182,17 @@ void TexChain_BuildPairs(TexChain *out, u8 *file, s32 cbp, s32 count) {
     s32 i;
 
     for (i = 0; i < count; i++) {
-        out[i] = TexChain_BuildPair(file, i);
-        TexChain_AddCbp(out[i], cbp);
+        TexChain_BuildPair(&out[i], file, i);
+        TexChain_AddCbp(&out[i], cbp);
     }
 }
 
 /* Adds `add` to the destination block pointer (word 9 of the packet) of every chunk of a chain. */
-void TexChain_AddCbp(TexChain chain, s32 add) {
+void TexChain_AddCbp(TexChain *chain, s32 add) {
     u32 i;
 
-    for (i = 0; i < chain.count; i++) {
-        chain.list[i].data[9] = add + chain.list[i].data[9];
+    for (i = 0; i < chain->count; i++) {
+        chain->list[i].data[9] = add + chain->list[i].data[9];
     }
 }
 

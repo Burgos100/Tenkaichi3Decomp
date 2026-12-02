@@ -9,4 +9,7 @@ python3 port/tools/ps3all.py
 python3 port/tools/ps3data.py
 python3 port/tools/ps3port.py
 python3 port/tools/ps3link.py
+# Fill the .lib.stub import headers (function/variable counts). Without this the loader patches no
+# imports and the first firmware stub call jumps into the stub itself.
+"$PS3DEV/bin/sprxlinker" port/build/ps3/bt3.elf
 python3 port/tools/ps3dat.py

@@ -26,14 +26,23 @@ LIBCINC = pathlib.Path("/usr/local/ps3dev/ppu/powerpc64-ps3-elf/include")
 CPP = ["gcc", "-m32", "-std=gnu89", "-D_POSIX_THREADS=1", "-D_POSIX_MONOTONIC_CLOCK=1", "-E", "-O2", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-fno-strict-aliasing", "-ffp-contract=off", "-fcommon", "-w",
        "-fno-pic", "-fno-builtin", "-msoft-float", "-mno-sse", "-mno-mmx", "-malign-double", "-include", "port_libm.h",
        "-Iinclude", "-Iport/include", "-include", "port_compat.h"]
-TARGET = ["--target=powerpc64-unknown-linux-gnu"]  # big-endian PPU
+# The game's sources go through the x86-64 frontend, the only one that honours __ptr32/__uptr (ptr32.py):
+# it emits address-space-271 pointers, which lower271 turns into plain i32 values (port/tools/lower271.cpp)
+# before the module is retargeted to the PPU. Without that, every game pointer field is 8 bytes wide while
+# the game's data tables and the .dat loader use the PS2's 4-byte layout. The port's own sources stay on the
+# PPU frontend: their pointers are native 64-bit.
+TARGET = ["--target=x86_64-unknown-linux-gnu"]
+PPC_TARGET = ["--target=powerpc64-unknown-linux-gnu"]
+PPC_DATALAYOUT = "E-m:e-Fi64-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
+LOWER271 = ROOT / "port/tools/lower271"
 
-def compile_one(f, route="game", extra_cpp=(), hard_float=False):
+def compile_one(f, route="game", extra_cpp=(), hard_float=False, altivec=False):
     """route "game": the game's sources (compat header, port_libm forced in).
        route "port": the port's own sources (no compat header; PORT_PS3 defined; flags of undefined.py's
        port rules minus SF_FAST_CALLS, which stays off for PS3 v1: all soft float).
        hard_float: use the PPU's own floating-point unit. Only for code whose outside functions take
-       integers (the renderer: Vertex fields are read from memory, so no float ABI crosses an object)."""
+       integers (the renderer: Vertex fields are read from memory, so no float ABI crosses an object).
+       altivec: let the file use the PPU's vector unit (the renderer's blend loops)."""
     if route == "port":
         # LP64, like the PPU target: with -m32 the target's <stdint.h> picks "unsigned long" for
         # uint32_t, and clang (powerpc64) then makes those fields 64 bits wide.
@@ -67,16 +76,21 @@ def compile_one(f, route="game", extra_cpp=(), hard_float=False):
         return None, f"cpp: {r.stderr[-400:]}"
     i.write_text(eeconst.transform(r.stdout))
     # ptr32: the game's pointers, 4 bytes
+    frontend = TARGET if route == "game" else PPC_TARGET
     std = "-std=gnu89"
     try:
-        text = ptr32.transform(i, ["-x", "cpp-output", TARGET[0], std, "-fms-extensions", "-w",
+        text = ptr32.transform(i, ["-x", "cpp-output", frontend[0], std, "-fms-extensions", "-w",
                                    "-Wno-error=return-mismatch"])
     except RuntimeError as e:
         return None, f"ptr32: {e}"
     i.write_text(text, encoding="latin-1")
     # LLVM IR
     ll = pathlib.Path(str(o)[:-2] + ".ll")
-    cmd = ["clang"] + TARGET + ["-S", "-emit-llvm", "-fms-extensions", "-w", "-Wno-error=return-mismatch",
+    # -std=gnu89 -fno-gnu89-inline: the game sources see the host's glibc <stdio.h>, whose extern-inline
+    # helpers (vprintf, getchar, ...) would otherwise be emitted as strong definitions in every object that
+    # includes it. The target's libc supplies the real ones. The port's own sources are C99.
+    cstd = ["-std=gnu89", "-fno-gnu89-inline"] if route == "game" else []
+    cmd = ["clang"] + frontend + cstd + ["-S", "-emit-llvm", "-fms-extensions", "-w", "-Wno-error=return-mismatch",
                                 "-Wno-error=implicit-function-declaration", "-Wno-error=implicit-int",
                                 "-Wno-error=incompatible-function-pointer-types", "-Wno-error=incompatible-pointer-types",
                                 "-x", "cpp-output", "-o", str(ll)]
@@ -91,17 +105,35 @@ def compile_one(f, route="game", extra_cpp=(), hard_float=False):
     # ran at 158 ns a pixel. Drop both, keep noinline on the few functions that must stay out of their huge
     # callers, and optimise here so llc gets ordinary -O2 IR.
     text = text.replace("noinline ", "").replace(" optnone", "")
-    text = re.sub(r"(define [^\n]*@(?:menu_span_opaque|menu_span_blend(?:_fast)?|sprite_span)\([^\n]*\)) #0 \{", r"\1 #1 {", text)
+    text = re.sub(r"(define [^\n]*@(?:menu_span_opaque|menu_span_blend(?:_fast)?|sprite_span|menu_blend8_vec)\([^\n]*\)) #0 \{", r"\1 #1 {", text)
     if "#1 {" in text:
         text += "\nattributes #1 = { noinline }\n"
     ll.write_text(text)
+    if route == "game":
+        # The x86 frontend's address-space-271 pointers become i32, then the module is retargeted to the
+        # big-endian PPU before opt/llc see it.
+        raw = pathlib.Path(str(o)[:-2] + ".raw.ll")
+        r = subprocess.run([str(LOWER271), str(ll), str(raw)], cwd=ROOT, capture_output=True, text=True)
+        if r.returncode:
+            return None, "lower271: " + (r.stderr or r.stdout)[-600:]
+        text = raw.read_text()
+        raw.unlink(missing_ok=True)
+        text = re.sub(r'target datalayout = "[^"]*"', f'target datalayout = "{PPC_DATALAYOUT}"', text)
+        text = re.sub(r'target triple = "[^"]*"', 'target triple = "powerpc64-unknown-linux-gnu"', text)
+        # the frontend's x86 features mean nothing to the PPU backend
+        text = re.sub(r' "target-cpu"="[^"]*"', "", text)
+        text = re.sub(r' "target-features"="[^"]*"', "", text)
+        ll.write_text(text)
     opt_ll = ll.with_suffix(".opt.ll")
     r = subprocess.run(["opt", "-O2", "-S", str(ll), "-o", str(opt_ll)], cwd=ROOT, capture_output=True, text=True)
     if r.returncode:
         return None, "opt: " + (r.stderr or r.stdout)[-600:]
     # PPC64 BE object
+    features = "+hard-float" if hard_float else "-hard-float"
+    if altivec:
+        features += ",+altivec"
     r = subprocess.run(["llc", "-O2", "-filetype=obj", "-relocation-model=static", "--mtriple=powerpc64-unknown-linux-gnu",
-                        "-mattr=" + ("+hard-float" if hard_float else "-hard-float"), str(opt_ll), "-o", str(o)], cwd=ROOT, capture_output=True, text=True)
+                        "-mattr=" + features, str(opt_ll), "-o", str(o)], cwd=ROOT, capture_output=True, text=True)
     if r.returncode:
         return None, "llc: " + (r.stderr or r.stdout)[-600:]
     return o, None

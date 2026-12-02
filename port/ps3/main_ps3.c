@@ -14,12 +14,17 @@
 #include <sys/process.h>
 #include "ps3_config.h"
 #include "ps3video.h"
+#include "gs/gs_2d.h"
 
 /* Standard PSL1GHT process metadata; BT3 switches to its own 16 MB game stack later. */
 SYS_PROCESS_PARAM(1001, 0x100000);
 
 extern int Port_GameEnter(int argc, char **argv);
 extern void Port_BootLog(const char *msg);
+extern void Port_Ps3InitMemory(void);
+extern void Gs_MenuBlendSelfTest(void); /* temporary: the vector blend against the scalar reference */
+extern int gsBlendMode; /* gs_core.c: test_blend, 0 auto / 1 scalar / 2 vector */
+extern int Port_Setting(const char *name, int def); /* plat_settings.c */
 
 static int file_readable(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -35,6 +40,18 @@ int __wrap_main(int argc, char **argv) { /* the link runs crt's call to main thr
     char probe[512];
     char line[640];
 
+    /* A retail console has no terminal. test_stderr_log=1 keeps what the game prints to stderr (the
+       frame-time and PROF lines, the stage traces) in USRDIR/bt3log.txt so a bench run can be read
+       afterwards. Off by default: every line is a synchronous HDD write, which used to cost frames.
+       Port_Setting only reads the small text file, so it is safe this early. */
+    /* A retail console has no terminal. test_stderr_log=1 keeps what the game prints to stderr (the
+       frame-time and PROF lines, the stage traces) in USRDIR/bt3log.txt so a bench run can be read
+       afterwards. Off by default: every line is a synchronous HDD write, which used to cost frames.
+       Port_Setting only reads the small text file, so it is safe this early. */
+    if (Port_Setting("test_stderr_log", 0) != 0 &&
+        freopen("/dev_hdd0/game/BT3P00001/USRDIR/bt3log.txt", "w", stderr) != NULL) {
+        setvbuf(stderr, NULL, _IONBF, 0);
+    }
     Port_BootLog("main: enter");
     if (root == NULL || root[0] == '\0') {
         root = PS3_DATA_ROOT;
@@ -65,12 +82,22 @@ int __wrap_main(int argc, char **argv) { /* the link runs crt's call to main thr
         return 2;
     }
     Port_BootLog("main: data ok");
+    Port_Ps3InitMemory(); /* the crt does not run .init_array constructors; this loads the game's data tables */
+    Port_BootLog("main: game tables loaded");
+    /* test_blend: 0 auto (vector only on 16-byte-aligned destinations), 1 scalar, 2 force vector.
+       The setting is diagnostic; the default is the correct path. */
+    gsBlendMode = Port_Setting("test_blend", 0);
+    if (gsBlendMode < 0 || gsBlendMode > 2) {
+        gsBlendMode = 0;
+    }
+    Gs_MenuBlendSelfTest();
     fprintf(stderr, "bt3-ps3: game data is in place, starting RSX video\n");
     if (Port_Ps3VideoInit() != 0) {
         Port_BootLog("main: video init failed");
         return 2;
     }
     Port_BootLog("main: video ready");
+    Gs_Rsx2dInit(); /* test_rsx2d: install the accelerated 2D backend for bring-up */
     fprintf(stderr, "bt3-ps3: video is ready, starting the game\n");
     Port_BootLog("main: entering game");
     {

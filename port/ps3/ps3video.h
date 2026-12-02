@@ -2,9 +2,24 @@
 #define BT3_PS3_VIDEO_H
 
 #include <stdint.h>
+#include <rsx/rsx.h>
 
 int Port_Ps3VideoInit(void);
 void Port_Ps3VideoPresent(const uint32_t *xrgb, uint32_t width, uint32_t height);
 void Port_Ps3VideoPoll(void);
+
+/* RSX 2D backend: the display context, the picture rectangle, and the back-buffer/flip pair. */
+gcmContextData *Port_Ps3VideoContext(void);
+void Port_Ps3VideoPictureRect(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
+int Port_Ps3VideoBeginRsx(uint32_t *offset, uint32_t *pitch, uint32_t *width, uint32_t *height,
+                          uint32_t **pixels);
+void Port_Ps3VideoWaitFlip(void);
+uint32_t Port_Ps3VideoFinish(void);
+void Port_Ps3VideoEndRsx(void);
+
+/* The harness hooks (test_exit_after / test_capture_every), shared by both present paths. */
+int Port_Ps3VideoTestWantsFrame(void);
+void Port_Ps3VideoTestDump(const char *tag, const uint32_t *pixels, uint32_t width, uint32_t height,
+                           uint32_t stride_px);
 
 #endif

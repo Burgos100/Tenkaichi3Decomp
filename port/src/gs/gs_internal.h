@@ -12,11 +12,151 @@ typedef struct GsVertex {
     uint8_t r, g, b, a;
 } GsVertex;
 
+/* Decoded views of the registers the drawing paths read most. The raw 64-bit words stay authoritative and are
+   kept exactly as written; every write also fills the matching struct, so a path can take a field once instead
+   of shifting the word for every primitive. (Phase 1 of the RSX work: behaviour-neutral until the paths switch
+   their reads over.) */
+typedef struct GsPrim {
+    uint8_t type;    /* 0 point, 1 line, 2 line strip, 3 triangle, 4 triangle strip, 5 fan, 6 sprite, 7 reserved */
+    uint8_t gouraud; /* IIP */
+    uint8_t texture; /* TME */
+    uint8_t fog;     /* FGE */
+    uint8_t abe;     /* alpha blending */
+    uint8_t aa;      /* AA1 */
+    uint8_t fst;     /* 0: s/t/q floats, 1: u/v 12.4 integers */
+    uint8_t ctxt;
+    uint8_t fix;
+} GsPrim;
+
+typedef struct GsTex0 {
+    uint32_t tbp; /* base pointer, 256-byte blocks */
+    uint8_t tbw;  /* buffer width, 64-pixel units */
+    uint8_t psm;
+    uint8_t tw, th; /* size as log2 */
+    uint8_t tcc;    /* 0: RGB, 1: RGBA */
+    uint8_t tfx;
+    uint32_t cbp; /* CLUT base pointer, 256-byte blocks */
+    uint8_t cpsm, csm, csa, cld;
+} GsTex0;
+
+typedef struct GsTex1 {
+    uint8_t lcm, mxl, mmag, mmin, mtba, l, k, sl;
+} GsTex1;
+
+typedef struct GsAlpha {
+    uint8_t a, b, c, d, fix;
+} GsAlpha;
+
+typedef struct GsFrame {
+    uint32_t fbp;
+    uint8_t fbw, psm;
+    uint32_t fbmsk;
+} GsFrame;
+
+typedef struct GsScissor {
+    uint16_t x0, x1, y0, y1;
+} GsScissor;
+
+typedef struct GsTest {
+    uint8_t ate, atst, aref, afail, date, datm, zte, ztst;
+} GsTest;
+
+typedef struct GsZbuf {
+    uint32_t zbp;
+    uint8_t zpsm, zmsk;
+} GsZbuf;
+
+static inline void Gs_DecodePrim(uint64_t v, GsPrim *p) {
+    p->type = (uint8_t)(v & 7);
+    p->gouraud = (uint8_t)((v >> 3) & 1);
+    p->texture = (uint8_t)((v >> 4) & 1);
+    p->fog = (uint8_t)((v >> 5) & 1);
+    p->abe = (uint8_t)((v >> 6) & 1);
+    p->aa = (uint8_t)((v >> 7) & 1);
+    p->fst = (uint8_t)((v >> 8) & 1);
+    p->ctxt = (uint8_t)((v >> 9) & 1);
+    p->fix = (uint8_t)((v >> 10) & 3);
+}
+
+static inline void Gs_DecodeTex0(uint64_t v, GsTex0 *t) {
+    t->tbp = (uint32_t)(v & 0x3FFF);
+    t->tbw = (uint8_t)((v >> 14) & 0x3F);
+    t->psm = (uint8_t)((v >> 20) & 0x3F);
+    t->tw = (uint8_t)((v >> 26) & 0x0F);
+    t->th = (uint8_t)((v >> 30) & 0x0F);
+    t->tcc = (uint8_t)((v >> 34) & 1);
+    t->tfx = (uint8_t)((v >> 35) & 3);
+    t->cbp = (uint32_t)((v >> 37) & 0x3FFF);
+    t->cpsm = (uint8_t)((v >> 51) & 0x0F);
+    t->csm = (uint8_t)((v >> 55) & 1);
+    t->csa = (uint8_t)((v >> 56) & 0x1F);
+    t->cld = (uint8_t)((v >> 61) & 7);
+}
+
+static inline void Gs_DecodeTex1(uint64_t v, GsTex1 *t) {
+    t->lcm = (uint8_t)(v & 1);
+    t->mxl = (uint8_t)((v >> 2) & 3);
+    t->mmag = (uint8_t)((v >> 5) & 1);
+    t->mmin = (uint8_t)((v >> 6) & 7);
+    t->mtba = (uint8_t)((v >> 9) & 1);
+    t->l = (uint8_t)((v >> 10) & 3);
+    t->k = (uint8_t)((v >> 12) & 7);
+    t->sl = (uint8_t)((v >> 19) & 3);
+}
+
+static inline void Gs_DecodeAlpha(uint64_t v, GsAlpha *a) {
+    a->a = (uint8_t)(v & 3);
+    a->b = (uint8_t)((v >> 2) & 3);
+    a->c = (uint8_t)((v >> 4) & 3);
+    a->d = (uint8_t)((v >> 6) & 3);
+    a->fix = (uint8_t)((v >> 32) & 0xFF);
+}
+
+static inline void Gs_DecodeFrame(uint64_t v, GsFrame *f) {
+    f->fbp = (uint32_t)(v & 0x1FF);
+    f->fbw = (uint8_t)((v >> 16) & 0x3F);
+    f->psm = (uint8_t)((v >> 24) & 0x3F);
+    f->fbmsk = (uint32_t)(v >> 32);
+}
+
+static inline void Gs_DecodeScissor(uint64_t v, GsScissor *s) {
+    s->x0 = (uint16_t)(v & 0x7FF);
+    s->x1 = (uint16_t)((v >> 16) & 0x7FF);
+    s->y0 = (uint16_t)((v >> 32) & 0x7FF);
+    s->y1 = (uint16_t)((v >> 48) & 0x7FF);
+}
+
+static inline void Gs_DecodeTest(uint64_t v, GsTest *t) {
+    t->ate = (uint8_t)(v & 1);
+    t->atst = (uint8_t)((v >> 1) & 7);
+    t->aref = (uint8_t)((v >> 4) & 0xFF);
+    t->afail = (uint8_t)((v >> 12) & 3);
+    t->date = (uint8_t)((v >> 14) & 1);
+    t->datm = (uint8_t)((v >> 15) & 1);
+    t->zte = (uint8_t)((v >> 16) & 1);
+    t->ztst = (uint8_t)((v >> 17) & 3);
+}
+
+static inline void Gs_DecodeZbuf(uint64_t v, GsZbuf *z) {
+    z->zbp = (uint32_t)(v & 0x1FF);
+    z->zpsm = (uint8_t)((v >> 24) & 0x0F);
+    z->zmsk = (uint8_t)((v >> 32) & 1);
+}
+
 typedef struct GsState {
     uint64_t prim;    /* the EFFECTIVE primitive attributes: PRIM, or PRIM's type with PRMODE's attributes (PRMODECONT) */
     uint64_t primRaw; /* PRIM as written */
     uint64_t rgbaq, st, uv, texa, prmodecont, prmode;
     uint64_t tex0[2], tex1[2], clamp[2], xyoffset[2], scissor[2], alpha[2], test[2], frame[2], zbuf[2];
+    /* The same registers decoded (see above). Filled on every write and by Gs_Ps3InitState. */
+    GsPrim primd;
+    GsTex0 tex0d[2];
+    GsTex1 tex1d[2];
+    GsAlpha alphad[2];
+    GsFrame framed[2];
+    GsScissor scissord[2];
+    GsTest testd[2];
+    GsZbuf zbufd[2];
     uint64_t fba[2]; /* FBA: 1 = every pixel written gets alpha bit 7 set (the masks of the HUD bars) */
     uint64_t bitbltbuf, trxpos, trxreg, trxdir;
     float q;

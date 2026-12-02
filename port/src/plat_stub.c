@@ -86,6 +86,18 @@ PORT_HOST unsigned gPortLiveBlanks = 0;
 
 PORT_HOST static unsigned long long sPaceNext = 0; /* when the coming vertical blank is due */
 #define next sPaceNext
+
+/* fps_unlock: performance tests only. The game's ticks are not held to the display's grid, so a menu that
+   can draw faster than 60 shows how much headroom it has (the game itself runs fast, as the player asked).
+   Off by default; ps3video.c also stops waiting for a flip in this mode. */
+static int fps_unlock(void) {
+    static int on = -1;
+    if (on < 0) {
+        extern int Port_Setting(const char *name, int def);
+        on = Port_Setting("fps_unlock", 0) != 0;
+    }
+    return on;
+}
 /* How long until the coming vertical blank, in microseconds (0: it is due or past, or there is no grid yet). For
    what wants to do something before it without making it late (gs/gs_draw.c: in-between pictures). */
 int Port_VBlankUsLeft(void) {
@@ -202,6 +214,14 @@ static void vblank_wait(void) {
     struct timespec ts;
     unsigned long long t = now_ns(), after;
 
+#if defined(PORT_PS3)
+    {
+        extern void Port_TimelineMark(const char *what);
+
+        Port_TimelineMark("vbl>");
+    }
+#endif
+
     if (gPortPaceShiftNs != 0) {
         if (next != 0) {
             next += gPortPaceShiftNs;
@@ -280,6 +300,13 @@ static void vblank_wait(void) {
         if (d > 18000000ull || d < 15400000ull) { sPaceOff++; }
     }
     sPacePrev = after;
+#if defined(PORT_PS3)
+    {
+        extern void Port_TimelineMark(const char *what);
+
+        Port_TimelineMark("vbl<");
+    }
+#endif
     if (++sPaceCount == 60) {
         if (getenv("BT3_GS_VERBOSE") != NULL) {
             /* (whole numbers: this file is built with the game's software float, which has no 64-bit conversions) */
@@ -386,9 +413,10 @@ void Port_VBlank(void) {
             /* The console's clock is the RSX display's flap: the game's blanks are waited for on the same grid as
                the windowed ports' (the flip in ps3video.c only keeps a picture from being overwritten), so speed,
                frame skipping and the low-input-lag option all see real time here. */
-            int timed = getenv("BT3_UNCAPPED") == NULL && !warp && !again;
+            int timed = getenv("BT3_UNCAPPED") == NULL && !fps_unlock() && !warp && !again;
 #else
-            int timed = (GsGpu_Enabled() || getenv("BT3_PACED") != NULL) && getenv("BT3_UNCAPPED") == NULL && !warp && !again;
+            int timed = (GsGpu_Enabled() || getenv("BT3_PACED") != NULL) && getenv("BT3_UNCAPPED") == NULL &&
+                        !fps_unlock() && !warp && !again;
 #endif
             /* (not while blanks are run again after a rollback or run ahead for an online session: those are
                not shown and not timed, and waiting for a picture here would slow the catching up) */

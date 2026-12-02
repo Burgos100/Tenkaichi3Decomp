@@ -786,6 +786,20 @@ __attribute__((constructor)) static void Port_MapMemory(void) {
     gPortStage = "memory ready, before the program's main";
 }
 
+#if defined(PORT_PS3)
+/* The PSL1GHT crt walks .ctors only, but this file is compiled by clang, whose constructors go to .init_array.
+   The constructor above therefore never runs on the console; main_ps3.c calls this instead, before it enters the
+   game. Without it the game's data tables (and gFadeColors) stay zero, because EBOOT.BIN.dat is never applied. */
+void Port_Ps3InitMemory(void) {
+    static int sDone;
+
+    if (!sDone) {
+        sDone = 1;
+        Port_MapMemory();
+    }
+}
+#endif
+
 /* The game's malloc (include/port_compat.h renames it): a bump allocator over the heap region, 16-byte aligned. */
 void *Port_Malloc(uint32_t size) {
     uint32_t p = (sHeapNext + 15) & ~15u;

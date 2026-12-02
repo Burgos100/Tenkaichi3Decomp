@@ -3,6 +3,7 @@
 #include "sys/dma.h"
 #include "sys/gfx.h"
 #include "sys/sprite.h"
+#include "sys/vram_slots.h"
 
 extern void TexFile_UploadOne(SpriteRes *res, s32 index, s32 tbp, s32 cbp); /* uploads one texture and its palette */
 
@@ -13,15 +14,6 @@ void *Sprite_Unpack(void *src, void *dst, s32 *rawSize) {
     void *out = Bpe_Decode(src, dst, &size);
     extern void File_ConvertPackHeader(void *pack, s32 size);
     File_ConvertPackHeader(out, size);
-    {
-        extern void Port_StageTraceInt(const char *what, long value);
-        extern void Port_StageTracePtr(const char *what, const void *ptr);
-        Port_StageTracePtr("Sprite_Unpack: out", out);
-        Port_StageTraceInt("Sprite_Unpack: conv0", (long)((u32 *)out)[0]);
-        Port_StageTraceInt("Sprite_Unpack: conv1", (long)((u32 *)out)[1]);
-        Port_StageTraceInt("Sprite_Unpack: conv2", (long)((u32 *)out)[2]);
-        Port_StageTraceInt("Sprite_Unpack: conv3", (long)((u32 *)out)[3]);
-    }
     if (rawSize != NULL) *rawSize = size;
     return out;
 #else
@@ -50,27 +42,12 @@ void Sprite_DrawPicture(SpriteRes *res, s32 x, s32 y, s32 alpha) {
     s32 yy;
     s32 y0;
     s32 y1;
+    s32 tbp;
+    s32 cbp;
 
     if (alpha == 0) {
         return;
     }
-#if defined(PORT_PS3)
-    {
-        static int sN;
-        extern void Port_StageTraceInt(const char *what, long value);
-        extern void Port_StageTracePtr(const char *what, const void *ptr);
-        if (res == NULL || res->tex == NULL || sN < 3) {
-            Port_StageTracePtr("Sprite_DrawPicture: res", res);
-            Port_StageTraceInt("Sprite_DrawPicture: tex", res != NULL ? (long)(u32)res->tex : -1);
-            if (sN < 3) {
-                sN++;
-            }
-        }
-        if (res == NULL || res->tex == NULL) {
-            return;
-        }
-    }
-#endif
     Gfx_AddDefaultEnv();
     yy = y;
     p = Dma_BeginDirect();
@@ -96,7 +73,21 @@ void Sprite_DrawPicture(SpriteRes *res, s32 x, s32 y, s32 alpha) {
     for (row = 0; row < 2; row++) {
         for (col = 0; col < 4; col++) {
             idx = col + row * 4;
-            TexFile_UploadOne(res, idx, SPRITE_TBP, res->tex[idx].cbpOfs + SPRITE_CBP_PICTURE);
+            tbp = SPRITE_TBP;
+            cbp = res->tex[idx].cbpOfs + SPRITE_CBP_PICTURE;
+#if defined(PORT_PS3)
+            /* A tile drawn again every frame keeps its own block, so the renderer's upload cache skips its
+               copy. `cbpOfs` is the entry's pixel footprint (tbpStep), as the palette base below shows. */
+            {
+                s32 slot = VramSlot_Pixels(1, (u32)res, idx, res->tex[idx].cbpOfs);
+                if (slot >= 0) {
+                    s32 pal = VramSlot_Palette(1, (u32)res, idx);
+                    tbp = slot;
+                    cbp = pal >= 0 ? pal : SPRITE_CBP_PICTURE + res->tex[idx].cbpOfs;
+                }
+            }
+#endif
+            TexFile_UploadOne(res, idx, tbp, cbp);
             Dma_AddTexFlush();
             p = Dma_BeginDirect();
             y1 = row ? yy + 0xC0 : yy + 0xE0;
@@ -106,8 +97,7 @@ void Sprite_DrawPicture(SpriteRes *res, s32 x, s32 y, s32 alpha) {
             p[0] |= (u64)GIF_FLG_REGLIST << 58;
             p[1] = 0x535306; /* TEX0_1, PRIM, UV, XYZ2, UV, XYZ2 */
             p += 2;
-            p[0] = res->tex[idx].tex0 | ((u64)(res->tex[idx].cbpOfs + SPRITE_CBP_PICTURE) << 37) |
-                   (((u64)4 << 32) | SPRITE_TBP);
+            p[0] = res->tex[idx].tex0 | ((u64)cbp << 37) | (((u64)4 << 32) | (u64)tbp);
             p[1] = 0x156; /* sprite, textured, alpha blended, UV coordinates */
             p += 2;
             p[0] = 0;

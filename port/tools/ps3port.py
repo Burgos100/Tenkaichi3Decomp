@@ -42,8 +42,8 @@ def files():
     # pipeline). The SDL/users-window back ends (gs_gl, gs_gpu, gs_draw, snd_*, ui*.cpp, net*, mods*,
     # a11y) are cut: plat_stub.c and the stop-stubs stand in for their entry points.
     top = [f for f in sorted((ROOT / "port/src").glob("*.c")) if f.name not in SKIP and f.name[:4] != "bt3_"]
-    gsnames = {"gs_sony.c", "gs_core.c", "gs_vu1.c", "menu_text.c", "menu_labels.c", "menu_translation.c",
-               "namefont.c", "ui_text_extract.c", "ui_text_translate.c"}
+    gsnames = {"gs_sony.c", "gs_core.c", "gs_vu1.c", "menu_text.c", "menu_labels.c",
+               "menu_translation.c", "namefont.c", "ui_text_extract.c", "ui_text_translate.c"}
     gs = [ROOT / "port/src/gs" / n for n in sorted(gsnames)]
     return up + vu0 + top + gs
 
@@ -63,7 +63,8 @@ def main(argv):
             # the soft-compiled file calls the integer-ABI wrappers in plat_libm.o (its own float unit)
             extra = ["-include", "vu0_names.h", "-DREF_VU0_EXTERN_ARITH", "-include", "port_libm.h"]
         o, err = ps3.compile_one(f, route="newlib" if f.parent.name == "newlib_libm" else "port", extra_cpp=extra,
-                                 hard_float=(f.name in ("gs_core.c",)))
+                                 hard_float=(f.name in ("gs_core.c",)),
+                                 altivec=(f.name in ("gs_core.c",)))
         if err:
             print("FAILED", f.name, err[:400])
             failed.append(f.name)

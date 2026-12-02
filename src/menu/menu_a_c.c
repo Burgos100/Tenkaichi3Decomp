@@ -30,6 +30,15 @@ extern int Ui_QuitAsk(void);
 
 /* Counts an idle frame; at the limit leaves with result 1 (attract demo set up) or 2 (opening movie). */
 void Title_Idle(s32 *result) {
+#if defined(PORT_PS3)
+    /* test_title_hold: a profiling run stays on the menu past the idle timeout. */
+    {
+        extern int Port_Setting(const char *name, int def);
+        if (Port_Setting("test_title_hold", 0)) {
+            return;
+        }
+    }
+#endif
     if (++gTitle->idle > TITLE_IDLE_FRAMES) {
         gTitle->idle = 0;
         TITLE_LEAVE();
@@ -48,48 +57,20 @@ void Title_Idle(s32 *result) {
     }
 }
 
-#if defined(PORT_PS3)
-#define TT_RES(n) \
-    res = (MTexRes *)MPACK_AT(gTitle->res, n); \
-    { \
-        extern void Port_StageTraceInt(const char *what, long value); \
-        extern void Port_StageTracePtr(const char *what, const void *ptr); \
-        Port_StageTraceInt("TT_RES: n", (n)); \
-        Port_StageTracePtr("TT_RES: ptr", res); \
-    } \
-    Res_RelocateOffsets(&res, res, res); \
-    { \
-        extern void Port_StageTraceInt(const char *what, long value); \
-        Port_StageTraceInt("TT_RES: done", (n)); \
-    }
-#else
 #define TT_RES(n) \
     res = (MTexRes *)MPACK_AT(gTitle->res, n); \
     Res_RelocateOffsets(&res, res, res)
-#endif
 
 /* Loads and unpacks the screen (section `section` of archive 1) and starts the dialog and card modules. */
 void Title_Init(s32 section) {
     MTexRes *res = NULL;
 
-#if defined(PORT_PS3)
-    {
-        extern void Port_StageTrace(const char *what);
-        Port_StageTrace("Title_Init: enter");
-    }
-#endif
     if (gMenuArc1 == NULL) {
         gMenuArc1 = File_LoadSync(gProgress->baseFile + 1, NULL, 0);
         #if defined(PORT_PS3)
         File_FixPackTable(gMenuArc1);
         #endif
     }
-#if defined(PORT_PS3)
-    {
-        extern void Port_StageTrace(const char *what);
-        Port_StageTrace("Title_Init: arc1");
-    }
-#endif
     /* PORT_PS3: the build uses 8-byte pointers for the game's structures, so sizeof(Title) is larger than the
        PS2's 0xD0. Allocating the PS2 size made tex[21..25]/logo land in the decoded pack buffer and corrupt its
        section table. */
@@ -97,19 +78,6 @@ void Title_Init(s32 section) {
     memset(gTitle, 0, sizeof(Title));
     gTitle->pack = (u32 *)MPACK_AT(gMenuArc1, section);
     gTitle->res = Sprite_Unpack(gTitle->pack, NULL, NULL);
-#if defined(PORT_PS3)
-    {
-        extern void Port_StageTrace(const char *what);
-        extern void Port_StageTraceInt(const char *what, long value);
-        extern void Port_StageTracePtr(const char *what, const void *ptr);
-        Port_StageTrace("Title_Init: unpacked");
-        Port_StageTraceInt("Title_Init: sizeof", (long)sizeof(Title));
-        Port_StageTracePtr("Title_Init: gTitle", gTitle);
-        Port_StageTracePtr("Title_Init: res", gTitle->res);
-        Port_StageTraceInt("Title_Init: res w0", gTitle->res != NULL ? (long)((u32 *)gTitle->res)[0] : -1);
-        Port_StageTraceInt("Title_Init: res w1", gTitle->res != NULL ? (long)((u32 *)gTitle->res)[1] : -1);
-    }
-#endif
     TT_RES(1);
     gTitle->bg = res;
     TT_RES(2);
@@ -146,40 +114,10 @@ void Title_Init(s32 section) {
     gTitle->tex[0] = MTEX(res, 0);
     gTitle->tex[1] = MTEX(res, 1);
     gTitle->tex[2] = MTEX(res, 2);
-#if defined(PORT_PS3)
-    {
-        extern void Port_StageTrace(const char *what);
-        Port_StageTrace("Title_Init: flash create");
-    }
-#endif
     Flash_Create(&gTitle->flash[0], MPACK_AT(gTitle->res, 11), gTitle->tex);
-#if defined(PORT_PS3)
-    {
-        extern void Port_StageTrace(const char *what);
-        Port_StageTrace("Title_Init: flash play");
-    }
-#endif
     Flash_Play(&gTitle->flash[0], 1);
-#if defined(PORT_PS3)
-    {
-        extern void Port_StageTrace(const char *what);
-        Port_StageTrace("Title_Init: dialog init");
-    }
-#endif
     Dialog_Init(MPACK_AT(gTitle->res, 12), NULL, 0);
-#if defined(PORT_PS3)
-    {
-        extern void Port_StageTrace(const char *what);
-        Port_StageTrace("Title_Init: mcflow init");
-    }
-#endif
     McFlow_Init(1);
-#if defined(PORT_PS3)
-    {
-        extern void Port_StageTrace(const char *what);
-        Port_StageTrace("Title_Init: dialog+mcflow done");
-    }
-#endif
     if (gProgress->flags & MPROG_SAVE_LOADED) {
         gTitle->itemCount = 2;
         gTitle->cursor = 1;
@@ -216,19 +154,6 @@ void Title_Draw(void) {
     char name[64];
     s32 i;
     MFlash *flash;
-
-#if defined(PORT_PS3)
-    {
-        static int sBgTrace;
-        extern void Port_StageTraceInt(const char *what, long value);
-        extern void Port_StageTracePtr(const char *what, const void *ptr);
-        if (sBgTrace < 4) {
-            Port_StageTracePtr("Title_Draw: bg", gTitle->bg);
-            Port_StageTraceInt("Title_Draw: bg tex", gTitle->bg != NULL ? (long)((MTexRes *)gTitle->bg)->tex : -1);
-            sBgTrace++;
-        }
-    }
-#endif
 
 #ifdef PORT
     Port_MenuPage(1); /* widescreen menus: this screen's page (PORT_MENU_SCREEN in port/src/gs_marker.c), its backdrop filling the width */
@@ -312,10 +237,12 @@ void Title_OnCardCancel(void) {
     Title_ClipGoto(0, 2, "fl_on_start");
 }
 
-#if defined(PORT_PS3)
 /* The PS3 test harness has no player: src/sys/game_pad.c pulses the button this returns (Start to skip the
    intro, Cross for the menu and the choice) so the title advances by itself. */
+#if defined(PORT_PS3)
 u32 Port_TitleAutoButtons(void) {
+    static int sHold = -1;
+
     if (gTitle == NULL) {
         return 0;
     }
@@ -330,6 +257,14 @@ u32 Port_TitleAutoButtons(void) {
     case 1:
         return PADG_START;
     case 2:
+        /* test_title_hold: a profiling run stays on the New Game / Continue menu instead of taking it. */
+        if (sHold < 0) {
+            extern int Port_Setting(const char *name, int def);
+            sHold = Port_Setting("test_title_hold", 0);
+        }
+        if (sHold) {
+            return 0;
+        }
         /* The menu opens on New Game; step down to Continue (cursor 1) and take it, as the test flow wants. */
         if (gTitle->cursor == 0) {
             return PADG_DOWN;
@@ -352,12 +287,6 @@ void Title_Input(s32 *result) {
             Flash_GotoLabel(&gTitle->flash[0], "fl_skip", 1);
             gTitle->state = 1;
             Snd_PlaySe(1, 1);
-#if defined(PORT_PS3)
-            {
-                extern void Port_StageTrace(const char *what);
-                Port_StageTrace("Title_Input: skip intro");
-            }
-#endif
             return;
         }
     }
@@ -384,12 +313,6 @@ void Title_Input(s32 *result) {
             gTitle->state = 2;
             Voice_PlayWithSubtitle(NULL, TITLE_VOICE_BASE, gTitle->voice + 6);
             Snd_PlaySe(2, 0x38);
-#if defined(PORT_PS3)
-            {
-                extern void Port_StageTrace(const char *what);
-                Port_StageTrace("Title_Input: menu in");
-            }
-#endif
         } else {
             Title_Idle(result);
         }
@@ -427,14 +350,6 @@ void Title_Input(s32 *result) {
         } else if (gPad[0].gamePressed & 0x200) {
             gTitle->idle = 0;
             Title_ClipGoto(0, 2, "fl_ok");
-#if defined(PORT_PS3)
-            {
-                extern void Port_StageTrace(const char *what);
-                extern void Port_StageTraceInt(const char *what, long value);
-                Port_StageTrace("Title_Input: confirm");
-                Port_StageTraceInt("Title_Input: cursor", gTitle->cursor);
-            }
-#endif
             switch (gTitle->cursor) {
             case 0:
                 McFlow_Start(3);
@@ -464,17 +379,8 @@ extern int Port_NetFixedStart(void); /* port/src/gs/net.c */
 s32 Title_Run(s32 section) {
     s32 result = 1;
     s32 wait = 0;
-#if defined(PORT_PS3)
-    s32 traceFrames = 0;
-#endif
 
     Title_Init(section);
-#if defined(PORT_PS3)
-    {
-        extern void Port_StageTrace(const char *what);
-        Port_StageTrace("Title_Run: init done");
-    }
-#endif
     ColorFade_StartIn(0, 0, 0, 0x14);
 #ifdef PORT
     /* A setting of the PC version (F1, UI): the copyright page, a still held for 300 frames that no button
@@ -497,13 +403,6 @@ s32 Title_Run(s32 section) {
 #endif
         ColorFade_Draw();
         Gfx_EndFrame(1);
-#if defined(PORT_PS3)
-        if (traceFrames < 4) {
-            extern void Port_StageTraceInt(const char *what, long value);
-            Port_StageTraceInt("Title_Run: fade loop frame", traceFrames);
-            traceFrames++;
-        }
-#endif
         Dma_Flush();
         File_Stub264D90();
         if (gProgress->flags & MPROG_FREEZE) {
@@ -538,13 +437,6 @@ s32 Title_Run(s32 section) {
         gTitle->mcState = McFlow_Update();
         ColorFade_Draw();
         Gfx_EndFrame(1);
-#if defined(PORT_PS3)
-        if (traceFrames < 8) {
-            extern void Port_StageTraceInt(const char *what, long value);
-            Port_StageTraceInt("Title_Run: main loop frame", traceFrames);
-            traceFrames++;
-        }
-#endif
         Dma_Flush();
         File_Stub264D90();
         if (gProgress->flags & MPROG_FREEZE) {

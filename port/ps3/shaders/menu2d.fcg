@@ -1,0 +1,19 @@
+/*
+ * The menu 2D fragment program.
+ *
+ * Every draw samples an A8R8G8B8 texture. Paletted menu textures are expanded on
+ * upload, so the fragment program has no branches and exactly one texture fetch:
+ * the RSX's dynamic branching and dependent palette reads were costing seconds per
+ * frame on hardware. Solid draws bind a 1x1 white texture and carry their colour
+ * in the vertex colour, so the same program covers every primitive.
+ */
+void main(float2 in_uv : TEXCOORD0,
+          float4 in_col : COLOR,
+          float4 in_info : TEXCOORD1,
+          out float4 out_col : COLOR,
+          uniform sampler2D tex : TEXUNIT0)
+{
+    /* in_info carries the GS modulation factor (colour / 128) unclamped, so a 0xFF
+       vertex colour can overdrive a 0x80 palette entry to white. */
+    out_col = tex2D(tex, in_uv) * in_col * in_info;
+}

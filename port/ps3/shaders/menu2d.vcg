@@ -1,0 +1,27 @@
+/*
+ * The menu 2D vertex program: positions arrive in pixels (top-left origin) and are
+ * mapped to clip space with one uniform, so the same program draws into the 512x448
+ * target and into the display's picture rectangle.
+ *
+ * in_info carries per-primitive shader parameters as a flat interpolator (all three
+ * vertices of a primitive use the same value): (texture width, texture height,
+ * palette row, mode). This keeps the fragment program's instruction stream static,
+ * which matters because the RSX fragment constants live inside the instructions.
+ */
+void main(float2 in_pos : POSITION,
+          float2 in_uv : TEXCOORD0,
+          float4 in_col : COLOR,
+          float4 in_info : TEXCOORD1,
+          out float4 out_pos : POSITION,
+          out float2 out_uv : TEXCOORD0,
+          out float4 out_col : COLOR,
+          out float4 out_info : TEXCOORD1,
+          uniform float4 xform)
+{
+    out_pos = float4(in_pos.x * xform.x + xform.z,
+                     in_pos.y * xform.y + xform.w,
+                     0.0, 1.0);
+    out_uv = in_uv;
+    out_col = in_col;
+    out_info = in_info;
+}

@@ -90,22 +90,25 @@ int sceMpegIsEnd(void *mp) {
 }
 
 /* One picture into `rgb`: `blocks` 16 x 16 RGBA blocks of 0x400 bytes, columns first (the order the game's upload
-   chain expects); alpha 0x80. */
+   chain expects); alpha 0x80. On the PS3 the picture is not rearranged: the presenter reads the decoder's linear
+   frame (sceMpegFrameRGBA) instead, so no 896-block copy and no upload into the software GS. */
 int sceMpegGetPicture(void *mp, void *rgb, int blocks) {
+#if !defined(PORT_PS3)
     uint8_t *out = rgb;
     int cols = MOVIE_W / 16, rows = MOVIE_H / 16, i, j, y, x;
+#endif
 
     (void)mp;
     if (!sStarted) {
         movie_start();
     }
 #if defined(PORT_PS3)
-    if (sPicCount < 3) { Port_StageTraceInt("sceMpegGetPicture: call", sPicCount); }
+    if (sPicCount < 40) { Port_StageTraceInt("sceMpegGetPicture: call", sPicCount); }
 #endif
     {
         int nextOk = sMovie != NULL ? Mpeg2_Next(sMovie, sFrame) : 0;
 #if defined(PORT_PS3)
-        if (sPicCount < 3) {
+        if (sPicCount < 40) {
             Port_StageTraceInt("sceMpegGetPicture: next", nextOk);
             Port_StageTraceInt("sceMpegGetPicture: width", sMovie != NULL ? Mpeg2_Width(sMovie) : 0);
             Port_StageTraceInt("sceMpegGetPicture: height", sMovie != NULL ? Mpeg2_Height(sMovie) : 0);
@@ -117,6 +120,11 @@ int sceMpegGetPicture(void *mp, void *rgb, int blocks) {
             return -1;
         }
     }
+#if defined(PORT_PS3)
+    (void)rgb;
+    (void)blocks;
+    return 0;
+#else
     for (i = 0; i < cols; i++) {
         for (j = 0; j < rows && i * rows + j < blocks; j++) {
             uint8_t *b = out + (size_t)(i * rows + j) * 0x400;
@@ -132,4 +140,12 @@ int sceMpegGetPicture(void *mp, void *rgb, int blocks) {
         }
     }
     return 0;
+#endif
 }
+
+#if defined(PORT_PS3)
+/* The last decoded picture in linear R, G, B, A order (alpha 255), 512 x 448; NULL when no movie is open. */
+const uint8_t *sceMpegFrameRGBA(void) {
+    return sMovie != NULL ? sFrame : NULL;
+}
+#endif

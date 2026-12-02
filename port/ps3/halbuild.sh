@@ -25,6 +25,8 @@ echo "== ps3audio"
 ppu-gcc $FLAGS -msoft-float port/ps3/ps3audio.c -o port/build/ps3/ps3audio.o
 echo "== ps3compat"
 ppu-gcc $FLAGS -msoft-float port/ps3/ps3compat.c -o port/build/ps3/ps3compat.o
+echo "== gs_rsx2d (hard float: librsx uses the hard-float ABI)"
+ppu-gcc $FLAGS -mhard-float port/ps3/gs_rsx2d.c -o port/build/ps3/gs_rsx2d.o
 echo "== ps3memory"
 ppu-gcc $FLAGS -msoft-float -DPORT_PS3 -I. port/ps3/ps3memory.c -o port/build/ps3/ps3memory.o
 ls -la port/build/ps3/*.o | grep -E 'ps3time|ps3pad|main_ps3|plat_stub|plat_libm|ps3softint|ps3audio'

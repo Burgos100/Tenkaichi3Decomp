@@ -8,6 +8,7 @@
 #include "sys/heap.h"
 #include "sys/dma.h"
 #include "sys/gfx.h"
+#include "sys/vram_slots.h"
 #ifdef PORT
 /* (whole numbers across: the game's code passes floats in other registers than the port's C does) */
 extern int Port_MenuClipPart(const char *name, int x, int top); /* port/src/gs_marker.c: widescreen menus */
@@ -34,17 +35,17 @@ static int gPortSpriteExact;   /* FlashDraw_PutSprite takes the u of its quad as
 extern int Port_MenuFeather(const char *name, int top, int *width);
 extern int Port_MenuPart(int part);
 #endif
-#include "sys/gfxm_b_b.h"
 #if defined(PORT_PS3)
+#include "sys/gfxm_b_b.h"
 #include "../../port/src/port_addr.h"
 #endif
 
+#if defined(PORT_PS3)
 extern void *memcpy(void *dst, const void *src, u32 size);
 extern void *memset(void *dst, s32 c, u32 n);
 extern s32 strcmp(const char *a, const char *b);
 extern u32 strlen(const char *s);
 extern s32 atoi(const char *s);
-#if defined(PORT_PS3)
 static u32 sDbgAdv, sDbgShapeDraw, sDbgQuadDraw, sDbgQuadSkipA, sDbgQuadSkipTex;
 #endif
 
@@ -110,6 +111,9 @@ void FlashTl_RunFrame(FlashTl *tl, u8 *frame) {
     u16 size;
     u16 code;
     s32 ofs;
+#if defined(PORT_PS3)
+    u32 runaway = 0;
+#endif
 
     ofs = 0;
     size = 0;
@@ -132,6 +136,11 @@ void FlashTl_RunFrame(FlashTl *tl, u8 *frame) {
     do {
         code = Flash_ReadU16(frame + ofs);
         ofs += 2;
+#if defined(PORT_PS3)
+        if (++runaway > 4096) {
+            break;
+        }
+#endif
         switch (code) {
         case 4:
             FlashTl_TagPlace(tl, frame, &ofs);
@@ -377,10 +386,6 @@ void FlashTl_TagActions(FlashTl *tl, u8 *data, s32 *ofs) {
             Flash_ReadString(url, data, ofs);
             Flash_ReadString(arg, data, ofs);
             if (strcmp(url, "pad") == 0) {
-#if defined(PORT_PS3)
-                { extern void Port_StageTraceInt(const char *what, long value);
-                  Port_StageTraceInt(strcmp(arg, "true") == 0 ? "FlashTl: pad true at" : "FlashTl: pad false at", tl->frame); }
-#endif
                 if (strcmp(arg, "true") == 0) {
                     tl->owner->flags |= FLASH_PAD;
                 } else if (strcmp(arg, "false") == 0) {
@@ -833,39 +838,31 @@ u64 FlashDraw_UploadTex(FlashTex *tex, s32 index, s32 tbp) {
                     GIF_EOP | 1, 0x10000000, GIF_REG_AD, 0, 0, 0, 0x50, 0 };
     TexEntry *clut = (TexEntry *)((index << 6) + (u32)tex);
     TexEntry *pix;
+    s32 palIndex = index;
     s64 base = tbp;
+    s64 cbp = (s64)tbp;
     u64 tex0;
     u64 bitblt;
-#if defined(PORT_PS3)
-    {
-        static u32 dn;
-        if (dn < 8) {
-            char b[256];
-            u32 *pw;
-            snprintf(b, sizeof(b), "FLASHUPL %u idx=%d tbp=%x pixSize=%x pixOfs=%x pixBlt=%x pix=%08x",
-                     (unsigned)dn, (int)index, (unsigned)tbp, (unsigned)clut->pixSize, (unsigned)clut->pixOfs,
-                     (unsigned)clut->pixBlt, (unsigned)clut->pix);
-            { extern void Port_StageTrace(const char *what); Port_StageTrace(b); }
-            pw = clut->pix != 0 ? (u32 *)Port_Ptr(clut->pix) : NULL;
-            if (pw != NULL) {
-                snprintf(b, sizeof(b), "FLASHUPL pix words %08x %08x %08x %08x | clutSize=%x clut=%08x w %08x %08x %08x %08x",
-                         (unsigned)pw[0], (unsigned)pw[1], (unsigned)pw[2], (unsigned)pw[3],
-                         (unsigned)clut->clutSize, (unsigned)clut->clut,
-                         clut->clut ? (unsigned)((u32 *)Port_Ptr(clut->clut))[0] : 0u,
-                         clut->clut ? (unsigned)((u32 *)Port_Ptr(clut->clut))[1] : 0u,
-                         clut->clut ? (unsigned)((u32 *)Port_Ptr(clut->clut))[2] : 0u,
-                         clut->clut ? (unsigned)((u32 *)Port_Ptr(clut->clut))[3] : 0u);
-                { extern void Port_StageTrace(const char *what); Port_StageTrace(b); }
-            }
-            dn++;
-        }
-    }
-#endif
-
     if (clut->pixSize == 0) {
         index = 0;
     }
     pix = (TexEntry *)((index << 6) + (u32)tex);
+#if defined(PORT_PS3)
+    /* A static texture gets its own block so the renderer's upload cache can skip its copy every frame. */
+    {
+        s32 slot = VramSlot_Pixels(0, (u32)tex, index, pix->tbpStep);
+        if (slot >= 0) {
+            s32 pal = VramSlot_Palette(0, (u32)tex, palIndex);
+            base = slot;
+            /* A full palette pool falls back to the scratch palette, never to a page a pixel slot lives in. */
+            cbp = pal >= 0 ? pal : (s64)tbp + pix->tbpStep + 0x40;
+        } else {
+            cbp = (s64)tbp + pix->tbpStep + 0x40;
+        }
+    }
+#else
+    cbp = (s64)tbp + pix->tbpStep + 0x40;
+#endif
     bitblt = (base << 32) | ((u64)pix->pixBlt << 48);
     pkt[8] = (u32)bitblt;
     pkt[9] = (u32)(bitblt >> 32);
@@ -875,9 +872,7 @@ u64 FlashDraw_UploadTex(FlashTex *tex, s32 index, s32 tbp) {
 #else
     Dma_AddRef(Port_Ptr(pix->pix), pix->pixSize);
 #endif
-    tbp += pix->tbpStep;
-    tbp += 0x40;
-    bitblt = ((s64)tbp << 32) | ((u64)clut->clutBlt << 48);
+    bitblt = (cbp << 32) | ((u64)clut->clutBlt << 48);
     pkt[8] = (u32)bitblt;
     pkt[9] = (u32)(bitblt >> 32);
     Dma_AddData(pkt, sizeof(pkt));
@@ -887,7 +882,7 @@ u64 FlashDraw_UploadTex(FlashTex *tex, s32 index, s32 tbp) {
     Dma_AddRef(Port_Ptr(clut->clut), clut->clutSize);
 #endif
     tex0 = pix->tex0;
-    tex0 |= (s64)tbp << 37;
+    tex0 |= cbp << 37;
     tex0 |= base;
     tex0 |= 1LL << 34;
     return tex0;
@@ -1757,18 +1752,6 @@ void FlashShape_Draw(FlashShape *shape, FlashProp *prop, Flash *flash) {
     sDbgShapeDraw++;
 #endif
     count = Flash_ReadU16(data + 8);
-#if defined(PORT_PS3)
-    {
-        static u32 sd;
-        if (sd < 6) {
-            char b[160];
-            snprintf(b, sizeof(b), "FSHAPE id=%u count=%u tex=%p data=%p", (unsigned)shape->id, (unsigned)count,
-                     (void *)flash->tex, (void *)data);
-            { extern void Port_StageTrace(const char *what); Port_StageTrace(b); }
-        }
-        sd++;
-    }
-#endif
     for (i = 0; i < count; i++) {
         FlashQuad *pm = &quad;
         u8 *r = data + 10 + i * sizeof(rec);
@@ -1983,13 +1966,11 @@ void FlashClipList_FindRef(FlashClipList *list, char *parent, char *name, FlashR
     FlashClip *clip;
 
     memset(out, 0, sizeof(FlashRef));
-#if defined(PORT_PS3)
     if (list == NULL || (list->items == NULL && list->count != 0)) {
         /* A movie whose sprite list could not be built: report "no such clip" instead of walking a NULL array. */
         out->index = -1;
         return;
     }
-#endif
     if (parent != NULL) {
         clip = list->items;
         for (i = 0; i < list->count; i++, clip++) {

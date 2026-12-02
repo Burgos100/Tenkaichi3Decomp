@@ -12,11 +12,8 @@ extern void *memset(void *dst, s32 c, u32 n);
 extern void *memcpy(void *dst, const void *src, u32 n);
 
 #if defined(PORT_PS3)
-extern void Port_StageTrace(const char *what);
-extern void Port_StageTracePtr(const char *what, const void *ptr);
-extern void Port_StageTraceInt(const char *what, long value);
-extern void Gs_Ps3PresentPage(unsigned page);
-extern u64 Port_TimerNowUs(void);
+extern const u8 *sceMpegFrameRGBA(void);
+extern void Port_Ps3VideoPresent(const u32 *xrgb, u32 width, u32 height);
 #endif
 
 /* libmpeg */
@@ -213,21 +210,12 @@ void Movie_Open(char *pss, char *adx) {
     Movie *m;
     MovieBuf *buf;
     s32 i;
-#if defined(PORT_PS3)
-    Port_StageTrace("Movie_Open: enter");
-#endif
 
     do {
         adxf = ADXF_Open(pss, NULL);
     } while (adxf == NULL);
-#if defined(PORT_PS3)
-    Port_StageTracePtr("Movie_Open: adxf", adxf);
-#endif
     Adx_PlayFilePaused(ADX_CH_BGM, adx, 0x40, 0);
     gMovie = Heap_Alloc(sizeof(Movie), 0x20, 0, 2);
-#if defined(PORT_PS3)
-    Port_StageTracePtr("Movie_Open: struct", gMovie);
-#endif
     memset(gMovie, 0, sizeof(Movie));
     m = gMovie;
     m->adxf = adxf;
@@ -244,13 +232,6 @@ void Movie_Open(char *pss, char *adx) {
     for (i = 0, buf = m->buf; i < MOVIE_BUF_COUNT; i++, buf++) {
         buf->data = Heap_Alloc(MOVIE_BUF_SIZE, 0x40, 0, 2);
     }
-#if defined(PORT_PS3)
-    Port_StageTracePtr("Movie_Open: rgb", m->rgb);
-    Port_StageTracePtr("Movie_Open: tags0", m->tags[0]);
-    Port_StageTracePtr("Movie_Open: work", m->work);
-    Port_StageTracePtr("Movie_Open: es", m->es);
-    Port_StageTracePtr("Movie_Open: buf0", m->buf[0].data);
-#endif
     sceMpegCreate(&m->mpeg, m->work, m->workSize);
     sceMpegAddStrCallback(&m->mpeg, SCE_MPEG_STR_M2V, 0, (sceMpegCallback)Movie_CbVideoData, NULL);
     sceMpegAddCallback(&m->mpeg, SCE_MPEG_CB_NODATA, Movie_CbNoData, NULL);
@@ -258,9 +239,6 @@ void Movie_Open(char *pss, char *adx) {
     sceMpegAddCallback(&m->mpeg, SCE_MPEG_CB_ERROR, Movie_CbError, NULL);
     MovieTag_BuildImage(m->tags[0], m->rgb, 0, 0, MOVIE_WIDTH, MOVIE_HEIGHT);
     MovieTag_BuildImage(m->tags[1], m->rgb, 0, MOVIE_HEIGHT, MOVIE_WIDTH, MOVIE_HEIGHT);
-#if defined(PORT_PS3)
-    Port_StageTrace("Movie_Open: done");
-#endif
 }
 
 /* Stops the sound, deletes the decoder, closes the file and frees everything Movie_Open allocated. */
@@ -312,6 +290,61 @@ void Movie_PlayEnding(void) {
     Movie_Close();
 }
 
+#if defined(PORT_PS3)
+/* Shows the decoder's linear picture through the RSX presenter, with the game's fade over it. The GS never sees
+   the movie on the PS3: no 16 x 16 block rearrangement, no 896-block upload, no read-back and de-swizzle. */
+static void Movie_PresentFrame(void) {
+    static u32 xrgb[MOVIE_WIDTH * MOVIE_HEIGHT] __attribute__((aligned(64)));
+    const u8 *rgba = sceMpegFrameRGBA();
+    const Fade *fade = &gFade[0];
+    u32 i, n = MOVIE_WIDTH * MOVIE_HEIGHT;
+    int a = 0, fr = 0, fg = 0, fb = 0;
+
+    if (Fade_IsActive(0)) {
+        a = (int)fade->color[3];
+        if (a < 0) { a = 0; }
+        if (a > 128) { a = 128; }
+        fr = (int)fade->color[0];
+        fg = (int)fade->color[1];
+        fb = (int)fade->color[2];
+    }
+    if (rgba == NULL) {
+        /* The decoder has no picture left (the end block): show the fade's colour over black rather than
+           leaving the last presented picture on the screen. */
+        u32 c = 0xFF000000u;
+
+        if (a != 0) {
+            c |= ((u32)(((u32)fr * (u32)a + 64) >> 7) << 16) | ((u32)(((u32)fg * (u32)a + 64) >> 7) << 8) |
+                 (u32)(((u32)fb * (u32)a + 64) >> 7);
+        }
+        for (i = 0; i < n; i++) {
+            xrgb[i] = c;
+        }
+        Port_Ps3VideoPresent(xrgb, MOVIE_WIDTH, MOVIE_HEIGHT);
+        return;
+    }
+    if (a == 0) {
+        for (i = 0; i < n; i++) {
+            const u8 *p = rgba + i * 4;
+
+            xrgb[i] = 0xFF000000u | ((u32)p[0] << 16) | ((u32)p[1] << 8) | p[2];
+        }
+    } else {
+        int keep = 128 - a;
+
+        for (i = 0; i < n; i++) {
+            const u8 *p = rgba + i * 4;
+            u32 r = ((u32)p[0] * keep + (u32)fr * a + 64) >> 7;
+            u32 g = ((u32)p[1] * keep + (u32)fg * a + 64) >> 7;
+            u32 b = ((u32)p[2] * keep + (u32)fb * a + 64) >> 7;
+
+            xrgb[i] = 0xFF000000u | (r << 16) | (g << 8) | b;
+        }
+    }
+    Port_Ps3VideoPresent(xrgb, MOVIE_WIDTH, MOVIE_HEIGHT);
+}
+#endif
+
 /* The player's frame loop: decodes and shows one picture per frame until the stream ends or START skips it. */
 void Movie_Run(void) {
     Movie *m;
@@ -320,9 +353,7 @@ void Movie_Run(void) {
     s32 skip = 0;
 #if defined(PORT_PS3)
     s32 traceFrame = 0;
-    u64 movieStartUs;
-    u64 movieNextUs;
-    Port_StageTrace("Movie_Run: begin");
+    s32 skipAt = -1;
 #endif
 
     gMovieRunCount++;
@@ -339,15 +370,9 @@ void Movie_Run(void) {
     Movie_FillBufs();
     sceGsSyncV(0);
     Timer_Start(0);
-#if defined(PORT_PS3)
-    movieStartUs = Port_TimerNowUs();
-#endif
     m->audioOn = 1;
     Adx_Resume(ADX_CH_BGM);
     while (!sceMpegIsEnd(mp)) {
-#if defined(PORT_PS3)
-        if ((traceFrame % 30) == 0) { Port_StageTraceInt("Movie_Run: frame", traceFrame); }
-#endif
         Timer_Reset(0);
         Gfx_BeginFrame();
         Pad_Update();
@@ -363,12 +388,20 @@ void Movie_Run(void) {
             skip = 1;
         }
 #if defined(PORT_PS3)
-        if (traceFrame == 0) { Port_StageTrace("Movie_Run: first GetPicture"); }
+        /* test_movie_skip: an emulator run without a pad can exercise the fade-out and the return to the menu. */
+        if (!skip && skipAt != 0) {
+            if (skipAt < 0) {
+                extern int Port_Setting(const char *name, int def);
+                skipAt = Port_Setting("test_movie_skip", 0);
+            }
+            if (skipAt > 0 && traceFrame >= skipAt) {
+                Fade_Start(0, FADE_OUT, 0.5f);
+                skip = 1;
+            }
+        }
 #endif
         sceMpegGetPicture(mp, m->rgb, MOVIE_MB_COUNT);
-#if defined(PORT_PS3)
-        if (traceFrame == 0) { Port_StageTrace("Movie_Run: first GetPicture done"); }
-#endif
+#if !defined(PORT_PS3)
         sceGsSyncPath(0, 0);
         {
             u32 *tag = gGfx.field ? m->tags[0] : m->tags[1];
@@ -376,13 +409,8 @@ void Movie_Run(void) {
             MovieTag_Send(tag);
             sceGsSyncPath(0, 0);
             Dma_Flush();
-#if defined(PORT_PS3)
-            /* The upload ran on the GIF channel, not in a VIF1 list, so chain_end has not shown it: show the page
-               it wrote now. tags[0] writes at y = 0 (page 0), tags[1] at y = 448 (page 112). */
-            Gs_Ps3PresentPage(tag == m->tags[0] ? 0 : 112);
-            if (traceFrame == 0) { Port_StageTrace("Movie_Run: first present done"); }
-#endif
         }
+#endif
         do {
             if (!(Timer_GetFrames(0) < MOVIE_FRAME_FIELDS)) {
                 break;
@@ -392,24 +420,32 @@ void Movie_Run(void) {
             }
         } while (Movie_FindBuf(0) != NULL);
 #if defined(PORT_PS3)
-        if (traceFrame == 0) { Port_StageTrace("Movie_Run: first pacing done"); }
-#endif
-        Gfx_EndFrame(2);
-#if defined(PORT_PS3)
-        if (traceFrame == 0) { Port_StageTrace("Movie_Run: first EndFrame done"); }
-        /* The PSS runs at 30 pictures a second (the two blanks Gfx_EndFrame asks for), but this port's blanks
-           do not wait, so keep the pictures on that clock here: the sound, which plays in real time, is the
-           reference the player follows. A picture slower than its slot is shown at once (the clock catches up). */
-        movieNextUs = movieStartUs + (u64)(traceFrame + 1) * 33333ull;
-        while (Port_TimerNowUs() < movieNextUs) {
-        }
+        /* One present per picture, after the fade has been applied. The two blanks keep the pictures on the
+           PSS's 30-a-second clock (the sound plays in real time). */
+        Movie_PresentFrame();
+        Vsync_Wait(2);
+        gGfx.frame++;
+        gGfx.field = gGfx.field == 0;
         traceFrame++;
+#else
+        Gfx_EndFrame(2);
 #endif
     }
-#if defined(PORT_PS3)
-    Port_StageTraceInt("Movie_Run: end, frames", traceFrame);
-#endif
     Adx_Stop(ADX_CH_BGM);
+#if defined(PORT_PS3)
+    /* One black picture over the last one, then the swap/clear the menu's first frame expects. The slot's colour
+       is one ramp step behind (FadeSlot_Update computes it before stepping), so take the step the 0-second fade
+       already made; otherwise this present still shows the last picture at alpha 0. */
+    Fade_Start(0, FADE_OUT, 0.0f);
+    FadeSlot_Update(&gFade[0]);
+    Gfx_BeginFrame();
+    Movie_PresentFrame();
+    Fade_Reset(0);
+    Vsync_Wait(1);
+    gGfx.frame++;
+    gGfx.field = gGfx.field == 0;
+    sceGsSwapDBuff(&gGfx.db, gGfx.frame);
+#else
     Fade_Start(0, FADE_OUT, 0.0f);
     Gfx_BeginFrame();
     Dma_Flush();
@@ -418,6 +454,7 @@ void Movie_Run(void) {
     Dma_Flush();
     Gfx_EndFrame(1);
     Fade_Reset(0);
+#endif
 }
 
 /* libmpeg stream callback: appends demuxed video data to the ring buffer; returns 0 when it does not fit. */
