@@ -2063,26 +2063,61 @@ int MenuLabels_ComposeTexts(const char *dataDir, const char *const *texts, int c
 }
 
 void MenuLabels_ItemPixels(const unsigned char *pic, const unsigned char *table, unsigned char *out) {
+    /* One picture has a few hundred distinct colours, not 16,384; remembering their nearest palette entry turns the
+       256-colour search per pixel into a lookup.  The cache is per call because the table changes with the sheet. */
+    enum { CACHE = 4096 };
+    static uint32_t cacheKey[CACHE], cacheGen[CACHE];
+    static unsigned char cacheVal[CACHE];
+    static uint32_t gen;
     int i, j;
+    int firstClear = -1;
 
+    gen++;
+    if (gen == 0) {
+        memset(cacheGen, 0, sizeof(cacheGen));
+        gen = 1;
+    }
+    for (j = 0; j < 256; j++) {
+        if (table[j * 4 + 3] == 0) {
+            firstClear = j;
+            break;
+        }
+    }
     for (i = 0; i < SHEET_W * 32; i++) {
         const unsigned char *p = pic + i * 4;
-        long pa = ((long)p[3] * 128 + 127) / 255; /* (the picture's alpha is 0..255, the table's the PS2's, 0x80 = opaque) */
-        int best = 0;
-        long bestD = -1;
-        for (j = 0; j < 256; j++) { /* the nearest of the table's colours, alpha first (the transparent ones match by it alone) */
-            const unsigned char *q = table + j * 4;
-            long da = pa - q[3], d = da * da * 16;
-            if (pa > 0 && q[3] > 0) {
-                long dr = (long)p[0] - q[0], dg = (long)p[1] - q[1], db = (long)p[2] - q[2];
-                d += (dr * dr + dg * dg + db * db) * (pa < q[3] ? pa : q[3]) / 128;
-            }
-            if (bestD < 0 || d < bestD) {
-                bestD = d;
-                best = j;
+        uint32_t key;
+        unsigned slot;
+        int best;
+
+        memcpy(&key, p, 4);
+        slot = (key * 2654435761u) & (CACHE - 1);
+        if (cacheGen[slot] == gen && cacheKey[slot] == key) {
+            out[i] = cacheVal[slot];
+            continue;
+        }
+        if (key == 0 && firstClear >= 0) { /* (the compositor's transparent pixel: the table's first transparent entry) */
+            best = firstClear;
+        } else {
+            long pa = ((long)p[3] * 128 + 127) / 255; /* (the picture's alpha is 0..255, the table's the PS2's, 0x80 = opaque) */
+            long bestD = -1;
+
+            best = 0;
+            for (j = 0; j < 256; j++) { /* the nearest of the table's colours, alpha first (the transparent ones match by it alone) */
+                const unsigned char *q = table + j * 4;
+                long da = pa - q[3], d = da * da * 16;
+                if (pa > 0 && q[3] > 0) {
+                    long dr = (long)p[0] - q[0], dg = (long)p[1] - q[1], db = (long)p[2] - q[2];
+                    d += (dr * dr + dg * dg + db * db) * (pa < q[3] ? pa : q[3]) / 128;
+                }
+                if (bestD < 0 || d < bestD) {
+                    bestD = d;
+                    best = j;
+                }
             }
         }
-        out[i] = (unsigned char)((best & 0xE7) | ((best & 8) << 1) | ((best & 0x10) >> 1)); /* (the table's order: 8..15 and 16..23 of every 32 change places) */
+        out[i] = cacheVal[slot] = (unsigned char)((best & 0xE7) | ((best & 8) << 1) | ((best & 0x10) >> 1)); /* (the table's order: 8..15 and 16..23 of every 32 change places) */
+        cacheKey[slot] = key;
+        cacheGen[slot] = gen;
     }
 }
 

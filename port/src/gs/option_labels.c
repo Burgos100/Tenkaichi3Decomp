@@ -17,10 +17,12 @@
  * format, so the centred 256-pixel crop of a composed 512 x 32 picture is written into them; the movie's own
  * 0..0x100 texture rectangles then show it without a change.  A generated sheet is a copy of the donor's upload
  * packet (header and pixel data), with the pixel bytes replaced through the same GS swizzle the game uses. */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 #include "option_labels.h"
+#include "menu_font.h"
 #include "menu_labels.h"
 #include "../menu_json.h"
 #include "../../../include/sys/gfxm_b_b.h"
@@ -340,6 +342,7 @@ int OptionLabels_Build(void) {
     unsigned char *normal[OL_MAX_TEXTS];
     unsigned char *selected[OL_MAX_TEXTS];
     int i, rowNext = 0, valueNext = 0;
+
     if (sBuilt) {
         if (Option_Alive()) {
             ol_apply();
@@ -381,9 +384,14 @@ int OptionLabels_Build(void) {
         texts[i] = sText[i];
         normal[i] = selected[i] = NULL;
     }
-    if (!MenuLabels_ComposeTexts(Port_FileRoot(), texts, sTextCount, normal, selected)) {
-        fprintf(stderr, "bt3: options: the option labels were not made; the game's own labels stay\n");
-        return 0;
+    if (!MenuFont_ComposeTexts(Port_FileRoot(), texts, sTextCount, normal, selected)) {
+        /* The pre-cut font is part of the port's data. If it is absent (an old install), the disc's own letters
+           are still cut here, which is slower but keeps the rows readable. */
+        fprintf(stderr, "bt3: options: the menu font is unavailable; cutting the labels from the disc\n");
+        if (!MenuLabels_ComposeTexts(Port_FileRoot(), texts, sTextCount, normal, selected)) {
+            fprintf(stderr, "bt3: options: the option labels were not made; the game's own labels stay\n");
+            return 0;
+        }
     }
     for (i = 0; i < sTextCount; i++) {
         sMade[i] = normal[i] != NULL || selected[i] != NULL;

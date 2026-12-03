@@ -43,7 +43,7 @@ def files():
     # a11y) are cut: plat_stub.c and the stop-stubs stand in for their entry points.
     top = [f for f in sorted((ROOT / "port/src").glob("*.c")) if f.name not in SKIP and f.name[:4] != "bt3_"]
     gsnames = {"gs_sony.c", "gs_core.c", "gs_vu1.c", "menu_text.c", "menu_labels.c", "option_labels.c",
-               "menu_translation.c", "namefont.c", "ui_text_extract.c", "ui_text_translate.c"}
+               "menu_font.c", "menu_translation.c", "namefont.c", "ui_text_extract.c", "ui_text_translate.c"}
     gs = [ROOT / "port/src/gs" / n for n in sorted(gsnames)]
     return up + vu0 + top + gs
 

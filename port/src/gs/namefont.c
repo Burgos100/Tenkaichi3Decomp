@@ -66,9 +66,12 @@ typedef struct NfStyle {
     int widthSpread;      /* the largest difference between two cuts of the same letter, pixels */
 } NfStyle;
 
-static uint8_t *sSheet[NF_STYLES][MAX_SHEETS]; /* straight copies of the sheets: RGBA, alpha as the PS2 has it (0x80 = opaque) */
-static int sSheetCount[NF_STYLES];
-static NfStyle sStyle[NF_STYLES];
+/* The last two slots hold the option rows while the offline font tool cuts them (port/tools/make_menu_font.c).
+   The game itself never builds those: it reads the finished font file. */
+#define NF_TOTAL (NF_STYLES + 4)
+static uint8_t *sSheet[NF_TOTAL][MAX_SHEETS]; /* straight copies of the sheets: RGBA, alpha as the PS2 has it (0x80 = opaque) */
+static int sSheetCount[NF_TOTAL];
+static NfStyle sStyle[NF_TOTAL];
 static volatile int sState; /* 0 no sheets yet, 1 sheets copied, 2 being cut, 3 done (sStyle[].ok says what came of it) */
 
 /* ---- the sheets ---------------------------------------------------------------------------------------------- */
