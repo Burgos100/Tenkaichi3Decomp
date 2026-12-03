@@ -2495,7 +2495,6 @@ void Option_Draw(void) {
     if (gOption->state == OPT_ST_PORT ||
         (gOption->state == OPT_ITEM_SCREEN && gOption->cursor == OPT_ROW_GRAPHICS && gOption->portReady)) {
         u16 *desc = Option_PortCurrentDesc();
-        MsgWin_Draw(0, 0, -1);
         MsgWin_PortDrawString(desc);
     } else
 #endif

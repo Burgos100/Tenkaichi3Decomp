@@ -69,6 +69,9 @@ typedef struct NfStyle {
 /* The last two slots hold the option rows while the offline font tool cuts them (port/tools/make_menu_font.c).
    The game itself never builds those: it reads the finished font file. */
 #define NF_TOTAL (NF_STYLES + 4)
+#ifndef NF_STAGE_CENTRE
+#define NF_STAGE_CENTRE 1 /* (the offline font tool reuses style 0 for the left-aligned option rows) */
+#endif
 static uint8_t *sSheet[NF_TOTAL][MAX_SHEETS]; /* straight copies of the sheets: RGBA, alpha as the PS2 has it (0x80 = opaque) */
 static int sSheetCount[NF_TOTAL];
 static NfStyle sStyle[NF_TOTAL];
@@ -901,7 +904,7 @@ unsigned char *NameFont_Compose(int style, const char *text, int *w, int *h) {
     width = pen;
     H = st->rowH;
     W = SHEET_W;
-    if (style == NF_STAGE) {
+    if (NF_STAGE_CENTRE && style == NF_STAGE) {
         if (width + 24.0f > (float)W) {
             W = (int)width + 24;
         }

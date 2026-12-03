@@ -27,6 +27,7 @@ int MenuTranslation_Ensure(void) { return 1; }
 const char *const *MenuTranslation_StageNames(void) { return kNoStage; }
 const char *const *MenuTranslation_SongNames(void) { return kNoSong; }
 
+#define NF_STAGE_CENTRE 0 /* style 0 is the option row style here, not a stage name */
 #include "../src/gs/namefont.c"
 
 #define ST_OPTION 0

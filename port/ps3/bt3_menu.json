@@ -3,7 +3,7 @@
   "screen": [
     {
       "title": "Graphics",
-      "description": "Picture and performance.",
+      "description": "Picture and display.",
       "items": [
         {
           "title": "Widescreen",
@@ -11,31 +11,31 @@
           "setting": "widescreen",
           "apply": "widescreen",
           "values": [
-            { "text": "Off", "value": 0 },
-            { "text": "On", "value": 1 }
-          ]
-        },
-        {
-          "title": "No Slowdown",
-          "description": "On skips frames when the game lags.",
-          "setting": "frame_skip",
-          "apply": "frame_skip",
-          "values": [
-            { "text": "Off", "value": 0 },
-            { "text": "On", "value": 1 }
+            { "text": "OFF", "value": 0 },
+            { "text": "ON", "value": 1 }
           ]
         },
         {
           "title": "Other",
-          "description": "Logos, intro, and copyright.",
+          "description": "Startup and performance.",
           "items": [
+            {
+              "title": "No Slowdown",
+              "description": "On skips frames when the game lags.",
+              "setting": "frame_skip",
+              "apply": "frame_skip",
+              "values": [
+                { "text": "OFF", "value": 0 },
+                { "text": "ON", "value": 1 }
+              ]
+            },
             {
               "title": "Skip Logos",
               "description": "Skip the publisher and developer logos.",
               "setting": "skip_logos",
               "values": [
-                { "text": "Off", "value": 0 },
-                { "text": "On", "value": 1 }
+                { "text": "OFF", "value": 0 },
+                { "text": "ON", "value": 1 }
               ]
             },
             {
@@ -43,8 +43,8 @@
               "description": "Skip the opening movie.",
               "setting": "skip_intro",
               "values": [
-                { "text": "Off", "value": 0 },
-                { "text": "On", "value": 1 }
+                { "text": "OFF", "value": 0 },
+                { "text": "ON", "value": 1 }
               ]
             },
             {
@@ -52,8 +52,8 @@
               "description": "Skip the copyright screen.",
               "setting": "skip_copyright",
               "values": [
-                { "text": "Off", "value": 0 },
-                { "text": "On", "value": 1 }
+                { "text": "OFF", "value": 0 },
+                { "text": "ON", "value": 1 }
               ]
             }
           ]

@@ -137,7 +137,8 @@ void MsgWin_PortDrawString(u16 *str) {
     gMsgWin->text = str;
     Flash_FindLabel(flash, NULL, "mc_message_text", &ref);
     if (str != NULL) {
-        TextBox_AttachString(flash, &ref, 0, 0, str, &gMsgWin->box);
+        extern s32 Port_MenuMessageX(s32 side);
+        TextBox_AttachString(flash, &ref, Port_MenuMessageX(gMsgWin->side), 0, str, &gMsgWin->box);
         Flash_ClipSetCallbackC(flash, &ref, MsgWin_PortDrawClip, &((TextBoxFull *)&gMsgWin->box)->draw);
     } else {
         Flash_ClipSetCallbackC(flash, &ref, NULL, NULL);
