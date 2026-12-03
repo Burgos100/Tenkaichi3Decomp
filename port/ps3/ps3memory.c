@@ -70,7 +70,7 @@ uint8_t *Port_Ps3LowArena(void) { return sGameLow; }
  * bounded PPU BSS arena instead. Defining __librt_sbrk_r also prevents the
  * problematic librt sbrk.o (and its constructor) from being pulled in.
  */
-#define PORT_PS3_C_HEAP_SIZE (8u * 1024u * 1024u)
+#define PORT_PS3_C_HEAP_SIZE (40u * 1024u * 1024u)
 static uint8_t sRuntimeHeap[PORT_PS3_C_HEAP_SIZE] __attribute__((aligned(16)));
 static uintptr_t sRuntimeHeapUsed;
 

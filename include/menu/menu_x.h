@@ -157,7 +157,12 @@ typedef struct Option {
     /* 0x1AC */ void *subtitles;    /* section 36 */
     /* 0x1B0 */ u8 unk1B0[0x3C];    /* handed to MsgWin_Init, which ignores it */
     /* 0x1EC */ s32 key[OPTION_PAD_NUM][OPTION_KEY_NUM]; /* the default key assignment */
-} Option; /* 0x22C */
+    /* 0x22C */ s32 portPage;      /* the JSON node whose rows a port page lists (OPT_ST_PORT) */
+    /* 0x230 */ s32 portFrom;      /* the page it was entered from: -3 none, -2 the Screen page, else a node */
+    /* 0x234 */ s32 portEdit;      /* the picker being edited on that page, -1 while choosing a row */
+    /* 0x238 */ s32 portPick;      /* the last picker shown (its captions stay while they slide out) */
+    /* 0x23C */ s32 portReady;     /* bt3_menu.json and its labels are ready: the Graphics row is shown */
+} Option; /* 0x240 */
 
 #define OPTION_VOICE_BASE 0x873A
 
@@ -175,8 +180,14 @@ typedef struct Option {
 #define OPT_ITEM_TYPE 7        /* screen page: three-way type with a picture (save + 0x1694) */
 #define OPT_ITEM_SCR2 8        /* screen page: two-way setting (save + 0x1698) */
 #define OPT_ITEM_ADJUST 9      /* screen page: screen position */
-#define OPT_ITEM_SCR_RESET 10  /* screen page: reset */
+#define OPT_ROW_GRAPHICS 10    /* screen page: the port's settings tree (a row; not a state) */
+#define OPT_ITEM_SCR_RESET 10  /* screen page: reset (the state of its dialog) */
+#define OPT_ROW_SCR_RESET 11   /* screen page: the reset row under the cursor */
 #define OPT_ST_ADJUST_RESET 11
+#define OPT_ST_PORT 24         /* a page of the port's settings tree */
+#define OPT_PAGE_PORT 4        /* Option.page: a page of the port's settings tree */
+#define OPT_PORT_NONE (-3)     /* Option.portFrom: the page was not reached from another one */
+#define OPT_PORT_SCREEN (-2)   /* Option.portFrom: the Screen page */
 #define OPT_ITEM_STEREO 12     /* sound page: stereo / mono */
 #define OPT_ITEM_VOLUME 13     /* sound page: music / effect volume */
 #define OPT_ITEM_BGM 14        /* sound page: sound test */
@@ -191,6 +202,14 @@ typedef struct Option {
 
 extern Option *gOption;
 
+#ifdef PORT_PS3
+/* The port's own sources (option_labels.c) use host pointers, while Option and gOption keep the game's 4-byte
+   pointers.  These helpers cross that boundary with a plain texture index and game address. */
+u32 Option_TexAddr(int index);
+void Option_TexAddrSet(int index, u32 addr);
+int Option_Alive(void);
+#endif
+
 /* Option_PlateGoto: which clip */
 #define OPT_CLIP_ROW 0         /* "mc_menu_plate_%d" of the top page's cursor */
 #define OPT_CLIP_ROW_SCREEN 1  /* the same on the screen page (cursor - 6) */
@@ -203,6 +222,7 @@ extern Option *gOption;
 #define OPT_CLIP_VOL_BGM 8     /* "mc_vol_plate_bgm_%d" of the saved music volume */
 #define OPT_CLIP_VOL_SE 9
 #define OPT_CLIP_ROW_CTRL 10   /* the controller page (cursor - 16) */
+#define OPT_CLIP_ROW_PORT 11   /* a port page (cursor + 1; the Back row uses the bottom plate) */
 
 /* second half of the object (was src/menu/menu_y.c) */
 void Option_Draw(void);

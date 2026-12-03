@@ -363,6 +363,22 @@ static void ml_free(MlCtx *c) {
     c->nAllocs = c->capAllocs = 0;
 }
 
+/* Frees one of the list's buffers now (the composer lets each archive go as soon as its sheets are cut: the PS3's
+   C heap is a fixed, small arena). */
+static void ml_disown(MlCtx *c, void *p) {
+    int i;
+    if (p == NULL) {
+        return;
+    }
+    for (i = 0; i < c->nAllocs; i++) {
+        if (c->allocs[i] == p) {
+            c->allocs[i] = c->allocs[--c->nAllocs];
+            break;
+        }
+    }
+    free(p);
+}
+
 /* ---- the archives ---------------------------------------------------------------------------------------------- */
 
 static int ml_get32(MlBuf d, uint64_t at, uint32_t *v) {
@@ -504,6 +520,28 @@ static int ml_screen(MlCtx *c, int file, int outer, MlBuf *out) {
     c->screen[c->nScreens].outer = outer;
     c->screen[c->nScreens++].data = *out;
     return 1;
+}
+
+/* The archive's bytes, its sections decoded or not: given back as soon as nothing more is read from it. */
+static void ml_drop_file(MlCtx *c, int number) {
+    int f = ml_file(number);
+    if (f >= 0 && f < ML_FILES) {
+        ml_disown(c, c->file[f].p);
+        c->file[f].p = NULL;
+        c->file[f].n = 0;
+    }
+}
+
+/* The decoded sections of one archive (the textures cut from them are separate buffers and stay). */
+static void ml_drop_screens(MlCtx *c, int file) {
+    int i;
+    for (i = 0; i < c->nScreens; i++) {
+        if (c->screen[i].file == file) {
+            ml_disown(c, c->screen[i].data.p);
+            c->screen[i] = c->screen[--c->nScreens];
+            i--;
+        }
+    }
 }
 
 /* ---- the textures ---------------------------------------------------------------------------------------------- */
@@ -1736,6 +1774,7 @@ static int ml_read_one(MlCtx *c, const char *dataDir, int i, int anyDisc) {
     long size;
 
     snprintf(path, sizeof(path), "%s/pzs3us1/%05d.bin", dataDir, kMlFiles[i].number);
+    size = -1;
     src = Port_FileLoad(path, &size);
     if (src == NULL) {
         ml_fail(c, "%s is missing (the game data of the USA release, SLUS-21678, is needed)", path);
@@ -1865,6 +1904,7 @@ static int ml_cutter_sheets(MlCtx *c, MlBuf screen, int part, int s, int want) {
             return 0;
         }
         memcpy(sSheet[s][n++], t.rgba, (size_t)SHEET_W * t.h * 4);
+        ml_disown(c, t.rgba); /* (the cut sheet is the copy that stays: the PS3's C heap is small) */
     }
     sSheetCount[s] = n;
     return n;
@@ -1927,6 +1967,95 @@ int MenuLabels_MainItem(const char *dataDir, unsigned char *out[2]) {
         fprintf(stderr, "bt3: main menu: the lettering of the PC's item was not made from the disc (%s)\n",
                 c->why[0] != '\0' ? c->why : "its letters were not recognised");
     }
+    pthread_mutex_unlock(&sMlCutter);
+    ml_free(c);
+    free(c);
+    return ok;
+}
+
+/* The English wording of the disc's own donor labels (the main menu's and the stage select's names). They are
+   compiled in so that the options tree's lettering does not depend on labels.tsv or game-text. */
+static const char *const kOptionMenuDonors[11] = {
+    "Dragon History", "Ultimate Battle", "Dragon World Tour", "Duel", "Dragon Net Battle", "Evolution Z",
+    "Ultimate Training", "Data Center", "Character Reference", "Options", "Shenron",
+};
+static const char *const kOptionStageDonors[36] = {
+    "Wasteland - Noon", "Rocky Area - Noon", "Planet Namek", "Dying Namek", "World Tournament Stage - Noon",
+    "Kami's Lookout", "Cell Games Arena - Evening", "Supreme Kai's World", "Hyperbolic Time Chamber",
+    "City Ruins - Noon", "Mountain Road - Noon", "Islands", "Kame House", "Planet - Night", "Glacier",
+    "Ruined Earth", "Outer Space", "Penguin Village", "Hell", "Desert - Noon", "King's Castle", "Muscle Tower",
+    "Mount Paozu", "Wasteland - Evening", "Wasteland - Night", "Rocky Area - Evening", "Rocky Area - Night",
+    "World Tournament Stage - Evening", "Cell Game - Noon", "City Ruins - Evening", "City Ruins - Night",
+    "Desert - Evening", "Desert - Night", "Mountain Road - Evening", "Planet - Evening", "Random",
+};
+
+/* The cutter's three styles from the disc's own labels, with the option donors instead of the translation file.
+   Each archive is read, unpacked and cut into its letter sheets, then let go with the whole of the memory it used
+   before the next one is read: the PS3's C heap is one fixed, small arena (port/ps3/ps3memory.c). (with sMlCutter
+   held) */
+static int ml_option_setup(MlCtx *c, const char *dataDir) {
+    MlBuf select, main;
+
+    ml_cutter_clear();
+    if (ml_read_one(c, dataDir, ml_file(448), 0) != MENU_LABELS_MADE || !ml_screen(c, 448, 2, &select)) {
+        return 0;
+    }
+    ml_drop_file(c, 448);
+    if (ml_cutter_sheets(c, select, 6, NF_STAGE, 9) != 9) {
+        return 0;
+    }
+    ml_drop_screens(c, 448);
+    if (ml_read_one(c, dataDir, ml_file(449), 0) != MENU_LABELS_MADE || !ml_screen(c, 449, 2, &main)) {
+        return 0;
+    }
+    ml_drop_file(c, 449);
+    if (ml_cutter_sheets(c, main, 5, NF_SONG, 2) != 2 || ml_cutter_sheets(c, main, 6, NF_SONG_LIT, 2) != 2) {
+        return 0;
+    }
+    ml_drop_screens(c, 449);
+    if (style_build(NF_STAGE, kOptionStageDonors, 36, 64) && style_build(NF_SONG, kOptionMenuDonors, 11, 32) &&
+        style_build(NF_SONG_LIT, kOptionMenuDonors, 11, 32)) {
+        style_lend(&sStyle[NF_SONG], &sStyle[NF_STAGE]);
+        style_lend(&sStyle[NF_SONG_LIT], &sStyle[NF_STAGE]);
+        sState = 3;
+        return 1;
+    }
+    return 0;
+}
+
+int MenuLabels_ComposeTexts(const char *dataDir, const char *const *texts, int count,
+                            unsigned char **normal, unsigned char **selected) {
+    MlCtx *c = calloc(1, sizeof(*c));
+    int i, ok = 0, w, h;
+
+    for (i = 0; i < count; i++) {
+        normal[i] = selected[i] = NULL;
+    }
+    if (c == NULL || count <= 0) {
+        free(c);
+        return 0;
+    }
+    pthread_mutex_lock(&sMlCutter);
+    if (ml_option_setup(c, dataDir)) {
+        ok = 1;
+        for (i = 0; i < count; i++) {
+            normal[i] = MenuLabels_NameCompose_(NF_SONG, texts[i], &w, &h);
+            if (normal[i] != NULL && (w != SHEET_W || h != 32)) {
+                free(normal[i]);
+                normal[i] = NULL;
+            }
+            selected[i] = MenuLabels_NameCompose_(NF_SONG_LIT, texts[i], &w, &h);
+            if (selected[i] != NULL && (w != SHEET_W || h != 32)) {
+                free(selected[i]);
+                selected[i] = NULL;
+            }
+        }
+    }
+    if (!ok) {
+        fprintf(stderr, "bt3: options: the lettering was not made from the disc (%s)\n",
+                c->why[0] != '\0' ? c->why : "its letters were not recognised");
+    }
+    ml_cutter_clear();
     pthread_mutex_unlock(&sMlCutter);
     ml_free(c);
     free(c);

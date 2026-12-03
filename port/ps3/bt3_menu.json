@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "screen": [
+    {
+      "title": "Graphics",
+      "description": "Picture and performance.",
+      "items": [
+        {
+          "title": "Widescreen",
+          "description": "Off keeps 4:3; On uses widescreen.",
+          "setting": "widescreen",
+          "apply": "widescreen",
+          "values": [
+            { "text": "Off", "value": 0 },
+            { "text": "On", "value": 1 }
+          ]
+        },
+        {
+          "title": "No Slowdown",
+          "description": "On skips frames when the game lags.",
+          "setting": "frame_skip",
+          "apply": "frame_skip",
+          "values": [
+            { "text": "Off", "value": 0 },
+            { "text": "On", "value": 1 }
+          ]
+        },
+        {
+          "title": "Other",
+          "description": "Logos, intro, and copyright.",
+          "items": [
+            {
+              "title": "Skip Logos",
+              "description": "Skip the publisher and developer logos.",
+              "setting": "skip_logos",
+              "values": [
+                { "text": "Off", "value": 0 },
+                { "text": "On", "value": 1 }
+              ]
+            },
+            {
+              "title": "Skip Intro",
+              "description": "Skip the opening movie.",
+              "setting": "skip_intro",
+              "values": [
+                { "text": "Off", "value": 0 },
+                { "text": "On", "value": 1 }
+              ]
+            },
+            {
+              "title": "Skip Copyright",
+              "description": "Skip the copyright screen.",
+              "setting": "skip_copyright",
+              "values": [
+                { "text": "Off", "value": 0 },
+                { "text": "On", "value": 1 }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

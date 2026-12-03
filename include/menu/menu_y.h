@@ -65,6 +65,7 @@ extern void Dialog_Term(void);
 #define YOPT_CTRL_RESET 19
 #define YOPT_KEYS_PAD 21
 #define YOPT_KEYS_EDIT 22
+#define YOPT_PORT 24           /* a page of the port's settings tree */
 
 /* Option_PlateGoto: which clip */
 #define OPT_CLIP_ROW 0         /* "mc_menu_plate_%d" of the top page's cursor */

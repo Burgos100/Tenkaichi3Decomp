@@ -4,11 +4,43 @@
 #include "sys/pad.h"
 #include "sys/save.h"
 #ifdef PORT
+#include "../../port/src/menu_json.h"        /* the port's settings rows and pages */
+#include "../../port/src/gs/option_labels.h" /* their pictures, from the disc's lettering */
 extern void Port_MenuPage(int screen); /* port/src/gs_marker.c: widescreen menus */
 extern void Port_MenuFill(int on);
+extern void MsgWin_PortDrawString(u16 *str); /* src/battle/view_a_b.c: a line of the port's own */
+extern int Port_Setting(const char *name, int def); /* port/src/plat_settings.c */
+extern void Port_SettingSave(const char *name, int value);
+extern void Port_SettingsWrite(void);
+extern int Port_Widescreen(void);        /* port/src/plat_stub.c */
+extern void Port_WidescreenSet(int mode);
+extern int GsDraw_FrameSkip(void);       /* port/src/gs/gs_draw.c */
+extern void GsDraw_FrameSkipSet(int on);
 #endif
 
 Option *gOption = NULL; /* 0x3BC364 */
+
+#ifdef PORT_PS3
+/* option_labels.c is a port file and sees 64-bit host pointers; Option and gOption use the game's 4-byte ones.
+   Hand its texture bases across as game addresses, never as pointers. */
+u32 Option_TexAddr(int index) {
+    if (gOption == NULL || index < 0 || index >= (int)(sizeof(gOption->tex) / sizeof(gOption->tex[0]))) {
+        return 0;
+    }
+    return (u32)gOption->tex[index];
+}
+
+void Option_TexAddrSet(int index, u32 addr) {
+    if (gOption == NULL || index < 0 || index >= (int)(sizeof(gOption->tex) / sizeof(gOption->tex[0]))) {
+        return;
+    }
+    gOption->tex[index] = (u8 *)addr;
+}
+
+int Option_Alive(void) {
+    return gOption != NULL;
+}
+#endif
 
 /*
  * Menu overlay DBZP.BIN, 0x39FBB8..0x3A65E8: the Option object, the options screen of mode 62. (Written as two
@@ -129,6 +161,16 @@ s32 Option_Init(s32 section) {
         gOption->tex[35] = MTEX(res, 0);
         OPT_RES(29);
         gOption->tex[6] = MTEX(res, 0);
+#if defined(PORT_PS3)
+        {
+            /* The option archive is the USA disc's little-endian data. Section 37 is a plain list (a count word
+               and 25 s32 song ids) that the sound test reads natively, so swap it once like the other menus'
+               list sections (menu_e_b.c, menu_c_e.c). Without this the count reads 0x19000000 and
+               BgmList_ApplyUnlocks walks the heap. */
+            extern void File_ConvertListLe(void *pack, u32 section, u32 maxCount, u32 stride);
+            File_ConvertListLe(gOption->res, 37, 25, 4);
+        }
+#endif
         gOption->bgmIds = (s32 *)(MPACK_AT(gOption->res, 37) + 0x10);
         gOption->bgmCount = gOption->res[gOption->res[37] >> 2];
         gOption->bgmCount--;
@@ -151,6 +193,19 @@ s32 Option_Init(s32 section) {
         MsgWin_Open();
         gOption->cursor = OPT_ITEM_SAVE;
         gOption->state = OPT_ST_START;
+#ifdef PORT
+        gOption->portPage = -1;
+        gOption->portFrom = OPT_PORT_NONE;
+        gOption->portEdit = -1;
+        gOption->portPick = -1;
+        gOption->portReady = 0;
+        if (MenuJson_Load()) {
+            gOption->portPage = Option_PortRoot();
+            if (gOption->portPage >= 0 && OptionLabels_Build()) {
+                gOption->portReady = 1;
+            }
+        }
+#endif
         gOption->bgmVolume = gSaveData->bgmVolume;
         gOption->seVolume = gSaveData->seVolume;
         gOption->voiceLine = 0;
@@ -175,8 +230,7 @@ s32 Option_Init(s32 section) {
 }
 
 /* The screen's frame loop; input is skipped while a memory card flow runs. Returns 0. */
-s32 Option_Run(s32 section) {
-    Option_Init(section);
+s32 Option_Run(s32 section) {    Option_Init(section);
     ColorFade_StartIn(0, 0, 0, 20);
     while (gOption->mcBusy || Option_Input()) {
         Gfx_BeginFrame();
@@ -195,6 +249,329 @@ s32 Option_Run(s32 section) {
 
 #define OPT_VOICE(line) Voice_PlayWithSubtitle(gOption->subtitles, OPTION_VOICE_BASE, line)
 #define OPT_PLATE(kind, label) Option_PlateGoto(0, kind, label)
+
+#ifdef PORT
+/* ---- The port's settings tree (port/src/menu_json.c): the rows of the Screen page and of its own pages. The
+   pages reuse the Options movie: four row plates, the reset bar as their Back row, and the movie's own
+   fl_menu_change. Only the lettering differs, and it is made from the disc's sheets (gs/option_labels.c). ---- */
+
+#define OPT_PORT_ROWS 4
+
+static u16 sPortDesc[MENU_JSON_MAX_ITEMS][MENU_JSON_MAX_DESC + 2];
+
+static MenuJsonTree *Option_PortTree(void) {
+    MenuJsonTree *tree = MenuJson_Mutable();
+    return tree != NULL && tree->loaded ? tree : NULL;
+}
+
+static int Option_PortRoot(void) {
+    MenuJsonTree *tree = Option_PortTree();
+    return tree != NULL && tree->rootCount > 0 ? tree->root[0] : -1;
+}
+
+static int Option_PortCount(int owner) {
+    MenuJsonTree *tree = Option_PortTree();
+
+    if (tree == NULL || owner >= tree->count) {
+        return 0;
+    }
+    return owner < 0 ? tree->rootCount : tree->item[owner].childCount;
+}
+
+static int Option_PortRow(int owner, int row) {
+    MenuJsonTree *tree = Option_PortTree();
+
+    if (tree == NULL || owner >= tree->count || row < 0) {
+        return -1;
+    }
+    if (owner < 0) {
+        return row < tree->rootCount ? tree->root[row] : -1;
+    }
+    return row < tree->item[owner].childCount ? tree->item[owner].child[row] : -1;
+}
+
+static void Option_PortShow(MFlash *flash, char *name, int on) {
+    MFlashRef ref;
+
+    Flash_FindLabel(flash, NULL, name, &ref);
+    Flash_ClipSetFlags(flash, &ref, 2, (u8)on);
+}
+
+/* Gives a plate one of the generated 512 x 32 row labels. */
+static void Option_PortSetRow(MFlash *flash, int plate, int node) {
+    MenuJsonTree *tree = Option_PortTree();
+    MFlashRef ref;
+    MFlashUv uv;
+    char name[0x20];
+    int tex;
+    int row;
+
+    sprintf(name, "mc_menu_plate_%d", plate);
+    if (tree == NULL || node < 0 || node >= tree->count || !OptionLabels_Row(tree->item[node].label, &tex, &row)) {
+        Option_PortShow(flash, name, 0);
+        return;
+    }
+    uv.x0 = 0;
+    uv.y0 = row * 0x20;
+    uv.x1 = 0x200;
+    uv.y1 = uv.y0 + 0x20;
+    Flash_FindLabel(flash, name, "mc_menu_text_off", &ref);
+    Flash_ClipSetUv(flash, &ref, &uv);
+    Flash_ClipSetTex(flash, &ref, tex);
+    Flash_FindLabel(flash, name, "mc_menu_text_on", &ref);
+    Flash_ClipSetUv(flash, &ref, &uv);
+    Flash_ClipSetTex(flash, &ref, tex);
+    Option_PortShow(flash, name, 1);
+}
+
+/* The game's own row labels of the Screen page: rows 4..6 of its sheet, the fourth row being Graphics. */
+static void Option_PortSetScreenRow(MFlash *flash, int plate, int row) {
+    MFlashRef ref;
+    MFlashUv uv;
+    char name[0x20];
+
+    if (row == OPT_PORT_ROWS - 1) {
+        Option_PortSetRow(flash, plate, Option_PortRoot());
+        return;
+    }
+    sprintf(name, "mc_menu_plate_%d", plate);
+    uv.x0 = 0;
+    uv.y0 = 0x80 + row * 0x20;
+    uv.x1 = 0x200;
+    uv.y1 = uv.y0 + 0x20;
+    Option_SetMenuText(flash, &ref, name, uv);
+    Option_PortShow(flash, name, 1);
+}
+
+/* The page that is sliding out: its rows on plates 5..8 (the movie's second set). */
+static void Option_PortSetSourceRows(MFlash *flash, int source) {
+    int i;
+
+    for (i = 0; i < OPT_PORT_ROWS; i++) {
+        int plate = 5 + i;
+        int node = source == OPT_PORT_SCREEN ? -1 : source >= 0 ? Option_PortRow(source, i) : -1;
+
+        if (source == OPT_PORT_SCREEN) {
+            Option_PortSetScreenRow(flash, plate, i);
+        } else if (node >= 0) {
+            Option_PortSetRow(flash, plate, node);
+        } else {
+            char name[0x20];
+            sprintf(name, "mc_menu_plate_%d", plate);
+            Option_PortShow(flash, name, 0);
+        }
+    }
+}
+
+/* The second bottom bar, which slides out with that page: the Screen page's reset or a port page's Back. */
+static void Option_PortSetSourceBottom(MFlash *flash, int source) {
+    MFlashRef ref;
+    MFlashUv uv;
+    int tex;
+    int row;
+
+    if (source == OPT_PORT_SCREEN) {
+        uv.x0 = 0;
+        uv.y0 = 0x20;
+        uv.x1 = 0x100;
+        uv.y1 = 0x40;
+        Flash_FindLabel(flash, "mc_bottom_plate_2", "mc_bottom_text_off", &ref);
+        Flash_ClipSetUv(flash, &ref, &uv);
+        Flash_ClipSetTex(flash, &ref, 0);
+        Flash_FindLabel(flash, "mc_bottom_plate_2", "mc_bottom_text_on", &ref);
+        Flash_ClipSetUv(flash, &ref, &uv);
+        Flash_ClipSetTex(flash, &ref, 0);
+    } else if (source >= 0 && OptionLabels_Back(&tex, &row)) {
+        uv.x0 = 0;
+        uv.y0 = row * 0x20;
+        uv.x1 = 0x100;
+        uv.y1 = uv.y0 + 0x20;
+        Flash_FindLabel(flash, "mc_bottom_plate_2", "mc_bottom_text_off", &ref);
+        Flash_ClipSetUv(flash, &ref, &uv);
+        Flash_ClipSetTex(flash, &ref, tex);
+        Flash_FindLabel(flash, "mc_bottom_plate_2", "mc_bottom_text_on", &ref);
+        Flash_ClipSetUv(flash, &ref, &uv);
+        Flash_ClipSetTex(flash, &ref, tex);
+    }
+}
+
+/* The current page's Back bar. */
+static void Option_PortSetBack(MFlash *flash, char *name) {
+    MFlashRef ref;
+    MFlashUv uv;
+    int tex;
+    int row;
+
+    if (!OptionLabels_Back(&tex, &row)) {
+        Option_PortShow(flash, name, 0);
+        return;
+    }
+    uv.x0 = 0;
+    uv.y0 = row * 0x20;
+    uv.x1 = 0x100;
+    uv.y1 = uv.y0 + 0x20;
+    Flash_FindLabel(flash, name, "mc_bottom_text_off", &ref);
+    Flash_ClipSetUv(flash, &ref, &uv);
+    Flash_ClipSetTex(flash, &ref, tex);
+    Flash_FindLabel(flash, name, "mc_bottom_text_on", &ref);
+    Flash_ClipSetUv(flash, &ref, &uv);
+    Flash_ClipSetTex(flash, &ref, tex);
+}
+
+/* A generated picker caption. */
+static void Option_PortSetValue(MFlash *flash, int plate, int node, int which) {
+    MenuJsonTree *tree = Option_PortTree();
+    MFlashRef ref;
+    MFlashUv uv;
+    char name[0x20];
+    int tex;
+    int row;
+
+    sprintf(name, "mc_select_plate_%d", plate);
+    if (tree == NULL || node < 0 || node >= tree->count || which < 0 || which >= 2 ||
+        !OptionLabels_Value(tree->item[node].valueLabel[which], &tex, &row)) {
+        Option_PortShow(flash, name, 0);
+        return;
+    }
+    uv.x0 = 0;
+    uv.y0 = row * 0x20;
+    uv.x1 = 0x100;
+    uv.y1 = uv.y0 + 0x20;
+    Flash_FindLabel(flash, name, "mc_select_text_off", &ref);
+    Flash_ClipSetUv(flash, &ref, &uv);
+    Flash_ClipSetTex(flash, &ref, tex);
+    Flash_FindLabel(flash, name, "mc_select_text_on", &ref);
+    Flash_ClipSetUv(flash, &ref, &uv);
+    Flash_ClipSetTex(flash, &ref, tex);
+    Option_PortShow(flash, name, 1);
+}
+
+static int Option_PortValueIndex(MenuJsonItem *item) {
+    int value;
+    int i;
+
+    if (item == NULL || item->valueCount <= 0) {
+        return 0;
+    }
+    value = Port_Setting(item->setting, item->values[0].value);
+    for (i = 0; i < item->valueCount; i++) {
+        if (item->values[i].value == value) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+static int Option_PortApplyIs(const char *a, const char *b) {
+    while (*a != '\0' && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+/* Stores the picker's choice and lets the setting act on the running game. */
+static void Option_PortApply(MenuJsonItem *item, int value) {
+    if (item == NULL) {
+        return;
+    }
+    Port_SettingSave(item->setting, value);
+    Port_SettingsWrite();
+    if (Option_PortApplyIs(item->apply, "widescreen")) {
+        Port_WidescreenSet(value);
+        /* The menu is laid out for the new picture from the next frame (gs_marker.c Port_MenuPage); the movie
+           keeps its clips, so nothing else has to be rebuilt. */
+        Port_MenuPage(39);
+        Port_MenuPage(0);
+    } else if (Option_PortApplyIs(item->apply, "frame_skip")) {
+        GsDraw_FrameSkipSet(value);
+    }
+}
+
+static u16 *Option_PortDesc(int node) {
+    MenuJsonTree *tree = Option_PortTree();
+    u16 *out;
+    int i;
+
+    if (tree == NULL || node < 0 || node >= tree->count) {
+        return NULL;
+    }
+    out = sPortDesc[node];
+    out[0] = 0xFEFF;
+    for (i = 0; i < MENU_JSON_MAX_DESC && tree->item[node].desc[i] != '\0'; i++) {
+        out[i + 1] = (u8)tree->item[node].desc[i];
+    }
+    out[i + 1] = 0;
+    return out;
+}
+
+/* What the message window says on the port's pages, and on the Screen page's Graphics row. */
+static u16 *Option_PortCurrentDesc(void) {
+    int node = -1;
+
+    if (gOption->state == OPT_ST_PORT) {
+        int count = Option_PortCount(gOption->portPage);
+
+        if (gOption->portEdit >= 0) {
+            node = gOption->portEdit;
+        } else if (gOption->cursor >= 0 && gOption->cursor < count) {
+            node = Option_PortRow(gOption->portPage, gOption->cursor);
+        } else {
+            node = gOption->portPage;
+        }
+    } else if (gOption->state == OPT_ITEM_SCREEN && gOption->cursor == OPT_ROW_GRAPHICS && gOption->portReady) {
+        node = Option_PortRoot();
+    }
+    return Option_PortDesc(node);
+}
+
+static void Option_PortOpen(int node, int from, int cursor) {
+    gOption->portPage = node;
+    gOption->portFrom = from;
+    gOption->portEdit = -1;
+    gOption->portPick = -1;
+    gOption->cursor = cursor;
+    gOption->state = OPT_ST_PORT;
+    gOption->page = OPT_PAGE_PORT;
+    gOption->picker = 4;
+}
+
+/* Back to the parent page, or from the first page to the Screen page. */
+static void Option_PortBack(void) {
+    MenuJsonTree *tree = Option_PortTree();
+    int owner = gOption->portPage;
+    int count = Option_PortCount(owner);
+    int parent = tree != NULL && owner >= 0 && owner < tree->count ? tree->item[owner].parent : -1;
+    int cursor = 0;
+    int i;
+
+    Flash_GotoLabel(&gOption->flash[0], "fl_menu_change", 1);
+    if (gOption->cursor >= count) {
+        OPT_PLATE(OPT_CLIP_BOTTOM, "fl_off_start");
+    } else {
+        OPT_PLATE(OPT_CLIP_ROW_PORT, "fl_off_start");
+    }
+    if (parent >= 0) {
+        for (i = 0; i < tree->item[parent].childCount; i++) {
+            if (tree->item[parent].child[i] == owner) {
+                cursor = i;
+                break;
+            }
+        }
+        Option_PortOpen(parent, owner, cursor);
+        OPT_PLATE(OPT_CLIP_ROW_PORT, "fl_on_start");
+    } else {
+        gOption->page = 1;
+        gOption->state = OPT_ITEM_SCREEN;
+        gOption->cursor = OPT_ROW_GRAPHICS;
+        gOption->portFrom = owner;
+        gOption->portEdit = -1;
+        gOption->portPick = -1;
+        OPT_PLATE(OPT_CLIP_ROW_SCREEN, "fl_on_start");
+    }
+    Snd_PlaySe(1, 2);
+}
+#endif
 
 /*
  * Pad 0, one state per frame; does nothing until the movie accepts input. Returns 0 when the screen is over
@@ -298,6 +675,7 @@ s32 Option_Input(void) {
                 gOption->cursor = OPT_ITEM_TYPE;
                 gOption->voiceLine = gOption->cursor;
                 OPT_PLATE(OPT_CLIP_ROW_SCREEN, "fl_on_start");
+                gOption->portFrom = OPT_PORT_NONE;
                 gOption->fromPage = 0;
                 gOption->page = 1;
                 OPT_VOICE(gOption->cursor);
@@ -345,16 +723,19 @@ s32 Option_Input(void) {
         break;
     case OPT_ITEM_SCREEN:
         if (gPad[0].gameRepeat & PADG_UP) {
-            if (gOption->cursor == OPT_ITEM_SCR_RESET) {
+            if (gOption->cursor == OPT_ROW_SCR_RESET) {
                 OPT_PLATE(OPT_CLIP_BOTTOM, "fl_off_start");
             } else {
                 OPT_PLATE(OPT_CLIP_ROW_SCREEN, "fl_off_start");
             }
             gOption->cursor--;
-            if (gOption->cursor < OPT_ITEM_TYPE) {
-                gOption->cursor = OPT_ITEM_SCR_RESET;
+            if (!gOption->portReady && gOption->cursor == OPT_ROW_GRAPHICS) {
+                gOption->cursor--;
             }
-            if (gOption->cursor == OPT_ITEM_SCR_RESET) {
+            if (gOption->cursor < OPT_ITEM_TYPE) {
+                gOption->cursor = OPT_ROW_SCR_RESET;
+            }
+            if (gOption->cursor == OPT_ROW_SCR_RESET) {
                 OPT_PLATE(OPT_CLIP_BOTTOM, "fl_on_start");
             } else {
                 OPT_PLATE(OPT_CLIP_ROW_SCREEN, "fl_on_start");
@@ -363,16 +744,19 @@ s32 Option_Input(void) {
             Snd_PlaySe(1, 0);
             OPT_VOICE(gOption->voiceLine);
         } else if (gPad[0].gameRepeat & PADG_DOWN) {
-            if (gOption->cursor == OPT_ITEM_SCR_RESET) {
+            if (gOption->cursor == OPT_ROW_SCR_RESET) {
                 OPT_PLATE(OPT_CLIP_BOTTOM, "fl_off_start");
             } else {
                 OPT_PLATE(OPT_CLIP_ROW_SCREEN, "fl_off_start");
             }
             gOption->cursor++;
-            if (gOption->cursor > OPT_ITEM_SCR_RESET) {
+            if (!gOption->portReady && gOption->cursor == OPT_ROW_GRAPHICS) {
+                gOption->cursor++;
+            }
+            if (gOption->cursor > OPT_ROW_SCR_RESET) {
                 gOption->cursor = OPT_ITEM_TYPE;
             }
-            if (gOption->cursor == OPT_ITEM_SCR_RESET) {
+            if (gOption->cursor == OPT_ROW_SCR_RESET) {
                 OPT_PLATE(OPT_CLIP_BOTTOM, "fl_on_start");
             } else {
                 OPT_PLATE(OPT_CLIP_ROW_SCREEN, "fl_on_start");
@@ -383,7 +767,14 @@ s32 Option_Input(void) {
         } else if (gPad[0].gamePressed & PADG_CROSS) {
             s32 cur = gOption->cursor;
 
-            if (cur == OPT_ITEM_TYPE) {
+            if (cur == OPT_ROW_GRAPHICS && gOption->portReady) {
+                Flash_GotoLabel(&gOption->flash[0], "fl_menu_change", 1);
+                OPT_PLATE(OPT_CLIP_ROW_SCREEN, "fl_off_start");
+                OPT_PLATE(OPT_CLIP_BOTTOM, "fl_off_start");
+                Option_PortOpen(Option_PortRoot(), OPT_PORT_SCREEN, 0);
+                OPT_PLATE(OPT_CLIP_ROW_PORT, "fl_on_start");
+                Snd_PlaySe(1, 1);
+            } else if (cur == OPT_ITEM_TYPE) {
                 OPT_PLATE(OPT_CLIP_ROW_SCREEN, "fl_ok");
                 gOption->state = gOption->cursor;
                 gOption->type = gSaveData->unk1694;
@@ -412,14 +803,15 @@ s32 Option_Input(void) {
                 gOption->state = gOption->cursor;
                 Flash_GotoLabel(&gOption->flash[0], "fl_layout_in", 1);
                 Snd_PlaySe(1, 1);
-            } else if (cur == OPT_ITEM_SCR_RESET) {
+            } else if (cur == OPT_ROW_SCR_RESET) {
                 OPT_PLATE(OPT_CLIP_BOTTOM, "fl_ok");
-                gOption->state = cur;
+                gOption->state = OPT_ITEM_SCR_RESET;
             }
         } else if (gPad[0].gamePressed & PADG_TRIANGLE) {
             OPT_PLATE(OPT_CLIP_ROW_SCREEN, "fl_off_start");
             OPT_PLATE(OPT_CLIP_BOTTOM, "fl_off_start");
             gOption->state = OPT_ST_TOP;
+            gOption->portFrom = OPT_PORT_NONE;
             gOption->cursor = OPT_ITEM_SCREEN;
             gOption->voiceLine = gOption->cursor;
             gOption->page = 0;
@@ -430,6 +822,107 @@ s32 Option_Input(void) {
             OPT_VOICE(gOption->cursor);
         }
         break;
+    case OPT_ST_PORT: {
+        MenuJsonTree *tree = Option_PortTree();
+        int count = Option_PortCount(gOption->portPage);
+
+        if (tree != NULL && gOption->portEdit >= 0 && gOption->portEdit < tree->count) {
+            MenuJsonItem *item = &tree->item[gOption->portEdit];
+
+            if ((gPad[0].gamePressed & PADG_LEFT) || (gPad[0].gamePressed & PADG_RIGHT)) {
+                OPT_PLATE(OPT_CLIP_PICK, "fl_off_start");
+                gOption->value = gOption->value == 0 ? 1 : 0;
+                OPT_PLATE(OPT_CLIP_PICK, "fl_on_start");
+                Snd_PlaySe(1, 0);
+            } else if (gPad[0].gamePressed & PADG_CROSS) {
+                int value = item->values[gOption->value & 1].value;
+
+                OPT_PLATE(OPT_CLIP_PICK, "fl_ok");
+                Option_PortApply(item, value);
+                gOption->portEdit = -1;
+                OPT_PLATE(OPT_CLIP_ROW_PORT, "fl_on_start");
+                Flash_GotoLabel(&gOption->flash[0], "fl_value_out", 1);
+                Snd_PlaySe(1, 1);
+            } else if (gPad[0].gamePressed & PADG_TRIANGLE) {
+                gOption->value = Option_PortValueIndex(item);
+                OPT_PLATE(OPT_CLIP_PICK, "fl_off_start");
+                gOption->portEdit = -1;
+                OPT_PLATE(OPT_CLIP_ROW_PORT, "fl_on_start");
+                Flash_GotoLabel(&gOption->flash[0], "fl_value_out", 1);
+                Snd_PlaySe(1, 2);
+            }
+        } else if (gPad[0].gameRepeat & PADG_UP) {
+            if (gOption->cursor >= count) {
+                OPT_PLATE(OPT_CLIP_BOTTOM, "fl_off_start");
+            } else {
+                OPT_PLATE(OPT_CLIP_ROW_PORT, "fl_off_start");
+            }
+            gOption->cursor--;
+            if (gOption->cursor < 0) {
+                gOption->cursor = count;
+            }
+            if (gOption->cursor >= count) {
+                OPT_PLATE(OPT_CLIP_BOTTOM, "fl_on_start");
+            } else {
+                OPT_PLATE(OPT_CLIP_ROW_PORT, "fl_on_start");
+            }
+            gOption->portPick = -1;
+            Snd_PlaySe(1, 0);
+        } else if (gPad[0].gameRepeat & PADG_DOWN) {
+            if (gOption->cursor >= count) {
+                OPT_PLATE(OPT_CLIP_BOTTOM, "fl_off_start");
+            } else {
+                OPT_PLATE(OPT_CLIP_ROW_PORT, "fl_off_start");
+            }
+            gOption->cursor++;
+            if (gOption->cursor > count) {
+                gOption->cursor = 0;
+            }
+            if (gOption->cursor >= count) {
+                OPT_PLATE(OPT_CLIP_BOTTOM, "fl_on_start");
+            } else {
+                OPT_PLATE(OPT_CLIP_ROW_PORT, "fl_on_start");
+            }
+            gOption->portPick = -1;
+            Snd_PlaySe(1, 0);
+        } else if (gPad[0].gamePressed & PADG_CROSS) {
+            if (gOption->cursor >= count) {
+                Option_PortBack();
+            } else {
+                int node = Option_PortRow(gOption->portPage, gOption->cursor);
+                MenuJsonItem *item = node >= 0 ? &tree->item[node] : NULL;
+
+                if (item != NULL && item->childCount > 0) {
+                    int from = gOption->portPage;
+
+                    Flash_GotoLabel(&gOption->flash[0], "fl_menu_change", 1);
+                    OPT_PLATE(OPT_CLIP_ROW_PORT, "fl_off_start");
+                    OPT_PLATE(OPT_CLIP_BOTTOM, "fl_off_start");
+                    Option_PortOpen(node, from, 0);
+                    OPT_PLATE(OPT_CLIP_ROW_PORT, "fl_on_start");
+                    Snd_PlaySe(1, 1);
+                } else if (item != NULL && item->valueCount > 0) {
+                    OPT_PLATE(OPT_CLIP_ROW_PORT, "fl_ok");
+                    gOption->portEdit = node;
+                    gOption->portPick = node;
+                    gOption->value = Option_PortValueIndex(item);
+                    gOption->valueOld = gOption->value;
+                    gOption->picker = 4;
+                    gOption->value = 0;
+                    OPT_PLATE(OPT_CLIP_PICK, "fl_off_start");
+                    gOption->value = 1;
+                    OPT_PLATE(OPT_CLIP_PICK, "fl_off_start");
+                    gOption->value = gOption->valueOld;
+                    OPT_PLATE(OPT_CLIP_PICK, "fl_on_start");
+                    Flash_GotoLabel(&gOption->flash[0], "fl_value_in", 1);
+                    Snd_PlaySe(1, 1);
+                }
+            }
+        } else if (gPad[0].gamePressed & PADG_TRIANGLE) {
+            Option_PortBack();
+        }
+        break;
+    }
     case OPT_ITEM_TYPE:
         if (gPad[0].gamePressed & PADG_LEFT) {
             gOption->typePrev = gOption->type;
@@ -1306,6 +1799,30 @@ s32 Option_Input(void) {
                         Flash_ClipSetUv(flash, &ref, &uv); \
                     }
 
+#ifdef PORT
+/* One page of the port's tree: four generated rows, the Back bar, and the page that is sliding out. */
+static void Option_DrawPortPage(MFlash *flash) {
+    int count = Option_PortCount(gOption->portPage);
+    int i;
+
+    for (i = 0; i < OPT_PORT_ROWS; i++) {
+        int node = i < count ? Option_PortRow(gOption->portPage, i) : -1;
+
+        if (node >= 0) {
+            Option_PortSetRow(flash, i + 1, node);
+        } else {
+            char name[0x20];
+            sprintf(name, "mc_menu_plate_%d", i + 1);
+            Option_PortShow(flash, name, 0);
+        }
+    }
+    Option_PortSetSourceRows(flash, gOption->portFrom);
+    Option_PortSetSourceBottom(flash, gOption->portFrom);
+    Option_PortSetBack(flash, "mc_bottom_plate_1");
+    Option_PortShow(flash, "mc_bottom_plate_1", 1);
+}
+#endif
+
 /* Per frame: sets up every clip of the movie from the screen's state and draws the screen. */
 void Option_Draw(void) {
     MFlashRef ref;
@@ -1348,7 +1865,8 @@ void Option_Draw(void) {
     FlashAnim_Talk(flash, &mouth, &gOption->talk, 0);
 
     /* the icon of the page the cursor is in */
-    if (gOption->state == YOPT_SCREEN || (gOption->state >= YOPT_TYPE && gOption->state <= YOPT_ADJUST_RESET)) {
+    if (gOption->state == YOPT_SCREEN || gOption->state == YOPT_PORT ||
+        (gOption->state >= YOPT_TYPE && gOption->state <= YOPT_ADJUST_RESET)) {
         IconWin_SetIcon(1);
     } else if (gOption->state == YOPT_SOUND ||
                (gOption->state >= YOPT_STEREO && gOption->state <= YOPT_SND_RESET && gOption->state != YOPT_BGM)) {
@@ -1373,21 +1891,13 @@ void Option_Draw(void) {
                 Option_SetMenuText(flash, &ref, name, uv);
             }
             if (gOption->fromPage == 1) {
-                for (i = 0; i < 3; i++) {
-                    /* The same variable as the picker's base below: with a variable of its own (or the
-                       shift written in place) the constants 0x80 / 0x200 and the picker's base come out in
-                       each other's saved registers. */
-                    baseY = rows4 << 5;
-                    uv.x0 = 0;
-                    uv.y0 = i * 0x20 + baseY;
-                    uv.x1 = 0x200;
-                    uv.y1 = i * 0x20 + 0xA0;
-                    sprintf(name, "mc_menu_plate_%d", i + 5);
-                    Option_SetMenuText(flash, &ref, name, uv);
+                /* The Screen page, now with its fourth row (Graphics), sliding out under the top page. */
+                for (i = 0; i < 4; i++) {
+                    Option_PortSetScreenRow(flash, i + 5, i);
                 }
-                sprintf(name, "mc_menu_plate_%d", 8);
-                Flash_FindLabel(flash, NULL, name, &ref);
-                Flash_ClipSetFlags(flash, &ref, 2, 0);
+                if (!gOption->portReady) {
+                    Option_PortShow(flash, "mc_menu_plate_8", 0);
+                }
             } else if (gOption->fromPage == 2 || gOption->fromPage == 3) {
                 uv.x0 = 0;
                 uv.y0 = 0xE0;
@@ -1451,24 +1961,23 @@ void Option_Draw(void) {
             Option_SetBottomText(flash, &ref, name, uv);
             break;
         case 1:
-            for (i = 0; i < 3; i++) {
-                uv.x0 = 0;
-                uv.y0 = i * 0x20 + 0x80;
-                uv.x1 = 0x200;
-                uv.y1 = i * 0x20 + 0xA0;
-                sprintf(name, "mc_menu_plate_%d", i + 1);
-                Option_SetMenuText(flash, &ref, name, uv);
-            }
-            sprintf(name, "mc_menu_plate_%d", 4);
-            Flash_FindLabel(flash, NULL, name, &ref);
-            Flash_ClipSetFlags(flash, &ref, 2, 0);
             for (i = 0; i < 4; i++) {
-                uv.x0 = 0;
-                uv.x1 = 0x200;
-                uv.y1 = i * 0x20 + 0x20;
-                uv.y0 = i * 0x20;
-                sprintf(name, "mc_menu_plate_%d", i + 5);
-                Option_SetMenuText(flash, &ref, name, uv);
+                Option_PortSetScreenRow(flash, i + 1, i);
+            }
+#ifdef PORT
+            if (gOption->portFrom >= 0) {
+                Option_PortSetSourceRows(flash, gOption->portFrom);
+            } else
+#endif
+            {
+                for (i = 0; i < 4; i++) {
+                    uv.x0 = 0;
+                    uv.x1 = 0x200;
+                    uv.y1 = i * 0x20 + 0x20;
+                    uv.y0 = i * 0x20;
+                    sprintf(name, "mc_menu_plate_%d", i + 5);
+                    Option_SetMenuText(flash, &ref, name, uv);
+                }
             }
             Flash_FindLabel(flash, NULL, "mc_layout_bg", &ref);
             Flash_ClipSetTex(flash, &ref, gSaveData->unk1694 * 2);
@@ -1480,12 +1989,19 @@ void Option_Draw(void) {
             uv.y1 = 0x40;
             sprintf(name, "mc_bottom_plate_%d", 1);
             Option_SetBottomText(flash, &ref, name, uv);
-            uv.y0 = 0;
-            uv.x0 = 0;
-            uv.x1 = 0x100;
-            uv.y1 = 0x20;
-            sprintf(name, "mc_bottom_plate_%d", 2);
-            Option_SetBottomText(flash, &ref, name, uv);
+#ifdef PORT
+            if (gOption->portFrom >= 0) {
+                Option_PortSetSourceBottom(flash, gOption->portFrom);
+            } else
+#endif
+            {
+                uv.y0 = 0;
+                uv.x0 = 0;
+                uv.x1 = 0x100;
+                uv.y1 = 0x20;
+                sprintf(name, "mc_bottom_plate_%d", 2);
+                Option_SetBottomText(flash, &ref, name, uv);
+            }
             uv.y0 = 0;
             uv.y1 = 0x100;
             uv.x0 = 0;
@@ -1753,6 +2269,11 @@ void Option_Draw(void) {
                 Flash_ClipSetFlags(flash, &ref, 2, 0);
             }
             break;
+#ifdef PORT
+        case OPT_PAGE_PORT:
+            Option_DrawPortPage(flash);
+            break;
+#endif
     }
 
     /* the two-way picker's captions */
@@ -1771,6 +2292,16 @@ void Option_Draw(void) {
         uv.x1 = 0x100;
         uv.y0 = baseY + i * 0x20;
         sprintf(name, "mc_select_plate_%d", i + 1);
+#ifdef PORT
+        if (gOption->page == OPT_PAGE_PORT) {
+            if (gOption->portPick >= 0) {
+                Option_PortSetValue(flash, i + 1, gOption->portPick, i);
+            } else {
+                Option_PortShow(flash, name, 0);
+            }
+            continue;
+        }
+#endif
         if (gOption->picker < 7) {
             Flash_FindLabel(flash, name, "mc_select_text_off", &ref);
             Flash_ClipSetUv(flash, &ref, &uv);
@@ -1960,7 +2491,17 @@ void Option_Draw(void) {
         Flash_Draw(&gOption->flash[i]);
     }
     IconWin_Draw();
-    MsgWin_Draw(0, 0, gOption->voiceLine);
+#ifdef PORT
+    if (gOption->state == OPT_ST_PORT ||
+        (gOption->state == OPT_ITEM_SCREEN && gOption->cursor == OPT_ROW_GRAPHICS && gOption->portReady)) {
+        u16 *desc = Option_PortCurrentDesc();
+        MsgWin_Draw(0, 0, -1);
+        MsgWin_PortDrawString(desc);
+    } else
+#endif
+    {
+        MsgWin_Draw(0, 0, gOption->voiceLine);
+    }
     ColorFade_Draw();
     if (gOption->mcBusy) {
         gOption->mcBusy = McFlow_Update();
@@ -2017,6 +2558,11 @@ void Option_PlateGoto(s32 unused, s32 clip, char *label) {
         case OPT_CLIP_ROW_CTRL:
             sprintf(name, "mc_menu_plate_%d", gOption->cursor - 16);
             break;
+#ifdef PORT
+        case OPT_CLIP_ROW_PORT:
+            sprintf(name, "mc_menu_plate_%d", gOption->cursor < OPT_PORT_ROWS ? gOption->cursor + 1 : 1);
+            break;
+#endif
     }
     Flash_FindLabel(flash, NULL, name, &ref);
     Flash_ClipGotoLabel(flash, &ref, label);
@@ -2252,6 +2798,7 @@ void Option_Term(void) {
     for (i = 0; i < OPTION_FLASH_NUM; i++) {
         Flash_Destroy(&gOption->flash[i]);
     }
+    OptionLabels_Term();
     if (gOption->res != NULL) {
         Heap_Free(gOption->res);
         gOption->res = NULL;

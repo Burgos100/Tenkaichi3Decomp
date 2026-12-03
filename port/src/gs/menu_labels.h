@@ -42,6 +42,13 @@ int MenuLabels_Make(const char *dataDir, const char *outDir, int anyDisc, char *
    and while chosen, malloc'ed into out[0] and out[1]. 0 (both NULL): not the USA release's archives, or a letter
    none of them has. Files only, a few tenths of a second; may run in a thread of its own. */
 int MenuLabels_MainItem(const char *dataDir, unsigned char *out[2]);
+/* Composes arbitrary texts in the disc's lettering, all in one setup of the cutter (archives 448 and 449 read
+   once): normal[k] and selected[k] are 512 x 32 RGBA pictures for texts[k], malloc'ed, or NULL for a text whose
+   letters the disc does not have. The donor labels are the main menu's own English labels (compiled in, so this
+   does not need labels.tsv, game-text or the character select); the stage select's names lend the letters the main
+   menu lacks. Returns 1 when the cutter was set up (check each pair), 0 when it could not be (all pairs NULL). */
+int MenuLabels_ComposeTexts(const char *dataDir, const char *const *texts, int count,
+                            unsigned char **normal, unsigned char **selected);
 /* What the label sheet's pixels hold for such a picture (512 x 32 values into `out`): each pixel the colour of
    `table` (the sheet's 256 colours, in the order they are in memory) nearest to it. The game's write and the list of
    labels (which finds the sheet by its pixels) both use this, so the two agree. */

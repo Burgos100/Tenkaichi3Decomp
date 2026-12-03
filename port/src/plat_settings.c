@@ -57,6 +57,12 @@ static const char *path(void) {
 #endif
 }
 
+/* Where bt3_settings.txt is (NULL: settings are switched off). The menu's bt3_menu.json is looked for in the
+   same directory. */
+const char *Port_SettingsPath(void) {
+    return path();
+}
+
 static void load(void) {
     char line[128], name[24];
     int value;

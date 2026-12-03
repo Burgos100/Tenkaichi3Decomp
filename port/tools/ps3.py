@@ -54,7 +54,10 @@ def compile_one(f, route="game", extra_cpp=(), hard_float=False, altivec=False):
     elif route == "newlib":
         # The PS2's maths library: no port_libm.h here (its #define pow Port_pow would rename the
         # library's own __DECL_SIMD_pow macro); newlib_shim.h comes in on top (see ps3port.py).
-        cpp = ["gcc", "-m32", "-std=gnu99", "-D_POSIX_THREADS=1", "-D_POSIX_MONOTONIC_CLOCK=1", "-E", "-O2", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-fno-strict-aliasing", "-ffp-contract=off", "-fcommon", "-w",
+        # LP64, like the PPU target: with -m32 the target's <stdint.h> picks "unsigned long" for
+        # uint32_t, and clang (powerpc64) then makes those fields 64 bits wide. The bit-twiddling
+        # routines (floorf's union, for one) read a 64-bit word and return 0 for every x >= 0.
+        cpp = ["gcc", "-m64", "-std=gnu99", "-D_POSIX_THREADS=1", "-D_POSIX_MONOTONIC_CLOCK=1", "-E", "-O2", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-fno-strict-aliasing", "-ffp-contract=off", "-fcommon", "-w",
                "-fno-pic", "-fno-builtin", "-msoft-float", "-mno-sse", "-mno-mmx", "-malign-double",
                "-Iport/include", "-isystem", LIBCINC]
     else:
