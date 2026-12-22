@@ -45,8 +45,8 @@ s32 StgNav_Bind(void) {
         return -1;
     }
     file = STGNAV_STAGE;
-    start = Port_ReadLe32(&file[0x10]);
-    end = Port_ReadLe32(&file[0x11]);
+    start = file[0x10];
+    end = file[0x11];
     data = (StgNavData *)&file[start / 4];
     if (end == start) {
         return -2;
