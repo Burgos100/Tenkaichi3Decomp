@@ -352,11 +352,12 @@ static int ps3_replace(const char *path, const u8 *data, size_t size) {
         return 0;
     }
     f = fopen(path, "rb");
+    ok = f == NULL && !ps3_file_exists(path);
     if (f != NULL) {
         n = fread(old, 1, size + 1, f);
+        ok = n == 0 ? !ferror(f) : n == size && Le_SaveToNative(old, (u32)size);
         fclose(f);
     }
-    ok = n == 0 || (n == size && Le_SaveToNative(old, (u32)size));
     free(old);
     if (ok) {
         remove(path);
