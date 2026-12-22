@@ -173,7 +173,9 @@ typedef struct FxArg3 {
     /* 0x0 */ s32 objId;
     /* 0x4 */ s32 unk4;
     /* 0x8 */ f32 scale;
+#ifndef PORT_PS3 /* passed by value there: it must be as long as the definition's EftBodyFxArg, or scale is lost */
     /* 0xC */ s32 unkC;
+#endif
 } FxArg3;
 
 /* Argument of EftAbsorb_Start / EftAbsorb_StartHands / EftCharaFx_Start. */
