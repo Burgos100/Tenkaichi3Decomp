@@ -140,13 +140,17 @@ int __wrap_Progress_Main(int arg) {
     /* test_demo=1 (testing): the attract-demo battle instead of the menus, CPU against CPU, set up exactly as
        headless.c does for BT3_DEMO; the game ends when it comes back to the menus. */
     if (Port_Setting("test_demo", 0) != 0) {
+        extern int Port_TestFight(int done); /* port/src/test_fight.c */
         static int sRan;
-        if (sRan++ > 0) {
-            fprintf(stderr, "bt3: battle finished\n");
-            exit(0);
+        if (!Port_TestFight(sRan)) {
+            if (sRan > 0) {
+                fprintf(stderr, "bt3: battle finished\n");
+                exit(0);
+            }
+            Demo_SetupBattle();
+            fprintf(stderr, "bt3: attract-demo battle\n");
         }
-        Demo_SetupBattle();
-        fprintf(stderr, "bt3: attract-demo battle\n");
+        sRan++;
         return 0;
     }
     gPortMenuMode = !sMenuScene3D;

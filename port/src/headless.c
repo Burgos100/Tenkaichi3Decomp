@@ -203,6 +203,14 @@ int __wrap_Progress_Main(int arg) {
             return r;
         }
     }
+    {
+        extern int Port_TestFight(int done); /* port/src/test_fight.c */
+        if (path == NULL && Port_TestFight(sBattles)) {
+            sBattles++;
+            fflush(stdout);
+            return 0;
+        }
+    }
     if (sBattles++ > 0) {
         printf("bt3: battle finished\n");
         exit(0);

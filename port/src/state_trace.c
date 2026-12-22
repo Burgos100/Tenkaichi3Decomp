@@ -76,6 +76,10 @@ void Port_StateTraceBlank(void) {
     uint32_t h = 2166136261u;
     int i, k, n;
 
+    {
+        extern void Port_TestFightBlank(void); /* port/src/test_fight.c */
+        Port_TestFightBlank();
+    }
     if (!trace_on()) {
         return;
     }
