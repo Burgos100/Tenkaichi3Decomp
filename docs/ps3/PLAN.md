@@ -97,16 +97,16 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | 4.1 | Mezclador en `ps3audio.c`: 48 kHz, voces, volumen, panorama y tono | `ps3-sonido` | 1.1 | Un WAV generado coincide con el del PC | hecha |
 | 4.2 | Efectos: decodificar ADPCM y atender la cola `SndCmd` | `ps3-sonido` | 4.1 | Suenan menús y golpes | hecha; falta escucharlos |
 | 4.3 | Música y voces ADX: las 13 funciones `ADXT_*`, lectura en segundo plano | `ps3-sonido` | 4.1 | Seis reproductores a la vez sin cortes | hecha (187,5 bloques/s en RPCS3, 0 atrasos); seis a la vez solo en qemu |
-| 4.4 | Vídeos de apertura y final con audio | `ps3-sonido` | 4.3 | Apertura completa y sincronizada | en curso |
+| 4.4 | Vídeos de apertura y final con audio | `ps3-sonido` | 4.3 | Apertura completa y sincronizada | hecha (apertura: 2.811 imágenes, 0 omitidas en RPCS3); falta el mando físico |
 
 ### Fase 5 — Juego completo
 
 | Id | Tarea | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|
 | 5.1 | Recorrer los demás menús: Dragon History, torneos, tienda, evolución, opciones, repeticiones | `ps3-datos` | 1.7 | Cada pantalla abre, funciona y sale | lista |
-| 5.2 | Clasificar los 245 rellenos: implementar, dejar inofensivo o quitar | `ps3-runtime` | 1.7 | Ninguno se invoca en una sesión normal | lista |
+| 5.2 | Clasificar los 245 rellenos: implementar, dejar inofensivo o quitar | `ps3-runtime` | 1.7 | Ninguno se invoca en una sesión normal | en curso |
 | 5.3 | Guardado y carga; compatibilidad con partidas de PS2/PC | `ps3-datos` | 5.1 | Guardar, reiniciar y cargar sin pérdida | bloqueada |
-| 5.4 | Dos mandos, vibración y sticks | `ps3-runtime` | 1.7 | 1P vs 2P completo | lista |
+| 5.4 | Dos mandos, vibración y sticks | `ps3-runtime` | 1.7 | 1P vs 2P completo | lista, después de 5.2 |
 | 5.5 | Peleas de resistencia: todos los personajes, escenarios y transformaciones | `ps3-pruebas` | 3.5, 4.3 | 161 personajes y todos los escenarios sin cierres | bloqueada |
 
 ### Fase 6 — PS3 real y publicación
