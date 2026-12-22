@@ -433,6 +433,17 @@ void Snd_Init(void) {
     func_00296B48(5);
     Snd_RpcInit();
     Snd_SetMasterVolume(0x7F);
+#if defined(PORT_PS3)
+    {   /* the six stream players: File_Init here does not go through File_InitAdx, which creates them */
+        extern AdxPlayer gAdxPlayerTbl[];
+        extern ADXT_HN ADXT_Create(s32 maxnch, void *work, s32 worksize);
+        s32 i;
+
+        for (i = 0; i < ADX_PLAYER_COUNT; i++) {
+            gAdxPlayerTbl[i].adxt = ADXT_Create(2, NULL, 0); /* (needs no work memory: snd_adx.c) */
+        }
+    }
+#endif
 }
 
 /* Shuts the driver down and frees everything. No callers. (The loop unloads only empty slots, i.e. nothing.) */

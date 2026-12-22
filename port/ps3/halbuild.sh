@@ -27,6 +27,7 @@ SND="$FLAGS -DPORT_PS3 -Iport/ps3 -Iport/ps3/sdl"
 ppu-gcc $SND port/ps3/ps3audio.c -o port/build/ps3/ps3audio.o
 ppu-gcc $SND port/ps3/ps3mix.c -o port/build/ps3/ps3mix.o
 ppu-gcc $SND port/src/gs/snd_se.c -o port/build/ps3/snd_se.o
+ppu-gcc $SND port/src/gs/snd_adx.c -o port/build/ps3/snd_adx.o
 echo "== ps3compat"
 ppu-gcc $FLAGS -msoft-float port/ps3/ps3compat.c -o port/build/ps3/ps3compat.o
 echo "== gs_rsx2d (hard float: librsx uses the hard-float ABI)"
