@@ -206,7 +206,7 @@ void BtlObjLight_Init(void) {
     CommonRes *res = gCommonRes;
 
     memset(light, 0, sizeof(BtlObjLight));
-    light->res = (u8 *)res->data[0] + ((Port_ReadLe32((u8 *)res->data[0] + 4) >> 2) << 2);
+    light->res = (u8 *)res->data[0] + ((((u32 *)res->data[0])[1] >> 2) << 2);
     Res_RelocateOffsets(&light->res, light->res, light->res);
     Vec4_Set(&dir, 0.34f, -0.006f, 0.941f, 1.0f);
     BtlObjLight_SetDir(&dir);

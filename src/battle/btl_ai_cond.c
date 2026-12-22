@@ -165,7 +165,7 @@ s32 BtlAiCond_SeqFlag2(BtlAiWork *ai, u8 arg) {
     if (seq->depth == 0) {
         return 0;
     }
-    return ((Port_ReadLe16(&act->seqFlags[SEQ_TOP(seq).id]) >> 2) & 1) == arg;
+    return ((act->seqFlags[SEQ_TOP(seq).id] >> 2) & 1) == arg;
 }
 
 /* Condition 19: level below -1. */
@@ -2064,12 +2064,12 @@ void AiThink_EvalRules(AiThWork *ai, AiThRuleList *list) {
     s32 pass;
     s32 range;
 
-    for (n = 0; n < (s16)Port_ReadLe16(&list->count); n++) {
+    for (n = 0; n < list->count; n++) {
         s32 group;
 
         plan->ruleNo = n;
         rule = &list->rules[n];
-        group = (s16)Port_ReadLe16(&rule->group);
+        group = rule->group;
         if (skipGroup == group) {
             continue;
         }
@@ -2242,7 +2242,7 @@ void AiThink_BindData(s32 owned) {
     if (owned != 1) {
         u32 *file = gCommonRes->data[0];
 
-        p = (u8 *)file + ((Port_ReadLe32(&file[4]) >> 2) << 2);
+        p = (u8 *)file + ((file[4] >> 2) << 2);
     }
     if (p == NULL) {
         return;
@@ -2253,18 +2253,18 @@ void AiThink_BindData(s32 owned) {
     p = (u8 *)data + 0x148;
     data->act = (AiThActTable *)p;
     ((AiThActTable *)p)->unk4 = (u8 *)data + 0x8D0;
-    p += Port_ReadLeS32(&data->size[0]);
+    p += data->size[0];
     for (i = 0; i < 8; i++) {
         data->rules[i] = (AiThRuleList *)p;
         ((AiThRuleList *)p)->rules = (AiThRule *)(p + 8);
-        p += Port_ReadLeS32(&data->size[1 + i]);
+        p += data->size[1 + i];
     }
     for (i = 0; i < 32; i++) {
         data->profile[i] = p;
-        if (Port_ReadLeS32(&data->size[9 + i]) == 0) {
+        if (data->size[9 + i] == 0) {
             data->profile[i] = NULL;
         }
-        p += Port_ReadLeS32(&data->size[9 + i]);
+        p += data->size[9 + i];
     }
     gBtlAi->data = data;
     if (owned == 1) {

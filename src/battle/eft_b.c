@@ -1350,8 +1350,8 @@ void EftStageScroll_Load(void) {
     f32 deg;
     f32 angle;
 
-    p = file + (Port_ReadLe32(file + 0x1C) / 4) * 4;
-    texPack = file + (Port_ReadLe32(file + 0x18) / 4) * 4;
+    p = file + (*(u32 *)(file + 0x1C) / 4) * 4;
+    texPack = file + (*(u32 *)(file + 0x18) / 4) * 4;
     gEftStageScroll->enabled = 1;
     EFTB_READ_INT(v, p);
     gEftStageScroll->size = v;

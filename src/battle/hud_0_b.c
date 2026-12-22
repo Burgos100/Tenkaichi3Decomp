@@ -226,7 +226,7 @@ s32 BtlMenu_IsControls(BtlMenu *menu) {
 u16 *BtlMenu_GetText(s32 n) {
     u32 *file = *(u32 **)(gCommonRes->unk20 + 8);
 
-    return (u16 *)(file + Port_ReadLe32(&file[n]) / 4);
+    return (u16 *)(file + file[n] / 4);
 }
 
 /* Text of a menu item. */
@@ -614,7 +614,7 @@ void BtlMenu_Init(void) {
     memset(gBtlMenu, 0, sizeof(*gBtlMenu));
     BtlMenu_SetActive();
     file = *(u32 **)(gCommonRes->unk20 + 8);
-    gBtlMenu->tex = (BtlMenuTexFile *)(file + Port_ReadLe32(&file[7]) / 4);
+    gBtlMenu->tex = (BtlMenuTexFile *)(file + file[7] / 4);
     Res_RelocateOffsets(&gBtlMenu->tex, gBtlMenu->tex, gBtlMenu->tex);
 }
 

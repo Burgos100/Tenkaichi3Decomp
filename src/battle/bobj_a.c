@@ -24,6 +24,9 @@ extern void Vec4_Copy(Vec4 *dst, Vec4 *src);
 extern void Vec3_Sub(Vec4 *dst, Vec4 *a, Vec4 *b);
 extern void Mtx_MulVec4(Vec4 *dst, Mtx44 *m, Vec4 *v);
 extern void Bpe_Decode(void *src, void *dst, s32 *size);
+#ifdef PORT_PS3
+extern int Le_ConvertAnim(u8 *anim, u32 size); /* port/ps3/le: a decoded motion to host order */
+#endif
 extern f32 BtlObj_GetUnk44FC4(void);
 #ifdef PORT /* PC build: the full parameter list (see BtlObjMdl_CopyTexAlpha) */
 extern void Res_RelocateOffsets(void *out, void *base, void *hdr);
@@ -367,6 +370,11 @@ BobjAnim *BtlObjAnim_Load(BobjObj *obj, void *buf, s32 anim, s32 *size) {
     } else if (obj->mdl.anims[anim] != NULL) {
         Bpe_Decode(obj->mdl.anims[anim], buf, size);
         ret = buf;
+#ifdef PORT_PS3
+        if (*size != 0 && !Le_ConvertAnim(buf, *size)) { /* size 0: the buffer keeps the previous motion */
+            ret = NULL;
+        }
+#endif
     } else {
         ret = NULL;
     }

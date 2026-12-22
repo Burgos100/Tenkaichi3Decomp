@@ -38,7 +38,9 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 4. **Primero correcto, después rápido.** El float por software se conserva hasta poder comparar; luego se cambia y se mide.
 5. **El 3D no emula la VU1.** Se siguen los tres shaders que ya existen (`vu0`, `vu4`, `vu6`), portados a Cg. El
    intérprete queda como respaldo y como referencia de imagen.
-6. **No se inventa lo que ya está resuelto.** El port de Vita (arielxflores/Tenkaichi3Decomp-Vita, misma base) ya
+6. **Los flujos VIF de disco se convierten al cargar**, intercambiando sus palabras de 32 bits; el renderer los recibe
+   nativos. Solo los paquetes GIF de píxeles siguen en little-endian.
+7. **No se inventa lo que ya está resuelto.** El port de Vita (arielxflores/Tenkaichi3Decomp-Vita, misma base) ya
    resolvió float por hardware, renderer sin SDL y sonido: se consulta antes de diseñar. Misma licencia, AGPL-3.0;
    lo que se tome lleva su atribución.
 
@@ -50,19 +52,20 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 |---|---|---|---|---|---|
 | 0.1 | Compilación en Docker por carpeta y prueba desatendida (`port/ps3/dev/`) | principal | — | Compila y ejecuta con un comando cada una | hecha |
 | 0.2 | Punto único de conversión y `le_check` | principal | — | Enlazado; el juego llama a `Port_FileToNative` | hecha |
-| 0.3 | **PC de referencia** sin ventana en Docker: misma pelea de demostración, volcado de estado por tick | `ps3-referencia` | — | Dos ejecuciones dan el mismo volcado en los ticks 1, 60 y 300 | lista |
+| 0.3 | **PC de referencia** sin ventana en Docker: misma pelea de demostración, volcado de estado por tick | `ps3-referencia` | — | Dos ejecuciones dan el mismo volcado en los ticks 1, 60 y 300 | hecha |
+| 0.5 | Reparar el build de PC de la rama actual (7 archivos no compilan desde el fork) | `ps3-referencia` | 0.3 | `BT3_REF=HEAD` da el mismo estado que `48d66c1` en los ticks 1, 60 y 300 | en curso |
 | 0.4 | Volcado equivalente en PS3 y comparador que tenga en cuenta el orden de bytes | `ps3-referencia` | 0.3, 1.7 | Lista las variables distintas por nombre | bloqueada |
 
 ### Fase 1 — Cargar una pelea (sin exigir imagen)
 
 | Id | Tarea | Archivos propios | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|---|
-| 1.1 | Bancos de sonido: cabecera, sección HD y secuencias (0x14A-0x170, 0xBDA-0xD1B) | `le_snd.c`, `src/sys/snd.c` | `ps3-sonido` | 0.2 | `le_check` acepta todos los bancos | lista |
-| 1.2 | Personajes: modelos, huesos, texturas y animaciones BPE (0x590-0xBD9) y objetos (0xD1C-0xD47) | `le_chara.c`, lectores `bobj*`, `btl_obj*` | `ps3-datos` | 0.2 | `le_check` acepta los 161 personajes con todos sus trajes | lista |
-| 1.3 | Parámetros de luchador e IA (8-0x149) | `le_battle.c`, `btl_ai*`, `btl_char*` | `ps3-datos` | 0.2 | `le_check` acepta los 322 archivos | lista |
-| 1.4 | Scripts, HUD y efectos (6, 7, 0x1FF+, archivos comunes 2 y 3) | `le_battle.c`, `btl_script*`, `hud_*`, `eft_*` | `ps3-datos` | 0.2 | `le_check` los acepta y no queda `Port_ReadLe*` en sus lectores | lista |
-| 1.5 | Escenarios: geometría, colisión, rutas y animación (0x171-0x1C0) | `le_stage.c`, `stg*`, `col_*` | `ps3-datos` | 0.2 | `le_check` acepta todos los escenarios | lista |
-| 1.6 | Conversiones numéricas de 64 bits a float | `ps3softint.c`, `plat_libm.c` | `ps3-runtime` | — | Coinciden bit a bit con el PC en casos límite y al azar | lista |
+| 1.1 | Bancos de sonido: cabecera, sección HD y secuencias (0x14A-0x170, 0xBDA-0xD1B) | `le_snd.c`, `src/sys/snd.c` | `ps3-sonido` | 0.2 | `le_check` acepta todos los bancos | hecha en PC, falta RPCS3 |
+| 1.2 | Personajes: modelos, huesos, texturas y animaciones BPE (0x590-0xBD9) y objetos (0xD1C-0xD47) | `le_chara.c`, lectores `bobj*`, `btl_obj*` | `ps3-datos` | 0.2 | `le_check` acepta los 161 personajes con todos sus trajes | en curso |
+| 1.3 | Parámetros de luchador e IA (8-0x149) | `le_battle.c`, `btl_ai*`, `btl_char*` | `ps3-datos` | 0.2 | `le_check` acepta los 322 archivos | hecha en PC, falta RPCS3 |
+| 1.4 | Scripts, HUD y efectos (6, 7, 0x1FF+, archivos comunes 2 y 3) | `le_battle.c`, `btl_script*`, `hud_*`, `eft_*` | `ps3-datos` | 0.2 | `le_check` los acepta y no queda `Port_ReadLe*` en sus lectores | hecha en PC, falta RPCS3 |
+| 1.5 | Escenarios: geometría, colisión, rutas y animación (0x171-0x1C0) | `le_stage.c`, `stg*`, `col_*` | `ps3-datos` | 0.2 | `le_check` acepta todos los escenarios | en curso |
+| 1.6 | Conversiones numéricas de 64 bits a float | `ps3softint.c`, `plat_libm.c` | `ps3-runtime` | — | Coinciden bit a bit con el PC en casos límite y al azar | en curso |
 | 1.7 | **Integración:** la pelea carga y avanza | los anteriores | principal | 1.1-1.6 | 600 ticks de pelea en RPCS3 sin cerrarse | bloqueada |
 | 1.8 | Corregir diferencias de estado con el PC | según el hallazgo | `ps3-datos` | 0.4, 1.7 | Vida, posición y acción iguales en los ticks 1, 60 y 300 | bloqueada |
 
@@ -71,7 +74,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | Id | Tarea | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|
 | 2.1 | Medir: ms por tick de lógica, por módulo | `ps3-runtime` | 1.7 | Tabla con las 20 funciones más caras | bloqueada |
-| 2.2 | Estudio del float por hardware en el PPU: qué cambia respecto a la PS2 (truncado, sin infinitos) y qué hizo Vita | `ps3-runtime` | — | Informe con opción recomendada y prueba pequeña que compila | lista |
+| 2.2 | Estudio del float por hardware en el PPU: qué cambia respecto a la PS2 (truncado, sin infinitos) y qué hizo Vita | `ps3-runtime` | — | Informe con opción recomendada y prueba pequeña que compila | en curso |
 | 2.3 | Aplicarlo al juego (ABI de todos los objetos a la vez) | `ps3-runtime` | 1.8, 2.2 | Pelea completa; divergencia frente al PC medida y aceptada | bloqueada |
 | 2.4 | VU0 (matrices y vectores) con AltiVec | `ps3-runtime` | 2.3 | Lógica por debajo de 8 ms por imagen de 60 Hz | bloqueada |
 
@@ -79,8 +82,8 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 
 | Id | Tarea | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|
-| 3.1 | VIF/VU1 en big-endian: desempaquetado e intérprete | `ps3-render` | — | Mismo resultado que un PC con los mismos paquetes | lista |
-| 3.2 | Shaders `vu0`, `vu4`, `vu6` y `gs` en Cg, compilados con `cgcomp` | `ps3-render` | — | Compilan y caben en los límites del RSX | lista |
+| 3.1 | VIF/VU1 en big-endian: desempaquetado e intérprete | `ps3-render` | — | Mismo resultado que un PC con los mismos paquetes | en curso |
+| 3.2 | Shaders `vu0`, `vu4`, `vu6` y `gs` en Cg, compilados con `cgcomp` | `ps3-render` | — | Compilan y caben en los límites del RSX | en curso |
 | 3.3 | Base del backend 3D: destinos, profundidad, caché de texturas y anillo de vértices | `ps3-render` | 3.1, 3.2 | Escenario y luchadores visibles y texturizados | bloqueada |
 | 3.4 | Mezclas, máscaras, contorno, sombras y transparencias | `ps3-render` | 3.3 | Capturas equivalentes a las del PC en 6 escenas | bloqueada |
 | 3.5 | Posprocesado: profundidad como textura, brillo, desenfoque | `ps3-render` | 3.4 | Igual, en escenas con ataques especiales | bloqueada |
@@ -147,7 +150,7 @@ Definidos en `.claude/agents/`. El modelo y el esfuerzo dependen de lo que cuest
 2. Solo la sesión principal integra en `ps3/build-docker` y lanza RPCS3, salvo que encargue una prueba a `ps3-pruebas`.
 3. Nada se da por hecho sin su prueba. Si no se pudo probar, se dice.
 4. Los datos del disco no entran nunca en el repositorio, tampoco recortados ni como archivos de prueba.
-5. El código del juego que no es de PS3 debe seguir compilando igual: los cambios van bajo `PORT_PS3`.
+5. Los cambios de PS3 no alteran el PC: van bajo `PORT_PS3`. El fork ya incumplía esto al empezar; lo arregla la tarea 0.5.
 6. No se publica ni se sube nada sin que el usuario lo pida.
 
 ## 7. Riesgos
