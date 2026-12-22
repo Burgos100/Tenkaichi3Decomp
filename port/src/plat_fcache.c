@@ -16,6 +16,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(PORT_PS3)
+#include <unistd.h>
+#endif
 extern void Port_StateTouch(void *p, unsigned long n); /* gs/state.c */
 
 extern const char *Port_FileRoot(void);              /* plat_file.c: BT3_DATA or "gamedata" */
@@ -247,7 +250,20 @@ size_t Port_FileReadAt(const char *rel, long offset, void *buf, size_t bytes) {
     if (i >= 0 && offset >= 0 && offset < sSlot[i].size && fseek(sSlot[i].fp, sSlot[i].base + offset, SEEK_SET) == 0) {
         size_t left = (size_t)(sSlot[i].size - offset);
         Port_StateTouch(buf, bytes); /* (gs/state.c: file data straight into watched memory) */
+#if defined(PORT_PS3)
+        {   /* not through the FILE's small buffer: 1 KB a read is slow from a USB drive */
+            ssize_t n;
+            int fd = fileno(sSlot[i].fp);
+            left = bytes < left ? bytes : left;
+            if (lseek(fd, sSlot[i].base + offset, SEEK_SET) >= 0) {
+                while (got < left && (n = read(fd, (char *)buf + got, left - got)) > 0) {
+                    got += (size_t)n;
+                }
+            }
+        }
+#else
         got = fread(buf, 1, bytes < left ? bytes : left, sSlot[i].fp);
+#endif
     }
     __sync_lock_release(&sLock);
     return got;

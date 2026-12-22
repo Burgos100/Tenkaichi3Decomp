@@ -89,9 +89,6 @@ typedef uint32_t u32;
 #define PS3_SD_HOME "/dev_hdd0/home"
 #endif
 #define PS3_SD_PREFIX "BASLUS-21678"
-#ifndef PS3_SD_ICON
-#define PS3_SD_ICON PS3_APP_ROOT "/ICON0.PNG"
-#endif
 
 static char sSdRoot[256];
 static int sSdRootReady;

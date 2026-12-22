@@ -27,13 +27,11 @@
 /* The RSX sees main memory through the LV2 page tables, and it needs the buffer's pages mapped by
    sys_mmapper with 1 MB pages and ANY access rights. That is what PSL1GHT's own newlib heap uses, but
    this port replaced newlib's sbrk with a BSS arena (ps3memory.c), so the buffers that the RSX reads
-   are mapped here directly instead of sitting in the ELF's .bss (64 KB pages, PPU access only). The
-   BSS copies stay as the fallback for a host that cannot map LV2 memory. */
+   are mapped here directly instead of sitting in the ELF's .bss (64 KB pages, PPU access only). */
 #define RSX_IO_SIZE (8u * 1024u * 1024u)
 #define RSX_CMD_SIZE (4u * 1024u * 1024u)
 
 static gcmContextData *sContext;
-static uint8_t sIoBufferBss[RSX_IO_SIZE] __attribute__((aligned(1024u * 1024u)));
 static void *sIoBuffer;
 static uint32_t *sDisplay[2];
 static uint32_t sDisplayOffset[2];
@@ -66,7 +64,6 @@ static int sExitAfter = -1;    /* test_exit_after: exit before capture on presen
    must be a 1 MB-aligned main-memory block, so the frame is copied here first. present_blit=0 forces the
    PPU path. */
 #define VIDEO_SCALE_BUF_SIZE (1024u * 1024u)
-static uint32_t sScaleBufBss[VIDEO_SCALE_BUF_SIZE / 4] __attribute__((aligned(VIDEO_SCALE_BUF_SIZE)));
 static void *sScaleBuf;
 static uint32_t sScaleOffset;
 static int sScaleMapped; /* 0: not tried, 1: mapped, -1: unavailable */
@@ -306,7 +303,7 @@ static int video_lv2_area(void) {
 
 /* A buffer the RSX can reach: 1 MB pages, any access right, mapped by the LV2 memory mapper. This is
    what PSL1GHT's sbrk constructor does for the newlib heap. Returns NULL when the host refuses the
-   mapping; the caller then falls back to its .bss copy. */
+   mapping. */
 static void *video_lv2_alloc(size_t size, const char *what) {
     sys_mem_addr_t mapped = 0;
     sys_mem_id_t mem_id = 0;
@@ -481,18 +478,10 @@ int Port_Ps3VideoInit(void) {
 
     sIoBuffer = video_lv2_alloc(RSX_IO_SIZE, "io");
     if (sIoBuffer == NULL) {
-        sIoBuffer = sIoBufferBss;
-        video_logf("vid: io buffer on .bss 0x%x", (unsigned)(uintptr_t)sIoBuffer);
-    } else {
-        video_logf("vid: io buffer LV2 mapped at 0x%x", (unsigned)(uintptr_t)sIoBuffer);
+        video_logf("vid: no memory for the RSX");
+        return -1;
     }
     sScaleBuf = video_lv2_alloc(VIDEO_SCALE_BUF_SIZE, "scale");
-    if (sScaleBuf == NULL) {
-        sScaleBuf = sScaleBufBss;
-        video_logf("vid: scale buffer on .bss 0x%x", (unsigned)(uintptr_t)sScaleBuf);
-    } else {
-        video_logf("vid: scale buffer LV2 mapped at 0x%x", (unsigned)(uintptr_t)sScaleBuf);
-    }
 
     ret = rsxInit(&sContext, RSX_CMD_SIZE, RSX_IO_SIZE, sIoBuffer);
     video_logf("vid: rsxInit ret=0x%x ctx=0x%x", (unsigned)ret, (unsigned)(uintptr_t)sContext);
@@ -587,7 +576,7 @@ int Port_Ps3VideoInit(void) {
 /* The scale buffer in the RSX's address space. */
 static int video_scale_map(void) {
     if (sScaleMapped == 0) {
-        if (gcmMapMainMemory(sScaleBuf, VIDEO_SCALE_BUF_SIZE, &sScaleOffset) != 0) {
+        if (sScaleBuf == NULL || gcmMapMainMemory(sScaleBuf, VIDEO_SCALE_BUF_SIZE, &sScaleOffset) != 0) {
             sScaleMapped = -1;
             video_logf("vid: scale blit unavailable (map failed); using the PPU scaler");
             return 0;
@@ -812,7 +801,6 @@ static void video_maintain_command_buffer(void) {
     sContext->current = sCmdFirst;
     sContext->end = sCmdEnd;
     sRingPrevFrame = sCmdFirst;
-    video_logf("vid: command ring restarted (max frame %u bytes)", sRingMaxFrameBytes);
 }
 
 /* Waits for the flip queued by the previous present; see the prototype above. */
