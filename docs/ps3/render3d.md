@@ -5,8 +5,8 @@ RSX. **[medido]**: visto en RPCS3. **[consola]**: RPCS3 no puede decirlo. La ref
 software, salvo en `TEST.DATE` y `FBA`, que no tiene: allí la barra de ki sale siempre llena y el cielo, más claro.
 
 Comparar: `test_rsx3d_pair=N` dibuja una lista de cada N dos veces, por software y en el RSX, y guarda las dos capturas.
-Volver al software: `rsx3d=0`. **[medido]** una lista de pelea: 13 a 25 ms de PPU, a 30 imágenes por segundo; por
-software, de 2,5 a 4,4 s.
+Volver al software: `rsx3d=0`. **[medido]** una lista de pelea: 13 a 25 ms de PPU en una ejecución; 20 a 71 en
+otras dos, con el PC cargado. Por software, de 2,5 a 4,4 s.
 
 ## 1. Dónde se engancha
 
@@ -126,8 +126,6 @@ No se portan: paquetes de texturas, luz de borde de los mods, muestreo por bloqu
 
 ## 9. Orden de construcción
 
-Cada paso termina con una captura comparada con el software en la misma escena.
-
 1. **Escenario sin textura**: destino Z24S8, anillo, `vu4`, `GsGpu_Draw` solo para borrados.
 2. **Escenario con textura**: caché compartida, repetición, prueba de alfa.
 3. **Luchadores**: `vu0` capas 0 y 1. Valida huesos y empates de profundidad.
@@ -145,6 +143,7 @@ Queda margen para la geometría del escenario y más texturas.
 
 ## 11. Riesgos
 
+- **Fallo abierto, intermitente**: cielo blanco que acumula fotogramas anteriores (1 ejecución de 5 sin pares).
 - El orden de bytes al leer Z24S8 como color y el comportamiento de la plantilla pueden diferir entre RPCS3 y la consola.
 - `cgcomp` quita la corrección de perspectiva a un `MUL` que lee un interpolador (sale dividido por w): `check.py` lo busca.
 - librsx escribe en la posición vieja al acabarse un fragmento de 32 KB de órdenes: `ps3video.c` usa el búfer en una pieza.
