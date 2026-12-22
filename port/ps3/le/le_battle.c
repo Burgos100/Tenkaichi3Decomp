@@ -206,17 +206,20 @@ static int Common_Ai(uint8_t *p, uint32_t len, int apply) {
 }
 
 /* "CMAn" camera animation (DemoCamAnim): every number is a word; the magic is not read. */
-static int Common_CamAnim(uint8_t *p, uint32_t len, int apply) {
-    uint32_t chan, count, pose, i;
+int Le_ConvertCamAnim(uint8_t *p, uint32_t len, int apply) {
+    uint32_t chan, count, pose, end, i;
     if (len < 0x24 || memcmp(p, "CMAn", 4) != 0) return 0;
     chan = Le_32(p + 8);
     count = Le_32(p + 0xC);
     pose = Le_32(p + 0x18);
     if (chan < 0x24 || chan > len || count > (len - chan) / 0x10 || pose < 0x24 || pose > len || len - pose < 0x20) return 0;
+    end = chan + count * 0x10; /* the pose, the channels, then the keys in order: nothing overlaps */
+    if (chan < pose + 0x20) return 0;
     for (i = 0; i < count; i++) {
         uint8_t *c = p + chan + i * 0x10;
         uint32_t keys = Le_32(c + 4), n = Le_32(c + 8);
-        if (keys > len || n > (len - keys) / 0x20 || !Fields(p + keys, n * 0x20, n * 8, sWords, apply)) return 0;
+        if (keys < end || keys > len || n > (len - keys) / 0x20 || !Fields(p + keys, n * 0x20, n * 8, sWords, apply)) return 0;
+        end = keys + n * 0x20;
         Fields(c, 0x10, 4, sWords, apply);
     }
     Fields(p + pose, 0x20, 8, sWords, apply);
@@ -254,7 +257,7 @@ static int Common_Params(uint8_t *file, uint32_t size, int apply) {
         case 5: ok = Fields(p, len, len / 36, cut, apply); break;
         case 6: ok = Fields(p, len, len / 8, voice, apply); break;
         case 7: ok = Fields(p, len, len / 24, attack, apply); break;
-        case 0xC: ok = Common_CamAnim(p, len, apply); break;
+        case 0xC: ok = Le_ConvertCamAnim(p, len, apply); break;
         default: ok = Lips(p, len, apply); break;
         }
         if (!ok) return 0;
