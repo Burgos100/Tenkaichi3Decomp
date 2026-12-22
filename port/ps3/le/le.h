@@ -1,0 +1,33 @@
+#ifndef PORT_PS3_LE_H
+#define PORT_PS3_LE_H
+/*
+ * The disc's files are little-endian and the PPU is big-endian. Every battle file is turned into native order
+ * once, right after it is read (sys/file.c calls Port_FileToNative), so the game's own code reads it as it is.
+ * A reader must therefore never use Port_ReadLe* on data that comes from a converted file.
+ *
+ * One converter per kind of file, le_<kind>.c. Each swaps only the numeric fields it knows (pixels, ADPCM samples
+ * and packed VIF data stay), checks offsets against size before following them, and returns 1, or 0 when the file
+ * does not look as expected (Port_FileToNative then logs it). The code is byte-wise, so le_check.c runs the same
+ * converters on a PC over every file of the disc.
+ */
+#include <stdint.h>
+
+static inline uint16_t Le_16(const void *p) { const uint8_t *b = p; return (uint16_t)(b[0] | b[1] << 8); }
+static inline uint32_t Le_32(const void *p) {
+    const uint8_t *b = p;
+    return b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+}
+
+/* Reverses the bytes of count values of width (2, 4 or 8) bytes. Not idempotent: once per load. */
+void Le_Swap(void *p, uint32_t width, uint32_t count);
+
+int Le_ConvertSound(int id, uint8_t *file, uint32_t size);     /* le_snd.c: sound banks */
+int Le_ConvertChara(int id, uint8_t *file, uint32_t size);     /* le_chara.c: fighter models and animations, battle objects */
+int Le_ConvertFighter(int id, uint8_t *file, uint32_t size);   /* le_battle.c: fighter parameter files */
+int Le_ConvertBattle(int id, uint8_t *file, uint32_t size);    /* le_battle.c: common battle files (HUD, effects), scripts */
+int Le_ConvertStage(int id, uint8_t *file, uint32_t size);     /* le_stage.c: stages and stage transitions */
+
+/* Converts file id (File_OpenById's numbering), just read into file. Files of other kinds are left alone. */
+void Port_FileToNative(int id, void *file, int size);
+
+#endif

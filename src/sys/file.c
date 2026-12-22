@@ -77,6 +77,8 @@ void File_ConvertPackHeader(void *pack, s32 size) {
     }
 }
 
+extern void Port_FileToNative(s32 id, void *file, s32 size); /* port/ps3/le: battle files to host order */
+
 /* A raw menu archive starts with its little-endian section table: the section count, one byte offset
    per section and the end offset. The game reads those words with MPACK_AT, which is a plain u32 load,
    so make them host order once, right after the file was loaded. */
@@ -455,6 +457,7 @@ void *File_LoadSyncEx(s32 id, char *name, void *buf, s32 unused) {
         extern void Port_StageTrace(const char *what);
         Port_StageTrace("File_LoadSync: closed");
     }
+    Port_FileToNative(id, dst, sectors * FILE_SECTOR_SIZE);
 #endif
     buf = dst;
     return buf;
@@ -564,6 +567,9 @@ s32 File_UpdateRequests(void) {
         }
         break;
     case FILE_QUEUE_NEXT:
+#if defined(PORT_PS3)
+        Port_FileToNative(req->id, req->buf, req->sectors * FILE_SECTOR_SIZE);
+#endif
         req->flags |= FILE_REQ_DONE;
         List_Remove(pending, &req->node);
         List_PushBack(&queue->free, &req->node);
