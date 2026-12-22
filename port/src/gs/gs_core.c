@@ -4506,6 +4506,13 @@ static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
                    buffer): the game paints over its fighters' palettes this way, to give them all one alpha before the
                    see-through pass. That has to happen in GS memory, where the GPU back end reads palettes from. */
                 uint32_t fb = (uint32_t)(gs.frame[ctx] & 0x1FF);
+#if defined(PORT_PS3)
+                /* (with a texture it is a step of the glow, in pages the menus uploaded to before: 24 of them in
+                   software were 20 ms of a fight's frame) */
+                if (kick && sGpu && gs.primd.texture) {
+                    GsGpu_Draw(6, ctx, vv);
+                } else
+#endif
                 if (kick && sGpu && ((gs.frame[ctx] >> 16) & 0x3F) == 1 && gGsPageGen[fb] != 0) {
                     draw_sprite(sf, ctx, &vv[0], &vv[1]);
                     gGsPageGen[fb]++;
