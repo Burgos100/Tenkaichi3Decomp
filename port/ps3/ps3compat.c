@@ -100,9 +100,11 @@ int setenv(const char *name, const char *value, int overwrite) {
     }
     return 0;
 }
-/* plat_stub.c's per-blank progress meter (headless.c on PC); quiet on the console. */
+/* plat_stub.c's per-blank progress meter (headless.c on PC): quiet on the console but for the test trace. */
 void Port_Trace(unsigned vblanks) {
+    extern void Port_StateTraceBlank(void); /* port/src/state_trace.c */
     (void)vblanks;
+    Port_StateTraceBlank();
 }
 /*
  * Window event hooks have no work in the PSL1GHT build: the game reads its
@@ -130,8 +132,22 @@ void Port_MenuScene3D(int on) {
 }
 extern int __real_Progress_Main(int arg);
 int __wrap_Progress_Main(int arg) {
+    extern int Port_Setting(const char *name, int def);
+    extern void Demo_SetupBattle(void);
     int r;
 
+    /* test_demo=1 (testing): the attract-demo battle instead of the menus, CPU against CPU, set up exactly as
+       headless.c does for BT3_DEMO; the game ends when it comes back to the menus. */
+    if (Port_Setting("test_demo", 0) != 0) {
+        static int sRan;
+        if (sRan++ > 0) {
+            fprintf(stderr, "bt3: battle finished\n");
+            exit(0);
+        }
+        Demo_SetupBattle();
+        fprintf(stderr, "bt3: attract-demo battle\n");
+        return 0;
+    }
     gPortMenuMode = !sMenuScene3D;
     r = __real_Progress_Main(arg);
     gPortMenuMode = 0;
