@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "port_addr.h"
+
 /* The game's variables are read as 32-bit words and its pointers passed as such: a port file's own pointers are
    64-bit on the PS3. */
 extern uint32_t gBtlSeq;
@@ -35,6 +37,35 @@ static int trace_on(void) {
 #endif
     }
     return on;
+}
+
+/* The game heap (same PS2 addresses in every build) as it is when the Nth line is printed, to look for what differs
+   underneath the printed values: PC with BT3_STATE_DUMP=N, PS3 with test_state_dump=N. */
+static void dump_heap(int line) {
+    static int want = -1;
+    FILE *fp;
+
+    if (want < 0) {
+#if defined(PORT_PS3)
+        extern int Port_Setting(const char *name, int def);
+        want = Port_Setting("test_state_dump", 0);
+#else
+        want = getenv("BT3_STATE_DUMP") != NULL ? atoi(getenv("BT3_STATE_DUMP")) : 0;
+#endif
+    }
+    if (line != want) {
+        return;
+    }
+#if defined(PORT_PS3)
+    fp = fopen("/dev_hdd0/game/BT3P00001/USRDIR/heap_state.bin", "wb");
+#else
+    fp = fopen("port/build/heap_state.bin", "wb");
+#endif
+    if (fp != NULL) {
+        fwrite(Port_Ptr(0x3BE730), 1, 0x1EFB014 - 0x3BE730, fp);
+        fclose(fp);
+    }
+    fprintf(stderr, "trace: heap at line %d %s\n", line, fp != NULL ? "written" : "not written");
 }
 
 void Port_StateTraceBlank(void) {
@@ -76,6 +107,8 @@ void Port_StateTraceBlank(void) {
     }
     if (strcmp(line, last) != 0) {
         strcpy(last, line);
+        static int lines;
         fprintf(stderr, "state %s\n", line);
+        dump_heap(++lines);
     }
 }
