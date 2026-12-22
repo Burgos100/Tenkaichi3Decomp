@@ -352,12 +352,14 @@ unsigned long long Port_NetDigest(void) {
 }
 
 void Port_Trace(unsigned vblanks) {
+    extern void Port_StateTraceBlank(void); /* state_trace.c: BT3_STATE */
     static int every = -1;
     float p[2][4] __attribute__((aligned(16)));
     unsigned u[2][3];
     int *clock;
     int i;
 
+    Port_StateTraceBlank();
     {
         /* gs/state.c: BT3_HASH. With it, during a fight, the fight's own values: both fighters' health and
            position, the battle clock and the C library generator's state. Two players' machines differ in much

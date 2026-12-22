@@ -48,5 +48,5 @@ TREE="$(git -C "$ROOT" rev-parse "$REF^{tree}")"
 IMAGE="$(docker image inspect bt3-ref --format '{{.Id}}')"
 KEY="${IMAGE:7:12}-${TREE:0:16}"
 DKEY="$(printf %s "$DISC" | md5sum | cut -c1-8)"
-git -C "$ROOT" archive "$TREE" | docker run --rm -i --cpus=4 -v "$ROOT:/repo" -v "$DISC:/disc:ro" -v bt3-ref-cache:/cache \
+git -C "$ROOT" archive "$TREE" | docker run --rm -i --cpus=4 -e BT3_STATE_DUMP -v "$ROOT:/repo" -v "$DISC:/disc:ro" -v bt3-ref-cache:/cache \
     bt3-ref bash /repo/port/ps3/referencia/inside.sh "$TICKS" "$KEY" "$DKEY"

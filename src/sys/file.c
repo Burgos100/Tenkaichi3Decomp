@@ -233,6 +233,18 @@ void File_Init(void) {
     extern void Port_StageTrace(const char *what);
     /* These partition names are stored as 32-bit PS2 pointers in the game data table.
        Pass native PPU string literals to the PS3 AFS-folder backend instead. */
+    {   /* File_InitAdx's heap blocks, taken although nothing here uses them: what comes after is then at the same
+           addresses as in every other build */
+        s32 i;
+
+        gAdxFcacheParam.buf = Heap_Alloc(0x190, 0x20, 0, HEAP_ANY);
+        for (i = 0; i < FILE_PT_COUNT; i++) {
+            gAfsPartitionTbl[i].info = Heap_Alloc(gAfsPartitionTbl[i].infoSize, 0x20, 0, HEAP_ANY);
+        }
+        for (i = 0; i < ADX_PLAYER_COUNT; i++) {
+            gAdxPlayerTbl[i].work = Heap_Alloc(gAdxPlayerTbl[i].workSize, 0x20, 0, HEAP_ANY);
+        }
+    }
     Port_StageTrace("File_Init: loading partition 0");
     ADXF_LoadPartitionNw(0, "pzs3us0.afs", NULL, NULL);
     Port_StageTrace("File_Init: loading partition 1");
