@@ -44,6 +44,7 @@ typedef struct State {
     uint32_t blend, blendc;        /* blend_key; FIX as a colour */
     uint32_t zfunc, zwrite, mask;
     uint32_t afunc, aref;
+    uint32_t date, bit7;           /* TEST.DATE: 1 + DATM; what is written as the alpha's bit 7: 1 + the bit, 0 not known */
     uint32_t sx, sy, sw, sh;
     float func[4];                 /* scene.cgh texfunc */
 } State;
@@ -74,7 +75,7 @@ static State sNow;
 static int sHaveNow;
 static float sConst[32][4];
 static uint32_t sConstKnown;
-static uint32_t sRunFirst, sRunCount; /* triangles of the GS that go in one draw */
+static uint32_t sRunFirst, sRunCount, sRunType; /* vertices of the GS that go in one draw */
 
 static Tex sTex[TEX_SLOTS];
 static uint8_t *sPool;
@@ -95,7 +96,7 @@ extern int Port_Setting(const char *name, int def);
 
 static void run_flush(void) {
     if (sRunCount != 0) {
-        rsxDrawVertexArray(sCtx, GCM_TYPE_TRIANGLES, sRunFirst, sRunCount);
+        rsxDrawVertexArray(sCtx, sRunType, sRunFirst, sRunCount);
         sStatDraws[PROG_GS]++;
         sRunCount = 0;
     }
@@ -241,6 +242,19 @@ static void set_blend(uint32_t key, uint32_t c) {
     rsxSetBlendColor(sCtx, c, 0);
 }
 
+/* Bit 7 of the picture's alpha, which TEST.DATE asks for, is kept in the stencil buffer: in the picture 0x80 is
+   already the most there is. shortcut: one bit for a whole draw, so a texture's alpha leaves it as it was; a second
+   colour target like the PC's if a scene shows the difference. */
+static void set_stencil(uint32_t date, uint32_t bit7) {
+    rsxSetStencilTestEnable(sCtx, date != 0 || bit7 != 0);
+    if (date != 0 || bit7 != 0) {
+        uint32_t op = bit7 == 0 || bit7 == date ? GCM_KEEP : date != 0 ? GCM_INVERT : GCM_REPLACE;
+        rsxSetStencilFunc(sCtx, date != 0 ? GCM_EQUAL : GCM_ALWAYS, (date != 0 ? date : bit7) - 1, 1);
+        rsxSetStencilOp(sCtx, GCM_KEEP, GCM_KEEP, op);
+        rsxSetStencilMask(sCtx, 1);
+    }
+}
+
 static void apply(const State *s) {
     int all = !sHaveNow;
 
@@ -272,6 +286,7 @@ static void apply(const State *s) {
         rsxSetAlphaTestEnable(sCtx, s->afunc != GCM_ALWAYS);
         rsxSetAlphaFunc(sCtx, s->afunc, s->aref);
     }
+    if (all || s->date != sNow.date || s->bit7 != sNow.bit7) { set_stencil(s->date, s->bit7); }
     if (all || s->sx != sNow.sx || s->sy != sNow.sy || s->sw != sNow.sw || s->sh != sNow.sh) {
         rsxSetScissor(sCtx, (u16)s->sx, (u16)s->sy, (u16)s->sw, (u16)s->sh);
     }
@@ -453,10 +468,6 @@ static int state_get(int ctx, State *s) {
         sStatSkip[SKIP_WORK]++;
         return 0;
     }
-    if (te->date) {
-        sStatSkip[SKIP_LATER]++;
-        return 0;
-    }
     x1 = sc->x1 < PIC_W ? sc->x1 + 1u : PIC_W;
     y1 = sc->y1 < PIC_H ? sc->y1 + 1u : PIC_H;
     if (sc->x0 >= x1 || sc->y0 >= y1) {
@@ -482,6 +493,8 @@ static int state_get(int ctx, State *s) {
     s->mask = ((m & 0xFF) != 0xFF ? GCM_COLOR_MASK_R : 0) | ((m & 0xFF00) != 0xFF00 ? GCM_COLOR_MASK_G : 0) |
               ((m & 0xFF0000) != 0xFF0000 ? GCM_COLOR_MASK_B : 0) | ((m & 0xFF000000u) != 0xFF000000u ? GCM_COLOR_MASK_A : 0);
     alpha_test(te, s);
+    s->date = te->date ? 1u + te->datm : 0;
+    s->bit7 = (gGs.fba[ctx] & 1) && (s->mask & GCM_COLOR_MASK_A) ? 2 : 0;
     if (tme) {
         const Tex *t = tex_get(ctx);
         uint32_t cl = (uint32_t)gGs.clamp[ctx] & 15;
@@ -515,9 +528,13 @@ static void gs_vertex(GsVtx *o, float x, float y, float z, const uint8_t *c, flo
     o->s = s; o->t = t; o->q = q;
 }
 
-static GsVtx *gs_room(uint32_t n) {
+static GsVtx *gs_room(uint32_t type, uint32_t n) {
     GsVtx *o = sGsVerts + sHalf * GS_VERTS + sGsUsed;
 
+    if (type != sRunType) {
+        run_flush();
+        sRunType = type;
+    }
     if (sRunCount == 0) {
         sRunFirst = sGsUsed;
     }
@@ -527,7 +544,7 @@ static GsVtx *gs_room(uint32_t n) {
 }
 
 static void gs_rect(float x0, float y0, float x1, float y1, float z, const uint8_t *c, float s0, float t0, float s1, float t1) {
-    GsVtx *o = gs_room(6);
+    GsVtx *o = gs_room(GCM_TYPE_TRIANGLES, 6);
 
     gs_vertex(o + 0, x0, y0, z, c, s0, t0, 1.0f);
     gs_vertex(o + 1, x1, y0, z, c, s1, t0, 1.0f);
@@ -551,25 +568,57 @@ static void gs_state(const State *s, float w, float h) {
     }
 }
 
+/* gs_draw.c put: half a step inside the GS's whole number, and the lead over what a vertex program draws. */
+static float gs_depth(uint32_t v, double zmax) {
+    float z = (float)(((double)v + 0.5 + sBias + ((double)v + Z_LEAD < zmax ? Z_LEAD : 0.0)) / zmax);
+    return z < 1.0f ? z : 1.0f;
+}
+
 void GsGpu_Draw(int type, int ctx, const GsVertex *v) {
-    float zmax = zmax_of(ctx), z;
+    const GsPrim *pr = &gGs.primd;
+    const GsTex0 *t0 = &gGs.tex0d[ctx];
+    int n = type == 6 || type == 1 ? 2 : type == 3 ? 3 : 1, i;
+    float zmax = zmax_of(ctx), iw = 1.0f / (float)(1u << t0->tw), ih = 1.0f / (float)(1u << t0->th), st[3][3];
+    uint8_t c[3][4];
     State s;
 
-    if (GS_NO_PICTURE) {
+    if (GS_NO_PICTURE || !state_get(ctx, &s)) {
         return;
     }
-    if (type != 6 || gGs.primd.texture) { /* step 1: only what clears */
-        sStatSkip[SKIP_LATER]++;
-        return;
+    for (i = 0; i < n; i++) {
+        memcpy(c[i], &v[pr->gouraud && type != 6 ? i : n - 1].r, 4);
+        if (pr->texture && t0->tfx == 1) { /* decal: the texture's colour alone */
+            c[i][0] = c[i][1] = c[i][2] = 0x80;
+        }
+        st[i][0] = pr->fst ? (float)v[i].u / 16.0f * iw : v[i].s;
+        st[i][1] = pr->fst ? (float)v[i].v / 16.0f * ih : v[i].t;
+        st[i][2] = pr->fst || v[i].q == 0.0f ? 1.0f : v[i].q;
     }
-    if (!state_get(ctx, &s)) {
-        return;
+    if (s.bit7 == 0 && (s.mask & GCM_COLOR_MASK_A) && (!pr->texture || !t0->tcc) && (n < 2 || (c[0][3] ^ c[1][3]) < 0x80) &&
+        (n < 3 || (c[0][3] ^ c[2][3]) < 0x80)) {
+        s.bit7 = 1u + (c[0][3] >> 7);
     }
     pass_picture();
     gs_state(&s, PIC_W, PIC_H);
-    /* gs_draw.c put: half a step inside the GS's whole number, and the lead over what a vertex program draws */
-    z = (float)(((double)v[1].z + 0.5 + sBias + ((double)v[1].z + Z_LEAD < zmax ? Z_LEAD : 0.0)) / zmax);
-    gs_rect(v[0].x, v[0].y, v[1].x, v[1].y, z < 1.0f ? z : 1.0f, &v[1].r, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (type == 6) { /* two corners, Q and depth of the second */
+        float d[2] = {v[1].x - v[0].x, v[1].y - v[0].y};
+        for (i = 0; i < 2; i++) {
+            /* pass_picture's sixteenth of a pixel taken back, and a little more than nothing for a coordinate that falls
+               between two texels, as they do at 1:1 */
+            float back = d[i] != 0.0f ? (st[1][i] / st[1][2] - st[0][i] / st[1][2]) / d[i] / 16.0f - (s.texmode & 1 ? 0.0f : (i ? ih : iw) / 64.0f) : 0.0f;
+            st[0][i] = st[0][i] / st[1][2] - back;
+            st[1][i] = st[1][i] / st[1][2] - back;
+        }
+        gs_rect(v[0].x, v[0].y, v[1].x, v[1].y, gs_depth(v[1].z, zmax), c[1], st[0][0], st[0][1], st[1][0], st[1][1]);
+    } else if (n == 1) {
+        gs_rect(v[0].x, v[0].y, v[0].x + 1.0f, v[0].y + 1.0f, gs_depth(v[0].z, zmax), c[0], st[0][0] / st[0][2], st[0][1] / st[0][2],
+                st[0][0] / st[0][2], st[0][1] / st[0][2]);
+    } else {
+        GsVtx *o = gs_room(n == 3 ? GCM_TYPE_TRIANGLES : GCM_TYPE_LINES, (uint32_t)n);
+        for (i = 0; i < n; i++) {
+            gs_vertex(o + i, v[i].x, v[i].y, gs_depth(v[i].z, zmax), c[i], st[i][0], st[i][1], st[i][2]);
+        }
+    }
 }
 
 /* A strip of a vertex program. With `flags`, the low half of a position's last word says "no triangle ends here": the
