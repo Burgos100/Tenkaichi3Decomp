@@ -600,25 +600,26 @@ static void Port_LoadGameData(void) {
         { const uint8_t *record = list + 16 + (size_t)i * 16;
           r[0] = data_le32(record); r[1] = data_le32(record + 4);
           r[2] = data_le32(record + 8); r[3] = data_le32(record + 12); }
+#if defined(PORT_PS3)
+        uint32_t width = r[1] >> 8; /* the table's element size (port/tools/ps3dat.py) */
+        r[1] &= 0xFF;
+#endif
         if (r[1] > 1 || (size_t)r[2] > srcSize[r[1]] || (size_t)r[3] > srcSize[r[1]] - r[2]) {
             data_fail("damaged file (list of the game's data)", NULL);
         }
         from = src[r[1]] + r[2];
         memcpy(Port_Ptr(r[0]), from, r[3]);
 #if defined(PORT_PS3)
-        /* The disc data is little-endian; the PPU is big-endian. Swap the multi-byte words of the data sections so
-           the game reads the same numeric values (pointers, counts, floats) as on the PS2. Code sections (.text,
-           .vutext) are left untouched. */
-        {
-            int is_code = (r[0] >= 0x100000u && r[0] < 0x2C3380u);
-            if (!is_code && (r[3] % 4) == 0) {
-                uint32_t *w = (uint32_t *)Port_Ptr(r[0]);
-                size_t nw = r[3] / 4;
-                size_t wi;
-                for (wi = 0; wi < nw; wi++) {
-                    uint32_t v = w[wi];
-                    w[wi] = ((v & 0x000000FFu) << 24) | ((v & 0x0000FF00u) << 8) |
-                             ((v & 0x00FF0000u) >> 8) | ((v & 0xFF000000u) >> 24);
+        /* The disc data is little-endian; the PPU is big-endian. Each element is reversed at its own size (bytes and
+           strings not at all). */
+        if (width > 1) {
+            uint8_t *d = (uint8_t *)Port_Ptr(r[0]);
+            uint32_t at, j;
+            for (at = 0; at + width <= r[3]; at += width) {
+                for (j = 0; j < width / 2; j++) {
+                    uint8_t t = d[at + j];
+                    d[at + j] = d[at + width - 1 - j];
+                    d[at + width - 1 - j] = t;
                 }
             }
         }
