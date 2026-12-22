@@ -34,6 +34,8 @@
 #include "../../../include/sys/heap.h"
 #include "../port_addr.h"
 
+_Static_assert(sizeof(TexEntry) == 0x40, "the layout of the game files");
+
 /* The game's headers declare these with the PS2's own widths; the C library's <string.h> would disagree. */
 extern void *memcpy(void *dst, const void *src, u32 n);
 extern void *memset(void *dst, s32 c, u32 n);
@@ -117,7 +119,7 @@ static int ol_pixel_at(int x, int y, int width) {
 }
 
 static const unsigned char *ol_table(const TexEntry *e) {
-    return e->clut != 0 ? (const unsigned char *)Port_Ptr(e->clut) + 0x60 : NULL;
+    return e->clut != 0 ? (const unsigned char *)(uintptr_t)e->clut + 0x60 : NULL;
 }
 
 /* Copies the donor's whole upload packet into memory the game can reach.  The header describes the sheet, so the
@@ -133,9 +135,9 @@ static void *ol_clone(TexEntry *e) {
     if (packet == NULL) {
         return NULL;
     }
-    src = Port_Ptr(e->pix);
+    src = (const void *)(uintptr_t)e->pix;
     memcpy(packet, src, (size_t)e->pixSize);
-    e->pix = Port_Addr(packet);
+    e->pix = (u32)(uintptr_t)packet;
     return packet;
 }
 

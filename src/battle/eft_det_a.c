@@ -248,13 +248,13 @@ void EftVram_Upload(EftVramTex *tex, s32 imageBlock, s32 clutBlock) {
         pkt[8] = EFT_VRAM_BITBLTBUF(imageBlock, img->imageWidth);
         pkt[9] = EFT_VRAM_BITBLTBUF(imageBlock, img->imageWidth) >> 32;
         Dma_AddData(pkt, sizeof(pkt));
-        Dma_AddRef(img->image, img->imageSize);
+        Dma_AddRefLe(img->image, img->imageSize);
     }
     if (clutBlock >= 0 && img->clutSize != 0) {
         pkt[8] = EFT_VRAM_BITBLTBUF(clutBlock, img->clutWidth);
         pkt[9] = EFT_VRAM_BITBLTBUF(clutBlock, img->clutWidth) >> 32;
         Dma_AddData(pkt, sizeof(pkt));
-        Dma_AddRef(img->clut, img->clutSize);
+        Dma_AddRefLe(img->clut, img->clutSize);
     }
 }
 

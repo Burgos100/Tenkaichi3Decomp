@@ -44,8 +44,9 @@ typedef struct BtlCapiBPose {
     /* 0x00 */ Vec4 pos;
     /* 0x10 */ Vec4 rot;
     /* 0x20 */ u8 unk20[0xD0 - 0x20];
-    /* 0xD0 */ u8 unkD0_0 : 7;
-    /* 0xD0 */ u8 unkD0_7 : 1; /* bit 0x80: read by BtlCharApi_TestPoseBit80 */
+    /* 0xD0 */ u32 unkD0_0 : 7;
+    /* 0xD0 */ u32 unkD0_7 : 1; /* bit 0x80: read by BtlCharApi_TestPoseBit80 */
+    /* 0xD1 */ u32 unkD0_8 : 24;
 } BtlCapiBPose;
 
 /* Fighter (0x1600 bytes). */
