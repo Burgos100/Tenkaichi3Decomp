@@ -15,7 +15,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -v "$root:/repo:ro" -v "$data:/data:ro" -w /d
 cd /repo
 python3 -B scripts/vuasm.py -o /tmp/vutext.bin src/vu1/prog{0,1,2a,2b,4,5,6,7,8}.vsm
 F="-std=gnu99 -O2 -static -ffp-contract=off -fno-strict-aliasing -w -DPORT -Iinclude -Iport/include -Iport/src"
-S="port/tests/ps3vu1/test_vu1.c port/tests/ps3vu1/core.c"
+S="port/tests/ps3vu1/test_vu1.c port/tests/ps3vu1/core.c -Wl,--unresolved-symbols=ignore-all" # the back end, which nothing here calls
 gcc $F $S -o /tmp/pc -lm
 powerpc64-linux-gnu-gcc $F -DPORT_PS3=1 -maltivec $S -o /tmp/ps3 -lm
 cd /data

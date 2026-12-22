@@ -23,6 +23,6 @@ uint32_t Port_Ps3EncodeAddr(const volatile void *p) { return (uint32_t)(uintptr_
 void Port_Ps3VideoPresent(const uint32_t *xrgb, uint32_t width, uint32_t height) {}
 int sysGetTimebaseFrequency(void) { return 79800000; }
 long long sysGetSystemTime(void) { return 0; }
-#else
-int perf_log_on(void) { return 0; }
+int gRsx3dPair;
+int Gs_Rsx3dNext(void) { return 0; }
 #endif
