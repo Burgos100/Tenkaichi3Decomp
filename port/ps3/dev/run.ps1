@@ -8,6 +8,10 @@ $ErrorActionPreference = 'Stop'
 $usr = "$Rpcs3\dev_hdd0\game\$Title\USRDIR"
 $build = (Resolve-Path "$PSScriptRoot\..\..\build\ps3").Path
 if (-not (Test-Path "$usr\bt3_settings.txt")) { "no hay juego de prueba en $usr"; exit 2 }
+# held to the end: the settings and the logs are this run's alone
+$turn = New-Object Threading.Mutex($false, 'Global\bt3-rpcs3')
+try { if (-not $turn.WaitOne(900000)) { 'otra prueba no termina: no se toca'; exit 3 } }
+catch [Threading.AbandonedMutexException] { } # the run before was killed; the turn is ours all the same
 for ($i = 0; Get-Process rpcs3 -ErrorAction SilentlyContinue; $i++) {
     if ($i -ge 300) { 'ya hay un RPCS3 abierto: no se toca'; exit 3 }
     Start-Sleep 3
@@ -39,3 +43,4 @@ if (Test-Path "$usr\bt3log.txt") {
     '-- final';  Get-Content "$usr\bt3log.txt" -Tail 12
 }
 "capturas: $((Get-ChildItem "$usr\frame_*.bmp" -ErrorAction SilentlyContinue).Count)"
+$turn.ReleaseMutex()
