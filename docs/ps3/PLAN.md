@@ -113,7 +113,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 
 | Id | Tarea | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|
-| 6.1 | Primera prueba en consola (requiere una PS3 con CFW o HEN y que la ejecute el usuario) | principal | 1.7 | Menús y pelea; tiempos anotados | bloqueada |
+| 6.1 | Primera prueba en consola (requiere una PS3 con CFW o HEN y que la ejecute el usuario) | principal | 1.7 | Carpeta de juego en USB cargada con webMAN (PKG de respaldo); menús y pelea; tiempos anotados | en curso: preparar la carpeta |
 | 6.2 | Presupuesto de memoria: 256 MB principales y 256 MB de vídeo | `ps3-runtime` | 3.5 | Sin agotarse en el peor escenario | bloqueada |
 | 6.3 | Instalador: extrae los datos del ISO del usuario y arma el paquete | `ps3-referencia` | 5.5 | De ISO a juego instalado siguiendo la guía | bloqueada |
 | 6.4 | Guía, créditos y licencia; propuesta de cambios a Renzo | principal | 6.3 | Lo decide el usuario | bloqueada |
