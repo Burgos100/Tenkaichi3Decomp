@@ -26,6 +26,9 @@ extern void Gs_MenuBlendSelfTest(void); /* temporary: the vector blend against t
 extern int gsBlendMode; /* gs_core.c: test_blend, 0 auto / 1 scalar / 2 vector */
 extern int Port_Setting(const char *name, int def); /* plat_settings.c */
 
+/* The game's files are compiled with glibc's headers, where stderr is a variable; newlib has only a macro. */
+FILE *gGameStderr __asm__("stderr");
+
 static int file_readable(const char *path) {
     FILE *f = fopen(path, "rb");
     if (f == NULL) {
@@ -52,6 +55,7 @@ int __wrap_main(int argc, char **argv) { /* the link runs crt's call to main thr
         freopen("/dev_hdd0/game/BT3P00001/USRDIR/bt3log.txt", "w", stderr) != NULL) {
         setvbuf(stderr, NULL, _IONBF, 0);
     }
+    gGameStderr = stderr;
     Port_BootLog("main: enter");
     if (root == NULL || root[0] == '\0') {
         root = PS3_DATA_ROOT;

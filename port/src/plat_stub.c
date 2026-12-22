@@ -496,7 +496,14 @@ int sceDbcInit() { return 1; }
 int scePad2Init() { return 1; }
 static int sPadSockets;
 int scePad2CreateSocket() { return sPadSockets++; }
+#if defined(PORT_PS3)
+int scePad2GetState(int socket) { /* 1: connected and ready (the PC's keyboard always is) */
+    extern int Port_PadConnected(int socket);
+    return Port_PadConnected(socket);
+}
+#else
 int scePad2GetState() { return 1; }            /* connected and ready */
+#endif
 /* A DualShock 2's button profile: every digital button, both sticks, every pressure-sensitive button. */
 int scePad2GetButtonProfile(int socket, unsigned char *profile) {
     (void)socket;
@@ -600,6 +607,9 @@ int sceVibSetActParam(int socket, int profileSize, unsigned char *profile, int d
     extern void Port_PadVibrate(int socket, int small, int large);
     (void)profileSize; (void)profile;
     if (dataSize >= 1 && data != NULL) {
+#if defined(PORT_PS3)
+        data++; /* the game writes the two bytes as one u16 (Pad.vibData): on this side the first is the high one */
+#endif
         Port_PadVibrate(socket, data[0] & 1, data[0] >> 1);
     }
     return 0;

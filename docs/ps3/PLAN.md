@@ -22,7 +22,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | Matemática | Todo por software salvo `gs_core.c`; `__floatdisf` está mal hecha |
 | Gráficos | 2D por software y un backend RSX 2D. 3D: `GsGpu_DrawVu0/4/6` vacías, `GsVu1_Unpack` sin orden de bytes |
 | Sonido | Un pitido de prueba. Sin efectos, música ni voces |
-| Funciones ausentes | 226 rellenos que devuelven 0 y 19 objetos a cero (ver `port/build/ps3/stubs.c`) |
+| Funciones ausentes | Ninguna; las del PC que no tienen sentido en PS3 están en `port/ps3/ps3absent.c`, con el motivo |
 | PS3 real | Nada comprobado por nosotros |
 
 ## 2. Decisiones de arquitectura
@@ -54,7 +54,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | 0.2 | Punto único de conversión y `le_check` | principal | — | Enlazado; el juego llama a `Port_FileToNative` | hecha |
 | 0.3 | **PC de referencia** sin ventana en Docker: misma pelea de demostración, volcado de estado por tick | `ps3-referencia` | — | Dos ejecuciones dan el mismo volcado en los ticks 1, 60 y 300 | hecha |
 | 0.5 | Reparar el build de PC de la rama actual (7 archivos no compilan desde el fork) | `ps3-referencia` | 0.3 | `BT3_REF=HEAD` da el mismo estado que `48d66c1` en los ticks 1, 60 y 300 | hecha |
-| 0.4 | Volcado equivalente en PS3 y comparador que tenga en cuenta el orden de bytes | `ps3-referencia` | 0.3, 1.7 | Lista las variables distintas por nombre | en curso |
+| 0.4 | Volcado equivalente en PS3 y comparador que tenga en cuenta el orden de bytes | `ps3-referencia` | 0.3, 1.7 | Lista las variables distintas por nombre | hecha |
 
 ### Fase 1 — Cargar una pelea (sin exigir imagen)
 
@@ -67,7 +67,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | 1.5 | Escenarios: geometría, colisión, rutas y animación (0x171-0x1C0) | `le_stage.c`, `stg*`, `col_*` | `ps3-datos` | 0.2 | `le_check` acepta todos los escenarios | hecha |
 | 1.6 | Conversiones numéricas de 64 bits a float | `ps3softint.c`, `plat_libm.c` | `ps3-runtime` | — | Coinciden bit a bit con el PC en casos límite y al azar | hecha |
 | 1.7 | **Integración:** la pelea carga y avanza | los anteriores | principal | 1.1-1.6 | 600 ticks de pelea en RPCS3 sin cerrarse | hecha (1.300 fotogramas a velocidad completa, casi sin dibujo) |
-| 1.8 | Corregir diferencias de estado con el PC | según el hallazgo | `ps3-datos` | 0.4, 1.7 | Vida, posición y acción iguales en los ticks 1, 60 y 300 | bloqueada |
+| 1.8 | Corregir diferencias de estado con el PC | según el hallazgo | `ps3-datos` | 0.4, 1.7 | Vida, posición y acción iguales en los ticks 1, 60 y 300 | hecha (iguales hasta el tick 1.335); falta explicar el rand de C desde el 527 |
 
 ### Fase 2 — Velocidad de la lógica
 
@@ -104,16 +104,16 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | Id | Tarea | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|
 | 5.1 | Recorrer los demás menús: Dragon History, torneos, tienda, evolución, opciones, repeticiones | `ps3-datos` | 1.7 | Cada pantalla abre, funciona y sale | en curso |
-| 5.2 | Clasificar los 245 rellenos: implementar, dejar inofensivo o quitar | `ps3-runtime` | 1.7 | Ninguno se invoca en una sesión normal | en curso |
+| 5.2 | Clasificar los 245 rellenos: implementar, dejar inofensivo o quitar | `ps3-runtime` | 1.7 | Ninguno se invoca en una sesión normal | hecha (0 rellenos) |
 | 5.3 | Guardado y carga; compatibilidad con partidas de PS2/PC | `ps3-datos` | 5.1 | Guardar, reiniciar y cargar sin pérdida | en curso |
-| 5.4 | Dos mandos, vibración y sticks | `ps3-runtime` | 1.7 | 1P vs 2P completo | lista, después de 5.2 |
-| 5.5 | Peleas de resistencia: todos los personajes, escenarios y transformaciones | `ps3-pruebas` | 3.5, 4.3 | 161 personajes y todos los escenarios sin cierres | bloqueada |
+| 5.4 | Dos mandos, vibración y sticks | `ps3-runtime` | 1.7 | 1P vs 2P completo | hecha con mandos simulados; falta probar mandos reales |
+| 5.5 | Peleas de resistencia: todos los personajes, escenarios y transformaciones | `ps3-pruebas` | 3.5, 4.3 | 161 personajes y todos los escenarios sin cierres | en curso (solo la lógica) |
 
 ### Fase 6 — PS3 real y publicación
 
 | Id | Tarea | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|
-| 6.1 | Primera prueba en consola (requiere una PS3 con CFW o HEN y que la ejecute el usuario) | principal | 1.7 | Menús y pelea; tiempos anotados | bloqueada |
+| 6.1 | Primera prueba en consola (requiere una PS3 con CFW o HEN y que la ejecute el usuario) | principal | 1.7 | Carpeta de juego en USB cargada con webMAN (PKG de respaldo); menús y pelea; tiempos anotados | en curso: preparar la carpeta |
 | 6.2 | Presupuesto de memoria: 256 MB principales y 256 MB de vídeo | `ps3-runtime` | 3.5 | Sin agotarse en el peor escenario | bloqueada |
 | 6.3 | Instalador: extrae los datos del ISO del usuario y arma el paquete | `ps3-referencia` | 5.5 | De ISO a juego instalado siguiendo la guía | bloqueada |
 | 6.4 | Guía, créditos y licencia; propuesta de cambios a Renzo | principal | 6.3 | Lo decide el usuario | bloqueada |

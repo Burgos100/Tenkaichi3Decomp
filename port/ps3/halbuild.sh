@@ -30,6 +30,8 @@ ppu-gcc $SND port/src/gs/snd_se.c -o port/build/ps3/snd_se.o
 ppu-gcc $SND port/src/gs/snd_adx.c -o port/build/ps3/snd_adx.o
 echo "== ps3compat"
 ppu-gcc $FLAGS -msoft-float port/ps3/ps3compat.c -o port/build/ps3/ps3compat.o
+echo "== ps3absent"
+ppu-gcc $FLAGS -msoft-float port/ps3/ps3absent.c -o port/build/ps3/ps3absent.o
 echo "== gs_rsx2d, gs_rsx3d (hard float: librsx uses the hard-float ABI)"
 ppu-gcc $FLAGS -mhard-float port/ps3/gs_rsx2d.c -o port/build/ps3/gs_rsx2d.o
 ppu-gcc $FLAGS -mhard-float port/ps3/gs_rsx3d.c -o port/build/ps3/gs_rsx3d.o

@@ -57,6 +57,7 @@ typedef struct Tex {
 } Tex;
 
 static gcmContextData *sCtx;
+int gsScale = 1; /* gs_core.c: the picture is as large as the PS2's */
 static int sReady, sOn, sPass, sFresh; /* set up; this frame is ours; the picture is bound; it has to be cleared */
 static uint32_t *sPic, *sDepth;
 static uint32_t sPicOff, sDepthOff, sWhiteOff;
