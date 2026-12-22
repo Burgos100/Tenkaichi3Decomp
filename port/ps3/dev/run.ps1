@@ -17,6 +17,7 @@ for ($i = 0; Get-Process rpcs3 -ErrorAction SilentlyContinue; $i++) {
     Start-Sleep 3
 }
 $settings = [IO.File]::ReadAllText("$usr\bt3_settings.txt")
+$Set = ($Set -join ',') -split ',(?=\w+=)' -ne '' # (pwsh -File gives one text, -Command a list; a value may hold commas)
 if ($Set) {
     $keys = $Set | ForEach-Object { $_.Split('=')[0] }
     [IO.File]::WriteAllLines("$usr\bt3_settings.txt", @($settings -split '\r?\n' | Where-Object { $_ -and $_.Split('=')[0] -notin $keys }) + $Set)
