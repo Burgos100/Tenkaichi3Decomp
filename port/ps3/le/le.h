@@ -23,6 +23,7 @@ void Le_Swap(void *p, uint32_t width, uint32_t count);
 
 int Le_ConvertSound(int id, uint8_t *file, uint32_t size);     /* le_snd.c: sound banks */
 int Le_ConvertChara(int id, uint8_t *file, uint32_t size);     /* le_chara.c: fighter models and animations, battle objects */
+int Le_ConvertAnim(uint8_t *anim, uint32_t size);              /* le_chara.c: one motion, after Bpe_Decode */
 int Le_ConvertFighter(int id, uint8_t *file, uint32_t size);   /* le_battle.c: fighter parameter files */
 int Le_ConvertBattle(int id, uint8_t *file, uint32_t size);    /* le_battle.c: common battle files (HUD, effects), scripts */
 int Le_ConvertStage(int id, uint8_t *file, uint32_t size);     /* le_stage.c: stages and stage transitions */
