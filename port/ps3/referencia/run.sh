@@ -7,9 +7,9 @@
 # The split archives, the finished program of each source tree and the compiler cache are kept in the Docker volume
 # bt3-ref-cache (disc data: delete it with `docker volume rm bt3-ref-cache`, also if the disc folder's content changes).
 #
-# What is built: the commit BT3_REF, not the working tree. Default 48d66c1, the last commit before the PS3 port: its PC
-# build is the one that reproduces the console's recorded fight. Since then the game sources carry PS3 changes outside
-# PORT_PS3 and the PC build of HEAD does not compile. Once it does again: BT3_REF=HEAD.
+# What is built: the commit BT3_REF, not the working tree (commit first, or BT3_REF=$(git stash create)). Default HEAD.
+# BT3_REF=48d66c1, the last commit before the PS3 port, is what HEAD was checked against (its PC build reproduces the
+# console's recorded fight): same heap and globals at ticks 1, 60 and 300, except words that hold program addresses.
 #
 # Output in port/build/referencia/ (never commit it: it holds disc data):
 #   a/, b/            the two runs
@@ -29,7 +29,7 @@
 #
 # Comparing with another build: the heap is at the same addresses (PS2 ones) everywhere; globals are matched by name
 # through symbols.txt; words that hold the address of a function or a global differ between builds (match by name).
-# Names that differ from HEAD's: gProgress here is Port_Progress there.
+# (The PS3 build renames gProgress and gCommonRes: Port_Progress, Port_CommonRes. include/common.h.)
 #
 # Randomness: nothing to set. The seed libc rand() starts from is the constant in port/src/plat_sys.c
 # (func_002BB390, 0x12345678 unless BT3_SEED), the Mersenne twister is seeded from rand() (src/sys/rand.c) and the
@@ -38,7 +38,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 DISC="${1:?usage: port/ps3/referencia/run.sh <folder of the extracted disc> [ticks]}"
 TICKS="${2:-1,60,300}"
-REF="${BT3_REF:-48d66c1}"
+REF="${BT3_REF:-HEAD}"
 if command -v cygpath > /dev/null; then ROOT="$(cygpath -m "$ROOT")"; DISC="$(cygpath -m "$DISC")"; fi
 [ -f "$DISC/SLUS_216.78" ] || { echo "no SLUS_216.78 in $DISC"; exit 2; }
 export MSYS_NO_PATHCONV=1

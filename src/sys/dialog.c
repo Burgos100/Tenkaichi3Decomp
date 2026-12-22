@@ -12,7 +12,7 @@ extern void Port_StageTrace(const char *what);
 #endif
 
 typedef struct DialogProgress {
-#if defined(PORT)
+#if defined(PORT_PS3)
     /* The host's ViewProgress has three 8-byte pointers before flags (see battle/view_a.h): 0x20, not 0x14. */
     /* 0x00 */ u8 unk0[0x20];
     /* 0x20 */ s32 flags; /* Progress.flags: bit 0x100 blocks dialog input */

@@ -14,7 +14,7 @@ typedef struct PadWatchBattleWork {
 } PadWatchBattleWork;
 
 typedef struct PadWatchProgress {
-#if defined(PORT)
+#if defined(PORT_PS3)
     /* The host's ViewProgress has three 8-byte pointers before mode (see battle/view_a.h): mode is 0x24. */
     /* 0x000 */ u8 unk0[0x24];
     /* 0x024 */ s32 mode;

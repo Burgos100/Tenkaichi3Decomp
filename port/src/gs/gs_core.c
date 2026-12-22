@@ -195,6 +195,10 @@ static int perf_log_on(void) {
     }
     return on;
 }
+#else
+static int perf_log_on(void) {
+    return 0;
+}
 #endif
 
 /* Writes a VRAM rectangle as RGBA bytes in the source's own byte order, so it can be compared with the
@@ -1659,7 +1663,9 @@ int Gs_2dTexture(int ctx, Gs2dTexture *out) {
 
 static void pixel(Target *sf, int ctx, int x, int y, uint32_t z, uint32_t src) {
     static unsigned pxc = 0;
+#if defined(PORT_PS3)
     if (pxc < 5) { pxc++; fprintf(stderr, "bt3: pixel x=%d y=%d prim=%u xyoff=%llu\n", x, y, (unsigned)(gs.prim & 7), (unsigned long long)gs.xyoffset[ctx]); fflush(stderr); }
+#endif
     uint64_t test = gs.test[ctx], al = gs.alpha[ctx], zb = gs.zbuf[ctx], pr = gs.prim;
     uint64_t sc = gs.scissor[ctx], fr = gs.frame[ctx];
     uint32_t fbp = (fr & 0x1FF) << 5, fbw = (fr >> 16) & 0x3F, fpsm = (fr >> 24) & 0x3F;
@@ -5177,7 +5183,6 @@ void Gs_Gif(const uint8_t *p, uint32_t qwc, int le) {
             uint64_t high = gs_u64(q + 1, le);
             uint32_t r = (tag_hi >> (4 * reg)) & 15;
 
-#if defined(PORT_PS3)
             /* A vertex's registers have a layout of their own here, one quadword each: the vertex programs' packets and
                the models' seams are made of them (the game's other packets are REGLIST and A+D). */
             switch (r) {
@@ -5198,13 +5203,6 @@ void Gs_Gif(const uint8_t *p, uint32_t qwc, int le) {
             case 0xF: break;
             default: reg_write(r, value); break;
             }
-#else
-            if (r == 0xE) {
-                reg_write((uint32_t)(high & 0xFF), value);
-            } else {
-                reg_write(r, value);
-            }
-#endif
             q += 2;
             qwc--;
             if (++reg == nreg) {
@@ -5708,7 +5706,42 @@ static int render_thread_wanted(void) {
 }
 
 static int gs_on(void) {
+#if defined(PORT_PS3)
     return 1;
+#else
+    static int on = -1;
+
+    if (on < 0) {
+        on = gs_mode() != NULL;
+        tables_init();
+        gs.prmodecont = 1; /* the GS starts with the attributes in PRIM */
+        sDrawFrom = getenv("BT3_GS_FROM") != NULL ? atoi(getenv("BT3_GS_FROM")) : 0;
+        sDumpFrame = getenv("BT3_GS_DUMP") != NULL ? atoi(getenv("BT3_GS_DUMP")) : -1;
+        if (getenv("BT3_GS_PROBE") != NULL) {
+            sscanf(getenv("BT3_GS_PROBE"), "%d,%d", &sProbeX, &sProbeY);
+        }
+        if (on && strcmp(gs_mode(), "gpu") == 0) {
+            /* The render thread (setting "render_thread", F1 > Video; BT3_GS_THREAD=0/1 over it): the back end, the
+               window and the list run on a thread of their own while the game computes the next tick. Not with
+               OpenGL (its context is one thread's, and the game's thread asks the back end for a few things), not
+               on macOS (a window there is the main thread's), not with two logical processors or fewer. */
+            sThreaded = render_thread_wanted();
+            if (sThreaded) {
+                pthread_create(&sThread, NULL, render_thread, NULL);
+                render_post(1, 0, 0);
+                render_wait();
+                sGpu = sInitResult;
+                atexit(render_stop);
+                if (sGpu && GsGpu_BackendIsGl()) {
+                    fprintf(stderr, "bt3: render thread: the Vulkan renderer did not start; OpenGL on the thread (the game's own reads of the picture are left out)\n");
+                }
+            } else {
+                sGpu = GsGpu_Init();
+            }
+        }
+    }
+    return on;
+#endif
 }
 
 /* A transfer on the GIF channel itself (the game uses it for texture uploads outside the frame's list):

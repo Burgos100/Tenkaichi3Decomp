@@ -19,7 +19,7 @@ typedef struct McFlowSlotInfo {
 typedef struct McFlowProgress {
     /* 0x000 */ s32 unk0;
     /* 0x004 */ s32 fileBase;    /* first id of the common files */
-#if defined(PORT)
+#if defined(PORT_PS3)
     /* The host's ViewProgress has three 8-byte pointers after fileBase: flags is at 0x20, not 0x14, and the
        replay slot list starts at 0x6A8, not 0x69C (sizeof(ViewProgress) is 0x808, not 0x7FC). */
     /* 0x008 */ void *loadPack;

@@ -619,16 +619,26 @@ int sceVibSetActParam(int socket, int profileSize, unsigned char *profile, int d
    eft_*.c, all #ifdef PORT); the renderer keeps 2D art in proportion and shows the picture at this shape.
    (PORT_HOST: the player's setting, not the game's state.) */
 PORT_HOST static int sAspectMilli = -1;
-PORT_HOST static int sWidescreen = -1;
+PORT_HOST static int sWidescreen = -2; /* -2: not read yet; -1: none chosen (PC) */
 extern int Port_Setting(const char *name, int def); /* plat_settings.c */
 
-int Port_Widescreen(void) {
-    if (sWidescreen < 0) {
+int Port_AspectMilli(void);
+#if defined(PORT_PS3)
+#define WIDESCREEN_DEFAULT 1
+#else
+#define WIDESCREEN_DEFAULT -1 /* the PC's picture stays as wide as its shape says: 4:3 with nothing set */
+#endif
+static int widescreen_choice(void) {
+    if (sWidescreen == -2) {
         const char *env = getenv("BT3_WIDESCREEN");
-        int mode = env != NULL && env[0] != '\0' ? atoi(env) : Port_Setting("widescreen", 1);
-        sWidescreen = mode <= 0 ? 0 : mode >= 2 ? 2 : 1;
+        int mode = env != NULL && env[0] != '\0' ? atoi(env) : Port_Setting("widescreen", WIDESCREEN_DEFAULT);
+        sWidescreen = mode < 0 ? -1 : mode >= 2 ? 2 : mode;
     }
     return sWidescreen;
+}
+int Port_Widescreen(void) {
+    int mode = widescreen_choice();
+    return mode >= 0 ? mode : Port_AspectMilli() > 1340;
 }
 /* The settings overlay (PC) or a test changes the mode while the game runs. */
 void Port_WidescreenSet(int mode) {
@@ -639,7 +649,8 @@ int Port_AspectMilli(void) {
     if (sAspectMilli < 0) {
         int a = 0, b = 0, w = 0, h = 0;
         int saved = Port_Setting("aspect_milli", 0); /* a custom shape (PC); the mode chooses the default */
-        sAspectMilli = Port_Widescreen() == 0 ? 1333 : saved > 1340 ? saved : 1778;
+        int mode = widescreen_choice();
+        sAspectMilli = mode == 0 ? 1333 : saved > 1340 ? saved : mode < 0 ? 1333 : 1778;
         if (getenv("BT3_WIDE") != NULL && atoi(getenv("BT3_WIDE")) == 0) {
             sAspectMilli = 1333; /* 4:3 */
         } else if (getenv("BT3_ASPECT") != NULL && sscanf(getenv("BT3_ASPECT"), "%d:%d", &a, &b) == 2 && a > 0 && b > 0) {
