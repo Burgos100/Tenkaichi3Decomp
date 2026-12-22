@@ -285,12 +285,11 @@ typedef struct EftQXyzf {
 } EftQXyzf;
 
 typedef struct EftQRgbaq {
-    u8 r, g, b, a;
-    f32 q;
+    GS_RGBAQ_FIELDS;
 } EftQRgbaq;
 
 typedef struct EftQSt {
-    f32 s, t;
+    GS_ST_FIELDS;
 } EftQSt;
 
 /* DMA tag + REGLIST GIF tag (4 registers): PRIM, RGBAQ, two XYZF2: one flat sprite. */

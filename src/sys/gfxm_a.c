@@ -46,8 +46,13 @@ typedef struct GfxPostSpritePkt {
     /* 0x00 */ union {
         u32 w; /* 0x20000005 */
         struct {
+#if defined(PORT_PS3) /* the tag is written as one word */
+            u16 id;
+            u16 qwc;
+#else
             u16 qwc;
             u16 id;
+#endif
         } h;
     } tag;
     /* 0x04 */ void *next;
@@ -58,12 +63,10 @@ typedef struct GfxPostSpritePkt {
     /* 0x20 */ u64 prim;
     /* 0x28 */ u64 tex0;
     /* 0x30 */ struct {
-        u8 r, g, b, a;
-        f32 q;
+        GS_RGBAQ_FIELDS;
     } rgbaq;
     /* 0x38 */ struct {
-        u16 u, v;
-        u32 pad;
+        GS_UV_FIELDS;
     } uv0;
     /* 0x40 */ struct {
         u64 x : 16;
@@ -72,8 +75,7 @@ typedef struct GfxPostSpritePkt {
         u64 f : 8;
     } xyz0;
     /* 0x48 */ struct {
-        u16 u, v;
-        u32 pad;
+        GS_UV_FIELDS;
     } uv1;
     /* 0x50 */ struct {
         u64 x : 16;

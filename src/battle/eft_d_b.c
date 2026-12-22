@@ -1272,11 +1272,9 @@ typedef struct EftSteamPkt {
     /* 0x18 */ u64 gif1;
     /* 0x20 */ u64 prim;
     /* 0x28 */ u64 tex0;
-    /* 0x30 */ u8 rgba[4];
-    /* 0x34 */ f32 q;
+    /* 0x30 */ GS_RGBAQ_ARRAY;
     /* 0x38 */ struct {
-        /* 0x00 */ f32 s;
-        /* 0x04 */ f32 t;
+        /* 0x00 */ GS_ST_FIELDS;
         /* 0x08 */ EftSteamXyzf xyz;
     } v[4];
     /* 0x78 */ u64 pad;

@@ -90,12 +90,11 @@ typedef struct EftVXyzf {
 } EftVXyzf;
 
 typedef struct EftVRgbaq {
-    u8 r, g, b, a;
-    f32 q;
+    GS_RGBAQ_FIELDS;
 } EftVRgbaq;
 
 typedef struct EftVSt {
-    f32 s, t;
+    GS_ST_FIELDS;
 } EftVSt;
 
 /* DMA tag + REGLIST GIF tag (14 registers): PRIM, TEX0, four (RGBAQ, ST, XYZF2): one textured strip of two

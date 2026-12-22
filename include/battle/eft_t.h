@@ -233,10 +233,8 @@ typedef struct EftTXyzf {
 } EftTXyzf;
 
 typedef struct EftTGsVtx {
-    /* 0x00 */ u8 rgba[4];
-    /* 0x04 */ f32 q;
-    /* 0x08 */ f32 s;
-    /* 0x0C */ f32 t;
+    /* 0x00 */ GS_RGBAQ_ARRAY;
+    /* 0x08 */ GS_ST_FIELDS;
     /* 0x10 */ EftTXyzf xyz;
 } EftTGsVtx; /* 0x18: RGBAQ, ST, XYZF2 */
 

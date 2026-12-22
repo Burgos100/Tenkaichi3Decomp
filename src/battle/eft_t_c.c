@@ -149,10 +149,8 @@ typedef struct EftUXyzf {
 } EftUXyzf;
 
 typedef struct EftUGsVtx {
-    /* 0x00 */ u8 rgba[4];
-    /* 0x04 */ f32 q;
-    /* 0x08 */ f32 s;
-    /* 0x0C */ f32 t;
+    /* 0x00 */ GS_RGBAQ_ARRAY;
+    /* 0x08 */ GS_ST_FIELDS;
     /* 0x10 */ EftUXyzf xyz;
 } EftUGsVtx; /* 0x18: RGBAQ, ST, XYZF2 */
 
@@ -568,25 +566,25 @@ void EftShotFx_DrawQuad(Vec4 *quad, EftUMtx mtx, u8 r, u8 g, u8 b, u8 a, u64 *te
     p->gif0 = 0xE400000000008001;
     p->gif1 = 0x42142142142160;
     p->next = 0;
-    p->v[0].rgba[0] = r;
-    p->v[0].rgba[1] = g;
-    p->v[0].rgba[2] = b;
-    p->v[0].rgba[3] = a;
+    p->v[0].rgba[GS_R] = r;
+    p->v[0].rgba[GS_G] = g;
+    p->v[0].rgba[GS_B] = b;
+    p->v[0].rgba[GS_A] = a;
     p->v[0].q = stq[0].z;
-    p->v[1].rgba[0] = r;
-    p->v[1].rgba[1] = g;
-    p->v[1].rgba[2] = b;
-    p->v[1].rgba[3] = a;
+    p->v[1].rgba[GS_R] = r;
+    p->v[1].rgba[GS_G] = g;
+    p->v[1].rgba[GS_B] = b;
+    p->v[1].rgba[GS_A] = a;
     p->v[1].q = stq[1].z;
-    p->v[2].rgba[0] = r;
-    p->v[2].rgba[1] = g;
-    p->v[2].rgba[2] = b;
-    p->v[2].rgba[3] = a;
+    p->v[2].rgba[GS_R] = r;
+    p->v[2].rgba[GS_G] = g;
+    p->v[2].rgba[GS_B] = b;
+    p->v[2].rgba[GS_A] = a;
     p->v[2].q = stq[2].z;
-    p->v[3].rgba[0] = r;
-    p->v[3].rgba[1] = g;
-    p->v[3].rgba[2] = b;
-    p->v[3].rgba[3] = a;
+    p->v[3].rgba[GS_R] = r;
+    p->v[3].rgba[GS_G] = g;
+    p->v[3].rgba[GS_B] = b;
+    p->v[3].rgba[GS_A] = a;
     p->v[3].q = stq[3].z;
     p->v[0].s = stq[0].x;
     p->v[0].t = stq[0].y;

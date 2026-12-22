@@ -69,10 +69,8 @@ typedef struct EftAeXyzf {
 } EftAeXyzf;
 
 typedef struct EftAeGsVtx {
-    /* 0x00 */ u8 rgba[4];
-    /* 0x04 */ f32 q;
-    /* 0x08 */ f32 s;
-    /* 0x0C */ f32 t;
+    /* 0x00 */ GS_RGBAQ_ARRAY;
+    /* 0x08 */ GS_ST_FIELDS;
     /* 0x10 */ EftAeXyzf xyz;
 } EftAeGsVtx; /* 0x18: RGBAQ, ST, XYZF2 */
 
@@ -901,20 +899,20 @@ static inline void EftSprAnim_QueueTri(EftAeScr *v0, EftAeScr *v1, EftAeScr *v2,
     p->h.next = 0;
     p->pad = 0;
     p->clampEnd = 0;
-    p->v[0].rgba[0] = c0->x;
-    p->v[0].rgba[1] = c0->y;
-    p->v[0].rgba[2] = c0->z;
-    p->v[0].rgba[3] = c0->w;
+    p->v[0].rgba[GS_R] = c0->x;
+    p->v[0].rgba[GS_G] = c0->y;
+    p->v[0].rgba[GS_B] = c0->z;
+    p->v[0].rgba[GS_A] = c0->w;
     p->v[0].q = uv0->z;
-    p->v[1].rgba[0] = c1->x;
-    p->v[1].rgba[1] = c1->y;
-    p->v[1].rgba[2] = c1->z;
-    p->v[1].rgba[3] = c1->w;
+    p->v[1].rgba[GS_R] = c1->x;
+    p->v[1].rgba[GS_G] = c1->y;
+    p->v[1].rgba[GS_B] = c1->z;
+    p->v[1].rgba[GS_A] = c1->w;
     p->v[1].q = uv1->z;
-    p->v[2].rgba[0] = c2->x;
-    p->v[2].rgba[1] = c2->y;
-    p->v[2].rgba[2] = c2->z;
-    p->v[2].rgba[3] = c2->w;
+    p->v[2].rgba[GS_R] = c2->x;
+    p->v[2].rgba[GS_G] = c2->y;
+    p->v[2].rgba[GS_B] = c2->z;
+    p->v[2].rgba[GS_A] = c2->w;
     p->v[2].q = uv2->z;
     p->tex0 = tex0;
     p->v[0].s = uv0->x;
