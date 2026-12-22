@@ -202,6 +202,11 @@ static void pass_picture(void) {
         rsxSetClearColor(sCtx, 0);
         rsxSetClearDepthStencil(sCtx, 0);
         rsxClearSurface(sCtx, GCM_CLEAR_M);
+    } else { /* a bit set_stencil's shortcut left on would keep the sky from being drawn, frame after frame */
+        rsxSetScissor(sCtx, 0, 0, PIC_W, PIC_ROWS);
+        rsxSetStencilMask(sCtx, 1);
+        rsxSetClearDepthStencil(sCtx, 0);
+        rsxClearSurface(sCtx, GCM_CLEAR_S);
     }
 }
 
