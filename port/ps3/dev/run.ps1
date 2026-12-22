@@ -11,7 +11,8 @@ Remove-Item "$usr\frame_*.bmp", "$usr\bootlog.txt", "$usr\bt3log.txt", "$usr\bt3
 Copy-Item "$build\EBOOT.BIN", "$build\EBOOT.BIN.dat" $usr -Force
 $p = Start-Process "$Rpcs3\rpcs3.exe" -ArgumentList '--no-gui', "`"$usr\EBOOT.BIN`"" -WorkingDirectory $Rpcs3 -PassThru
 $t = [Diagnostics.Stopwatch]::StartNew(); $boot = 0
-while ($t.Elapsed.TotalSeconds -lt $Seconds -and -not $p.HasExited) {
+# the time counts from the game's start: RPCS3 first translates a new build, for minutes on a busy PC
+while (-not $p.HasExited -and $t.Elapsed.TotalSeconds -lt $(if ($boot) { $boot + $Seconds } else { 400 })) {
     Start-Sleep 1
     if (-not $boot -and (Test-Path "$usr\bootlog.txt")) { $boot = [int]$t.Elapsed.TotalSeconds }
 }
