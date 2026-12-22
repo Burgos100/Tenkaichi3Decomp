@@ -43,12 +43,11 @@ typedef struct EftWXyzf {
 } EftWXyzf;
 
 typedef struct EftWRgbaq {
-    u8 r, g, b, a;
-    f32 q;
+    GS_RGBAQ_FIELDS;
 } EftWRgbaq;
 
 typedef struct EftWSt {
-    f32 s, t;
+    GS_ST_FIELDS;
 } EftWSt;
 
 /* DMA tag + REGLIST GIF tag: PRIM, TEX0, four (RGBAQ, ST, XYZF2): a gouraud textured strip. */

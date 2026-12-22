@@ -195,12 +195,11 @@ typedef struct EftBXyzf {
 } EftBXyzf;
 
 typedef struct EftBRgbaq {
-    u8 r, g, b, a;
-    f32 q;
+    GS_RGBAQ_FIELDS;
 } EftBRgbaq;
 
 typedef struct EftBSt {
-    f32 s, t;
+    GS_ST_FIELDS;
 } EftBSt;
 
 /* DMA tag + REGLIST GIF tag (12 registers): PRIM, TEX0, RGBAQ, four (ST, XYZF2), NOP: one flat textured strip. */

@@ -768,10 +768,8 @@ typedef struct EftSXyzf {
 } EftSXyzf;
 
 typedef struct EftSGsVtx {
-    /* 0x00 */ u8 rgba[4];
-    /* 0x04 */ f32 q;
-    /* 0x08 */ f32 s;
-    /* 0x0C */ f32 t;
+    /* 0x00 */ GS_RGBAQ_ARRAY;
+    /* 0x08 */ GS_ST_FIELDS;
     /* 0x10 */ EftSXyzf xyz;
 } EftSGsVtx; /* 0x18: RGBAQ, ST, XYZF2 */
 
@@ -900,25 +898,25 @@ void EftChain_DrawStrand(EftArc *w, EftArc *w2, EftArcChain *ch) {
                         scr[j].z = 0xFFFFFF;
                     }
                 }
-                pkt->v[0].rgba[0] = colA[0];
-                pkt->v[0].rgba[1] = colA[1];
-                pkt->v[0].rgba[2] = colA[2];
-                pkt->v[0].rgba[3] = colA[3];
+                pkt->v[0].rgba[GS_R] = colA[0];
+                pkt->v[0].rgba[GS_G] = colA[1];
+                pkt->v[0].rgba[GS_B] = colA[2];
+                pkt->v[0].rgba[GS_A] = colA[3];
                 pkt->v[0].q = st[0].z;
-                pkt->v[1].rgba[0] = colA[0];
-                pkt->v[1].rgba[1] = colA[1];
-                pkt->v[1].rgba[2] = colA[2];
-                pkt->v[1].rgba[3] = colA[3];
+                pkt->v[1].rgba[GS_R] = colA[0];
+                pkt->v[1].rgba[GS_G] = colA[1];
+                pkt->v[1].rgba[GS_B] = colA[2];
+                pkt->v[1].rgba[GS_A] = colA[3];
                 pkt->v[1].q = st[1].z;
-                pkt->v[2].rgba[0] = colB[0];
-                pkt->v[2].rgba[1] = colB[1];
-                pkt->v[2].rgba[2] = colB[2];
-                pkt->v[2].rgba[3] = colB[3];
+                pkt->v[2].rgba[GS_R] = colB[0];
+                pkt->v[2].rgba[GS_G] = colB[1];
+                pkt->v[2].rgba[GS_B] = colB[2];
+                pkt->v[2].rgba[GS_A] = colB[3];
                 pkt->v[2].q = st[2].z;
-                pkt->v[3].rgba[0] = colB[0];
-                pkt->v[3].rgba[1] = colB[1];
-                pkt->v[3].rgba[2] = colB[2];
-                pkt->v[3].rgba[3] = colB[3];
+                pkt->v[3].rgba[GS_R] = colB[0];
+                pkt->v[3].rgba[GS_G] = colB[1];
+                pkt->v[3].rgba[GS_B] = colB[2];
+                pkt->v[3].rgba[GS_A] = colB[3];
                 pkt->v[3].q = st[3].z;
                 pkt->v[0].s = st[0].x;
                 pkt->v[0].t = st[0].y;
@@ -2448,25 +2446,25 @@ void EftRay_DrawQuad2D(Vec4 *corner, s32 z, u8 r0, u8 g0, u8 b0, u8 a0, u8 r1, u
         q->gif0 = 0xE400000000008001;
         q->gif1 = 0x42142142142160;
         q->next = 0;
-        q->v[0].rgba[0] = r0;
-        q->v[0].rgba[1] = g0;
-        q->v[0].rgba[2] = b0;
-        q->v[0].rgba[3] = aCur;
+        q->v[0].rgba[GS_R] = r0;
+        q->v[0].rgba[GS_G] = g0;
+        q->v[0].rgba[GS_B] = b0;
+        q->v[0].rgba[GS_A] = aCur;
         q->v[0].q = 1.0f;
-        q->v[1].rgba[0] = r0;
-        q->v[1].rgba[1] = g0;
-        q->v[1].rgba[2] = b0;
-        q->v[1].rgba[3] = aCur;
+        q->v[1].rgba[GS_R] = r0;
+        q->v[1].rgba[GS_G] = g0;
+        q->v[1].rgba[GS_B] = b0;
+        q->v[1].rgba[GS_A] = aCur;
         q->v[1].q = 1.0f;
-        q->v[2].rgba[0] = r1;
-        q->v[2].rgba[1] = g1;
-        q->v[2].rgba[2] = b1;
-        q->v[2].rgba[3] = aNext;
+        q->v[2].rgba[GS_R] = r1;
+        q->v[2].rgba[GS_G] = g1;
+        q->v[2].rgba[GS_B] = b1;
+        q->v[2].rgba[GS_A] = aNext;
         q->v[2].q = 1.0f;
-        q->v[3].rgba[0] = r1;
-        q->v[3].rgba[1] = g1;
-        q->v[3].rgba[2] = b1;
-        q->v[3].rgba[3] = aNext;
+        q->v[3].rgba[GS_R] = r1;
+        q->v[3].rgba[GS_G] = g1;
+        q->v[3].rgba[GS_B] = b1;
+        q->v[3].rgba[GS_A] = aNext;
         q->v[3].q = 1.0f;
         q->v[0].s = uv[0].x;
         q->v[0].t = tv[0].y;

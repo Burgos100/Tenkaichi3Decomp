@@ -58,12 +58,11 @@ typedef struct EftAaXyzf {
 } EftAaXyzf;
 
 typedef struct EftAaRgbaq {
-    u8 r, g, b, a;
-    f32 q;
+    GS_RGBAQ_FIELDS;
 } EftAaRgbaq;
 
 typedef struct EftAaSt {
-    f32 s, t;
+    GS_ST_FIELDS;
 } EftAaSt;
 
 /* ---- ground effect pieces ------------------------------------------------------------------------------- */
