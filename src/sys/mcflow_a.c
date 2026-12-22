@@ -1386,10 +1386,10 @@ void McFlow_UpdateBootLoad(void) {
 extern s32 Dialog_GetCursor(void);
 extern s32 Dialog_HasChoices(void);
 
-/* test_pads=<buttons>: what to press from the first time the main menu is ready, to walk through the menus unattended.
+/* test_buttons=<buttons>: what to press from the first time the main menu is ready, to walk through the menus unattended.
    U D L R, X O T S (the face buttons), A (Start), l r (L1 R1); a digit waits that many seconds, M until the main menu
-   is ready again. test_pads2 goes on where the first ends (a setting holds 63 letters). Every change of progress mode is logged. Returns 0 when the setting is empty. */
-static s32 Port_TestPads(u32 *btn, s32 mode, s32 menuReady) {
+   is ready again. test_buttons2 goes on where the first ends (a setting holds 63 letters). Every change of progress mode is logged. Returns 0 when the setting is empty. */
+static s32 Port_TestButtons(u32 *btn, s32 mode, s32 menuReady) {
     static const char keys[] = "UDLRXOTSAlr";
     static const u32 bits[] = {PADG_UP, PADG_DOWN, PADG_LEFT, PADG_RIGHT, PADG_CROSS, PADG_CIRCLE,
                                PADG_TRIANGLE, PADG_SQUARE, PADG_START, PADG_L1, PADG_R1};
@@ -1400,8 +1400,8 @@ static s32 Port_TestPads(u32 *btn, s32 mode, s32 menuReady) {
     *btn = 0;
     if (at < 0) {
         extern void Port_SettingText(const char *name, const char *def, char *out, int size);
-        Port_SettingText("test_pads", "", seq, 64);
-        Port_SettingText("test_pads2", "", seq + strlen(seq), 64);
+        Port_SettingText("test_buttons", "", seq, 64);
+        Port_SettingText("test_buttons2", "", seq + strlen(seq), 64);
         at = 0;
     }
     if (seq[0] == '\0') {
@@ -1409,7 +1409,7 @@ static s32 Port_TestPads(u32 *btn, s32 mode, s32 menuReady) {
     }
     if (mode != lastMode) {
         extern void Port_StageTraceInt(const char *what, long value);
-        Port_StageTraceInt("test_pads: progress mode", mode);
+        Port_StageTraceInt("test_buttons: progress mode", mode);
         lastMode = mode;
     }
     if (at == 0 && !menuReady) {
@@ -1447,7 +1447,7 @@ u32 Port_AutoPadButtons(void) {
     s32 st;
     u32 btn;
 
-    if (Port_TestPads(&btn, mode, mode == 4 && Port_MainMenuReady())) {
+    if (Port_TestButtons(&btn, mode, mode == 4 && Port_MainMenuReady())) {
         return btn;
     }
     if (sMenuAuto < 0) {
