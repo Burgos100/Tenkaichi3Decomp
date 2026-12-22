@@ -840,6 +840,9 @@ s32 HistOutro_Run(s32 section) {
     gProgress->prevMode = gProgress->mode; \
     gProgress->mode = (m)
 
+#if !defined(PORT_PS3)
+#define File_FixPackTable(pack) ((void)0) /* a little-endian host reads the pack's table as it is */
+#endif
 #define HIST_LOAD_ARC() \
     if (gMenuArc2 == NULL) { \
         gMenuArc2 = File_LoadSync(gProgress->baseFile + 0xC, NULL, 0); \

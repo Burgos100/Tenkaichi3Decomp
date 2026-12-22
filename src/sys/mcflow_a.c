@@ -19,25 +19,12 @@ typedef struct McFlowSlotInfo {
 typedef struct McFlowProgress {
     /* 0x000 */ s32 unk0;
     /* 0x004 */ s32 fileBase;    /* first id of the common files */
-#if defined(PORT)
-    /* The host's ViewProgress has three 8-byte pointers after fileBase: flags is at 0x20, not 0x14, and the
-       replay slot list starts at 0x6A8, not 0x69C (sizeof(ViewProgress) is 0x808, not 0x7FC). */
-    /* 0x008 */ void *loadPack;
-    /* 0x010 */ void *loadRes;
-    /* 0x018 */ void *loadSprites;
-    /* 0x020 */ s32 flags;       /* bit 2: "continue without saving" was chosen at boot; bit 3: a save was loaded at boot */
-    /* 0x024 */ u8 unk18[0x674];
-    /* 0x698 */ s32 unk68C;      /* bit 0 picks the retry question of the scan flow */
-    /* 0x69C */ s32 unk690[3];
-    /* 0x6A8 */ McFlowSlotInfo slot[8];
-#else
     /* 0x008 */ s32 unk8[3];
     /* 0x014 */ s32 flags;       /* bit 2: "continue without saving" was chosen at boot; bit 3: a save was loaded at boot */
     /* 0x018 */ u8 unk18[0x674];
     /* 0x68C */ s32 unk68C;      /* bit 0 picks the retry question of the scan flow */
     /* 0x690 */ s32 unk690[3];
     /* 0x69C */ McFlowSlotInfo slot[8];
-#endif
 } McFlowProgress;
 
 /* Card state per port, kept by the card layer (local view; the names are readings of how it is used). */

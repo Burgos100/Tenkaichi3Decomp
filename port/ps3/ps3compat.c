@@ -77,11 +77,6 @@ void Port_StageTraceInt(const char *what, long value) {
     Port_StageTraceFile(line);
 }
 
-/* Audio (port/ps3/ps3audio.c). */
-extern int Port_AudioInit(void);
-extern void Port_AudioPlayBeep(int id);
-extern void Port_AudioTerm(void);
-
 /* PS3 has no process environment; newlib's getenv/setenv path uses a recursive lock that can spin\n   when its backing storage is touched during boot, so provide a tiny self-contained implementation. */
 static char *sBt3DataEnv = NULL;
 static int Port_IsBt3DataName(const char *name) {

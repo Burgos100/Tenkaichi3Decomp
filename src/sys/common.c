@@ -135,17 +135,13 @@ void Common_LoadBoot(void) {
 /* Reads files 2, 3 and 4 into their buffers and loads sound bank 0x14B, blocking until all are in. */
 void Common_Reload(void) {
     CommonRes *res = gCommonRes;
-#if !defined(PORT_PS3)
     void *bank;
-#endif
 
     File_CancelRequests();
     res->data[0] = File_RequestSized(2, res->data[0], res->size[0]);
     res->data[1] = File_RequestSized(3, res->data[1], res->size[1]);
     res->data[2] = File_RequestSized(4, res->data[2], res->size[2]);
-#if !defined(PORT_PS3)
     bank = File_RequestSized(COMMON_FILE_SND_BANK, NULL, 0);
-#endif
 #if defined(PORT_PS3)
     {
         extern void Port_StageTrace(const char *what);
@@ -168,10 +164,8 @@ void Common_Reload(void) {
         Port_StageTrace(trace);
     }
 #endif
-#if !defined(PORT_PS3)
     Snd_LoadBank(1, bank, 1);
     Heap_Free(bank);
-#endif
 }
 
 /* Allocates and clears gCommonRes. */
