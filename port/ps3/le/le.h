@@ -31,6 +31,9 @@ int Le_ConvertBattle(int id, uint8_t *file, uint32_t size);    /* le_battle.c: c
    left so. apply = 0 only checks, so that the caller can check a whole file before changing it. le_battle.c. */
 int Le_ConvertEftSet(uint8_t *pack, uint32_t size, uint32_t idx, int apply);
 
+/* "CMAn" camera animation; apply as above. le_battle.c. */
+int Le_ConvertCamAnim(uint8_t *anim, uint32_t size, int apply);
+
 int Le_ConvertStage(int id, uint8_t *file, uint32_t size);     /* le_stage.c: stages and stage transitions */
 
 /* Converts file id (File_OpenById's numbering), just read into file. Files of other kinds are left alone. */

@@ -10,14 +10,8 @@
  * uploads its textures.
  */
 
-#ifdef PORT_PS3 /* the VIF streams keep the disc's byte order (port/ps3/le/le_chara.c) */
-#define MDLTEX_LE(v) __builtin_bswap32(v)
-#else
-#define MDLTEX_LE(v) (v)
-#endif
-
-#define MDLTEX_VIF_END MDLTEX_LE(0x70000000)
-#define MDLTEX_VIF_TEX MDLTEX_LE(0x6C058000)
+#define MDLTEX_VIF_END 0x70000000
+#define MDLTEX_VIF_TEX 0x6C058000
 
 /* Word offsets inside a texture block, counted from its VIF code. */
 #define MDLTEX_TEX0A_LO 5 /* TBP0 in bits 0..13 */
@@ -36,23 +30,23 @@ void MdlTex_RebaseChain(s32 single, void *chain, s32 tbp, s32 cbp, s32 tbp2, s32
     if (single != 0) {
         for (p = chain; *p != MDLTEX_VIF_END; p++) {
             if (*p == MDLTEX_VIF_TEX) {
-                if ((MDLTEX_LE(p[MDLTEX_TEX0A_LO]) & 0x3FFF) < minTbp) {
-                    minTbp = MDLTEX_LE(p[MDLTEX_TEX0A_LO]) & 0x3FFF;
+                if ((p[MDLTEX_TEX0A_LO] & 0x3FFF) < minTbp) {
+                    minTbp = p[MDLTEX_TEX0A_LO] & 0x3FFF;
                 }
-                if (((MDLTEX_LE(p[MDLTEX_TEX0A_HI]) >> 5) & 0x3FFF) < minCbp) {
-                    minCbp = (MDLTEX_LE(p[MDLTEX_TEX0A_HI]) >> 5) & 0x3FFF;
+                if (((p[MDLTEX_TEX0A_HI] >> 5) & 0x3FFF) < minCbp) {
+                    minCbp = (p[MDLTEX_TEX0A_HI] >> 5) & 0x3FFF;
                 }
             }
         }
         for (p = chain; *p != MDLTEX_VIF_END; p++) {
             if (*p == MDLTEX_VIF_TEX) {
-                v = (MDLTEX_LE(p[MDLTEX_TEX0A_LO]) & 0x3FFF) - minTbp + tbp;
-                p[MDLTEX_TEX0A_LO] = MDLTEX_LE((MDLTEX_LE(p[MDLTEX_TEX0A_LO]) & ~0x3FFF) | v);
-                v = ((MDLTEX_LE(p[MDLTEX_TEX0A_HI]) >> 5) & 0x3FFF) - minCbp + cbp;
-                p[MDLTEX_TEX0A_HI] = MDLTEX_LE((MDLTEX_LE(p[MDLTEX_TEX0A_HI]) & 0xFFF8001F) | (v << 5));
-                v = ((MDLTEX_LE(p[MDLTEX_TEX0B_HI]) >> 5) & 0x3FFF) + cbp2;
-                p[MDLTEX_TEX0B_LO] = MDLTEX_LE((MDLTEX_LE(p[MDLTEX_TEX0B_LO]) & ~0x3FFF) | tbp2);
-                p[MDLTEX_TEX0B_HI] = MDLTEX_LE((MDLTEX_LE(p[MDLTEX_TEX0B_HI]) & 0xFFF8001F) | (v << 5));
+                v = (p[MDLTEX_TEX0A_LO] & 0x3FFF) - minTbp + tbp;
+                p[MDLTEX_TEX0A_LO] = (p[MDLTEX_TEX0A_LO] & ~0x3FFF) | v;
+                v = ((p[MDLTEX_TEX0A_HI] >> 5) & 0x3FFF) - minCbp + cbp;
+                p[MDLTEX_TEX0A_HI] = (p[MDLTEX_TEX0A_HI] & 0xFFF8001F) | (v << 5);
+                v = ((p[MDLTEX_TEX0B_HI] >> 5) & 0x3FFF) + cbp2;
+                p[MDLTEX_TEX0B_LO] = (p[MDLTEX_TEX0B_LO] & ~0x3FFF) | tbp2;
+                p[MDLTEX_TEX0B_HI] = (p[MDLTEX_TEX0B_HI] & 0xFFF8001F) | (v << 5);
             }
         }
     } else {
@@ -61,11 +55,11 @@ void MdlTex_RebaseChain(s32 single, void *chain, s32 tbp, s32 cbp, s32 tbp2, s32
             if (mesh->enabled != 0) {
                 for (p = mesh->vif; *p != MDLTEX_VIF_END; p++) {
                     if (*p == MDLTEX_VIF_TEX) {
-                        if ((MDLTEX_LE(p[MDLTEX_TEX0A_LO]) & 0x3FFF) < minTbp) {
-                            minTbp = MDLTEX_LE(p[MDLTEX_TEX0A_LO]) & 0x3FFF;
+                        if ((p[MDLTEX_TEX0A_LO] & 0x3FFF) < minTbp) {
+                            minTbp = p[MDLTEX_TEX0A_LO] & 0x3FFF;
                         }
-                        if (((MDLTEX_LE(p[MDLTEX_TEX0A_HI]) >> 5) & 0x3FFF) < minCbp) {
-                            minCbp = (MDLTEX_LE(p[MDLTEX_TEX0A_HI]) >> 5) & 0x3FFF;
+                        if (((p[MDLTEX_TEX0A_HI] >> 5) & 0x3FFF) < minCbp) {
+                            minCbp = (p[MDLTEX_TEX0A_HI] >> 5) & 0x3FFF;
                         }
                     }
                 }
@@ -80,13 +74,13 @@ void MdlTex_RebaseChain(s32 single, void *chain, s32 tbp, s32 cbp, s32 tbp2, s32
             if (mesh->enabled != 0) {
                 for (p = mesh->vif; *p != MDLTEX_VIF_END; p++) {
                     if (*p == MDLTEX_VIF_TEX) {
-                        v = (MDLTEX_LE(p[MDLTEX_TEX0A_LO]) & 0x3FFF) - minTbp + tbp;
-                        p[MDLTEX_TEX0A_LO] = MDLTEX_LE((MDLTEX_LE(p[MDLTEX_TEX0A_LO]) & ~0x3FFF) | v);
-                        v = ((MDLTEX_LE(p[MDLTEX_TEX0A_HI]) >> 5) & 0x3FFF) - minCbp + cbp;
-                        p[MDLTEX_TEX0A_HI] = MDLTEX_LE((MDLTEX_LE(p[MDLTEX_TEX0A_HI]) & 0xFFF8001F) | (v << 5));
-                        v = ((MDLTEX_LE(p[MDLTEX_TEX0B_HI]) >> 5) & 0x3FFF) + cbp2;
-                        p[MDLTEX_TEX0B_LO] = MDLTEX_LE((MDLTEX_LE(p[MDLTEX_TEX0B_LO]) & ~0x3FFF) | tbp2);
-                        p[MDLTEX_TEX0B_HI] = MDLTEX_LE((MDLTEX_LE(p[MDLTEX_TEX0B_HI]) & 0xFFF8001F) | (v << 5));
+                        v = (p[MDLTEX_TEX0A_LO] & 0x3FFF) - minTbp + tbp;
+                        p[MDLTEX_TEX0A_LO] = (p[MDLTEX_TEX0A_LO] & ~0x3FFF) | v;
+                        v = ((p[MDLTEX_TEX0A_HI] >> 5) & 0x3FFF) - minCbp + cbp;
+                        p[MDLTEX_TEX0A_HI] = (p[MDLTEX_TEX0A_HI] & 0xFFF8001F) | (v << 5);
+                        v = ((p[MDLTEX_TEX0B_HI] >> 5) & 0x3FFF) + cbp2;
+                        p[MDLTEX_TEX0B_LO] = (p[MDLTEX_TEX0B_LO] & ~0x3FFF) | tbp2;
+                        p[MDLTEX_TEX0B_HI] = (p[MDLTEX_TEX0B_HI] & 0xFFF8001F) | (v << 5);
                     }
                 }
             }
