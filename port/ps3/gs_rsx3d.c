@@ -572,12 +572,12 @@ void GsGpu_Draw(int type, int ctx, const GsVertex *v) {
     gs_rect(v[0].x, v[0].y, v[1].x, v[1].y, z < 1.0f ? z : 1.0f, &v[1].r, 0.0f, 0.0f, 0.0f, 0.0f);
 }
 
-/* A strip of a vertex program: `quads` quadwords for each vertex, the first two and the third as in VuVtx (program 6
-   has a third to pass over). With `flags`, the low half of the first quadword's last word says "no triangle ends
-   here". `k`: scene.cgh's constants from `scale` on; those of the depth and the picture are filled in here. */
-static void vu_draw(int prog, int ctx, const State *s, const float *v, uint32_t count, const float *consts, uint32_t nconsts, float k[7][4]) {
+/* A strip of a vertex program. With `flags`, the low half of a position's last word says "no triangle ends here": the
+   strip is drawn in pieces. `k`: scene.cgh's constants from `scale` on, k[3] and k[4] with the colour as the program
+   makes it; those of the depth, the picture and the state are filled in here. */
+static void vu_draw(int prog, int ctx, const State *s, const float *v, uint32_t count, int flags, const float *consts, uint32_t nconsts, float k[7][4]) {
     float zmax = zmax_of(ctx);
-    uint32_t first = sVuUsed;
+    uint32_t first = sVuUsed, i, from = 0;
     VuVtx *o = sVuVerts + sHalf * VU_VERTS + first;
 
     k[0][0] = 2.0f / PIC_W;
@@ -590,6 +590,12 @@ static void vu_draw(int prog, int ctx, const State *s, const float *v, uint32_t 
     k[1][3] = 0.0f;
     memcpy(k[2], s->func, 16);
     k[5][3] = (float)((s->blend >> 9) & 1);
+    if (gGs.primd.texture && gGs.tex0d[ctx].tfx == 1) { /* decal: the texture's colour alone */
+        for (i = 0; i < 3; i++) {
+            k[3][i] = 1.0f;
+            k[4][i] = 0.0f;
+        }
+    }
     pass_picture();
     run_flush();
     set_prog(prog);
@@ -597,9 +603,25 @@ static void vu_draw(int prog, int ctx, const State *s, const float *v, uint32_t 
     set_consts(0, nconsts, consts);
     set_consts(24, 7, k[0]);
     memcpy(o, v, count * sizeof(VuVtx));
+    for (i = 0; flags && i < count; i++) { /* where the flag is, the shader has the weight of the first bone */
+        o[i].pos[3] = 1.0f;
+    }
     sVuUsed += count;
-    rsxDrawVertexArray(sCtx, GCM_TYPE_TRIANGLE_STRIP, first, count);
-    sStatDraws[prog]++;
+    for (i = 2; i <= count; i++) {
+        uint32_t flag = 1;
+
+        if (i < count) {
+            memcpy(&flag, &v[i * 12 + 3], 4);
+            if (!flags || (flag & 0xFFFF) == 0) {
+                continue;
+            }
+        }
+        if (i - from >= 3) { /* the triangles that end before vertex i */
+            rsxDrawVertexArray(sCtx, GCM_TYPE_TRIANGLE_STRIP, first + from, i - from);
+            sStatDraws[prog]++;
+        }
+        from = i - 1;
+    }
 }
 
 void GsGpu_DrawVu4(int ctx, const float *vertices, uint32_t count, const float *consts) {
@@ -611,16 +633,32 @@ void GsGpu_DrawVu4(int ctx, const float *vertices, uint32_t count, const float *
         return;
     }
     for (i = 0; i < 4; i++) {
-        int alone = i < 3 && gGs.primd.texture && gGs.tex0d[ctx].tfx == 1; /* decal: the texture's colour alone */
-        k[3][i] = alone ? 1.0f : 0.0f;
-        k[4][i] = alone ? 0.0f : 1.0f / 128.0f;
+        k[4][i] = 1.0f / 128.0f;
     }
-    vu_draw(PROG_VU4, ctx, &s, vertices, count, consts, 4, k);
+    vu_draw(PROG_VU4, ctx, &s, vertices, count, 0, consts, 4, k);
 }
 
 void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, const float *consts) {
-    (void)layer; (void)ctx; (void)vertices; (void)count; (void)consts;
-    sStatSkip[SKIP_LATER]++;
+    /* vu0.vcg's table: stsel.xyz, mode.xyz, the quadword with the colour (0: none), what of a vertex's colour counts */
+    static const struct { float st[3], mode[3]; uint8_t colour, rgb, a; } kLayer[6] = {
+        {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 22, 0, 0}, {{0.0f, 0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}, 23, 0, 0},
+        {{1.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 1.0f}, 22, 0, 0}, {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 0, 1, 1},
+        {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 22, 1, 0}, {{0.0f, 0.5f, 0.5f}, {0.0f, 0.0f, 0.0f}, 23, 0, 0}};
+    float k[7][4] = {{0}};
+    State s;
+    int i;
+
+    if (GS_NO_PICTURE || !state_get(ctx, &s)) {
+        return;
+    }
+    for (i = 0; i < 4; i++) {
+        int own = i < 3 ? kLayer[layer].rgb : kLayer[layer].a;
+        k[3][i] = own || kLayer[layer].colour == 0 ? 0.0f : consts[kLayer[layer].colour * 4 + i] / 128.0f;
+        k[4][i] = own ? 1.0f / 128.0f : 0.0f;
+    }
+    memcpy(k[5], kLayer[layer].st, 12);
+    memcpy(k[6], kLayer[layer].mode, 12);
+    vu_draw(PROG_VU0, ctx, &s, vertices, count, layer == 4, consts, 24, k);
 }
 
 void GsGpu_DrawVu6(int ctx, const float *vertices, uint32_t count, const float *consts) {
