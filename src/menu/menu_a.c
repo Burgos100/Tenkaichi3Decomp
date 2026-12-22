@@ -252,7 +252,7 @@ void MainMenu_Init(s32 section) {
             continue;
         }
         gMainMenu->items[gMainMenu->itemCount++] = i;
-#if defined(PORT) && !defined(PORT_PS3) /* (the PS3 version has no online play) */
+#if defined(PORT) && !defined(PORT_PS3) /* (online play is not in the PS3 version) */
         if (i == (Port_NetMenuListed() ? 4 : 3)) {
             gMainMenu->items[gMainMenu->itemCount++] = MAINMENU_TBO;
         }
