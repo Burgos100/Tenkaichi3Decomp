@@ -1,6 +1,7 @@
 !!ARBfp1.0
 OPTION NV_fragment_program2;
-# gs.fcg by hand (see vu0.vp). An instruction may read ONE interpolator.
+# gs.fcg by hand (see vu0.vp). An instruction may read ONE interpolator, and not a MUL: cgcomp sets
+# the bit there that leaves the value divided by w.
 #profile fp40
 #program main
 #var float4 in_stq : $vin.TEXCOORD0 : TEX0 : 0 : 1
@@ -14,10 +15,10 @@ TEMP R2;
 TXP R0, fragment.texcoord[0].xyzz, texture[0], 2D;
 MOV R1, fragment.texcoord[1];
 MAD R2.x, R1.w, fragment.texcoord[2].x, fragment.texcoord[2].y;
-MUL R2.y, R1.w, fragment.texcoord[2].z;
+MOV R2.yz, fragment.texcoord[2].xzwx;
+MUL R2.yz, R2, R1.w;
 MAD R2.w, R0.w, R2.x, R2.y;
-MUL R1.w, R1.w, fragment.texcoord[2].w;
-MAD R0.xyz, R0, R1, R1.w;
+MAD R0.xyz, R0, R1, R2.z;
 MAD R0.w, R2.w, fragment.texcoord[0].w, -fragment.texcoord[0].w;
 MAD R2.xyz, R0, R0.w, R0;
 MOV result.color, R2;
