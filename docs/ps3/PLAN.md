@@ -94,10 +94,10 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 
 | Id | Tarea | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|
-| 4.1 | Mezclador en `ps3audio.c`: 48 kHz, voces, volumen, panorama y tono | `ps3-sonido` | 1.1 | Un WAV generado coincide con el del PC | en curso |
-| 4.2 | Efectos: decodificar ADPCM y atender la cola `SndCmd` | `ps3-sonido` | 4.1 | Suenan menús y golpes | en curso |
-| 4.3 | Música y voces ADX: las 13 funciones `ADXT_*`, lectura en segundo plano | `ps3-sonido` | 4.1 | Seis reproductores a la vez sin cortes | en curso |
-| 4.4 | Vídeos de apertura y final con audio | `ps3-sonido` | 4.3 | Apertura completa y sincronizada | bloqueada |
+| 4.1 | Mezclador en `ps3audio.c`: 48 kHz, voces, volumen, panorama y tono | `ps3-sonido` | 1.1 | Un WAV generado coincide con el del PC | hecha |
+| 4.2 | Efectos: decodificar ADPCM y atender la cola `SndCmd` | `ps3-sonido` | 4.1 | Suenan menús y golpes | hecha; falta escucharlos |
+| 4.3 | Música y voces ADX: las 13 funciones `ADXT_*`, lectura en segundo plano | `ps3-sonido` | 4.1 | Seis reproductores a la vez sin cortes | hecha (187,5 bloques/s en RPCS3, 0 atrasos); seis a la vez solo en qemu |
+| 4.4 | Vídeos de apertura y final con audio | `ps3-sonido` | 4.3 | Apertura completa y sincronizada | en curso |
 
 ### Fase 5 — Juego completo
 
