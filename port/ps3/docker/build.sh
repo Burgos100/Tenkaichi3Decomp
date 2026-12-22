@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the PS3 program in the bt3-ps3 container (see Dockerfile) into port/build/ps3 of this checkout.
-#   docker run --rm -v <checkout>:/repo -v bt3-ps3-build:/src/port/build bt3-ps3 bash /repo/port/ps3/docker/build.sh [rpcs3|hw]
+#   docker run --rm -v <checkout>:/repo -v bt3-ps3-build:/src/port/build bt3-ps3 bash /repo/port/ps3/docker/build.sh [rpcs3|usb|usb-update|pkg]
 # (the volume keeps the objects, to look into one after a build)
 # Compiles in a copy inside the container: a Windows bind mount is slow, and the checkout stays clean.
 set -euo pipefail
