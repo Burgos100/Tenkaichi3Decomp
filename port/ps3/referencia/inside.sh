@@ -53,13 +53,14 @@ run() {
     cd "/run/$1"
     ln -sfn "$DATA" gamedata
     env BT3_DEMO=1 BT3_GS=none BT3_NOSOUND=1 BT3_SETTINGS= BT3_SAVES=saves \
-        BT3_AT="$TICKS" BT3_HASH=hash.txt timeout 900 /src/port/build/bt3_64 > "$OUT/$1/log.txt" 2>&1 \
+        BT3_AT="$TICKS" BT3_HASH=hash.txt BT3_STATE=1 BT3_STATE_DUMP="${BT3_STATE_DUMP:-0}" BT3_SOUND_TICKS=1 timeout 900 /src/port/build/bt3_64 > "$OUT/$1/log.txt" 2>&1 \
         || { echo "run $1 failed"; tail -20 "$OUT/$1/log.txt"; return 1; }
     grep -q "battle finished" "$OUT/$1/log.txt" || { echo "run $1: the fight did not finish"; tail -20 "$OUT/$1/log.txt"; return 1; }
     for t in ${TICKS//,/ }; do
         cp "port/build/heap_$t.bin" "port/build/glob_$t.bin" "$OUT/$1/"
     done
     cp hash.txt "$OUT/$1/"
+    if [ -f port/build/heap_state.bin ]; then cp port/build/heap_state.bin "$OUT/$1/"; fi
 }
 run a & pa=$!
 run b & pb=$!
