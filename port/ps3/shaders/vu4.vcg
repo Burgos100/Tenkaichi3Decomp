@@ -1,0 +1,19 @@
+/*
+ * Vertex program 4 of the game: the stage. PC: port/src/gs/shaders/vu4.vert.
+ * vertcol 1 / 128, flatcol 0 (or, for TFX "decal", vertcol 0, 0, 0, 1 / 128 and flatcol 1, 1, 1, 0).
+ */
+#include "scene.cgh"
+
+void main(float4 in_pos : POSITION,
+          float4 in_col : NORMAL,    /* 0..255 (the attributes of all three programs lie alike) */
+          float2 in_st : TEXCOORD0,
+          out float4 out_pos : POSITION,
+          out float4 out_stq : TEXCOORD0,
+          out float4 out_col : TEXCOORD1,
+          out float4 out_func : TEXCOORD2)
+{
+    out_pos = clip_position(vu[0] * in_pos.x + vu[1] * in_pos.y + vu[2] * in_pos.z + vu[3] * in_pos.w);
+    out_stq = float4(in_st, 1.0, stsel.w);
+    out_col = vertex_colour(in_col);
+    out_func = texfunc;
+}

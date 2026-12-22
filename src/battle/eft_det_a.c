@@ -28,6 +28,9 @@ extern f32 atan2f(f32 y, f32 x);
 
 extern void Res_RelocateOffsets(void *out, void *base, void *hdr);
 extern void Dma_AddData(void *src, s32 size);
+#if defined(PORT_PS3) /* the only blocks sent from here are pixel packets of disc files: little-endian */
+#define Dma_AddRef Dma_AddRefLe
+#endif
 extern void Dma_AddRef(void *addr, s32 size);
 /* Empty (a stripped assert: count <= max). It is defined right before the loaders in the original file (0x1AE140),
    so the compiler knew it touches no memory and kept the pack header and the count in registers across the call;

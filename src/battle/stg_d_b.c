@@ -119,11 +119,6 @@ void StgModel_BindAnims(void) {
     s32 i;
     s32 count;
 
-#if defined(PORT_PS3)
-    /* PS3: the nodes' VIF streams are still little-endian (port/ps3/le/le_stage.c) and Vu1Node_OrFlags walks them. */
-    gStgAnimTable = NULL;
-    return;
-#endif
     if (file == NULL) {
         return;
     }
