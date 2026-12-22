@@ -66,7 +66,6 @@ StgAnimTable *gStgAnimTable = NULL;
 
 extern StgAnimWork *Battle_GetWork(void);
 extern void BtlStage_Init(void *stage, void *arg);
-extern void BtlStage_ConvertLe(u32 *file, void *stage);
 extern s32 BtlStage_IsObjBroken(s32 idx);
 extern void StgOfsTable_Relocate(StgAnimTable *t);
 extern void *StgOfsTable_Get(StgAnimTable *t, s32 i);
@@ -76,11 +75,8 @@ extern void Res_RelocateOffsets(void *out, void *base, void *hdr);
 /* Starts the stage: the stage object is the block at header word 1 of the stage file. */
 void StgModel_InitStage(void) {
     u32 *file = *(u32 **)(gCommonRes->unk20 + 4);
-    void *stage = (u8 *)file + Port_ReadLe32(&file[1]) / 4 * 4;
+    void *stage = (u8 *)file + file[1] / 4 * 4;
 
-#if defined(PORT_PS3)
-    BtlStage_ConvertLe(file, stage);
-#endif
     BtlStage_Init(stage, stage);
 }
 
@@ -124,18 +120,18 @@ void StgModel_BindAnims(void) {
     s32 count;
 
 #if defined(PORT_PS3)
-    /* PS3: the animation table and its VU1 packets are not converted yet. */
+    /* PS3: the nodes' VIF streams are still little-endian (port/ps3/le/le_stage.c) and Vu1Node_OrFlags walks them. */
     gStgAnimTable = NULL;
     return;
 #endif
     if (file == NULL) {
         return;
     }
-    if (Port_ReadLe32(&file[10]) == Port_ReadLe32(&file[9])) {
+    if (file[10] == file[9]) {
         gStgAnimTable = NULL;
         return;
     }
-    gStgAnimTable = (StgAnimTable *)((u8 *)file + Port_ReadLe32(&file[9]) / 4 * 4);
+    gStgAnimTable = (StgAnimTable *)((u8 *)file + file[9] / 4 * 4);
     StgOfsTable_Relocate(gStgAnimTable);
     count = StgOfsTable_GetCount(gStgAnimTable);
     for (i = 0; i < count; i += 3) {

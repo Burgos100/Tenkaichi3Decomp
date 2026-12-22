@@ -351,7 +351,7 @@ void StgModel_Draw(void *view) {
     u32 chain;
 
 #if defined(PORT_PS3)
-    /* PS3: the VIF chains and mesh matrices of the stage are not converted yet. */
+    /* PS3: the VIF chains of the meshes are still little-endian (port/ps3/le/le_stage.c). */
     return;
 #endif
     if (Battle_GetWork()->flags & 0x2000) {
@@ -433,7 +433,11 @@ void StgModel_Draw(void *view) {
                                 }
                             }
                         }
+#if defined(PORT_PS3)
+                        StgModel_SetTexture(mats[i].cur & 0xFF);
+#else
                         StgModel_SetTexture(*(u8 *)&mats[i].cur);
+#endif
                     } else {
                         StgModel_SetTexture(mats[i].tex);
                     }
