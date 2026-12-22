@@ -129,7 +129,7 @@ void Gsc_NotifyAll(void) {
             do {
                 gGscCurTask = task;
                 if ((*task->pc & 0xF) == GSC_WORD_COMMAND) {
-                    handler = Gsc_FindHandler(((u16 *)task->pc)[1]);
+                    handler = Gsc_FindHandler(((u16 *)task->pc)[GSC_HALF]);
                     Gsc_ResetOperands();
                     handler(GSC_PHASE_NOTIFY, task->work);
                 }
@@ -162,14 +162,14 @@ void Gsc_StepTask(GscTask *task) {
             run = 0;
             break;
         case GSC_WORD_CALL:
-            Gsc_CallAction(((s16 *)cmd)[1]);
+            Gsc_CallAction(((s16 *)cmd)[GSC_HALF]);
             next = task->pc;
             task->flags = 0;
             task->time = 0;
             task->pc = next + 1;
             break;
         case GSC_WORD_CALL_WAIT:
-            action = ((s16 *)cmd)[1];
+            action = ((s16 *)cmd)[GSC_HALF];
             if (!(task->flags & 1)) {
                 task->child = Gsc_CallAction(action);
                 task->flags |= 1;
@@ -188,7 +188,7 @@ void Gsc_StepTask(GscTask *task) {
             break;
         case GSC_WORD_COMMAND:
             done = 0;
-            handler = Gsc_FindHandler(((u16 *)cmd)[1]);
+            handler = Gsc_FindHandler(((u16 *)cmd)[GSC_HALF]);
             if (task->abort) {
                 if (!(task->flags & 2)) {
                     Gsc_ResetOperands();
@@ -427,16 +427,16 @@ void Gsc_DumpCommand(u32 *cmd, GscChunk *data) {
         kind = *cmd & 0xF;
         switch (kind) {
         case GSC_WORD_COMMAND:
-            kind = ((u8 *)cmd)[1];
+            kind = ((u8 *)cmd)[GSC_BYTE(1)];
             break;
         case GSC_WORD_CALL:
-            kind = ((s16 *)cmd)[1];
+            kind = ((s16 *)cmd)[GSC_HALF];
             break;
         case GSC_WORD_CALL_WAIT:
-            kind = ((s16 *)cmd)[1];
+            kind = ((s16 *)cmd)[GSC_HALF];
             break;
         case GSC_WORD_OPTION:
-            kind = ((u8 *)cmd)[2];
+            kind = ((u8 *)cmd)[GSC_BYTE(2)];
             break;
         case GSC_WORD_OPERAND:
             kind = (*cmd >> 4) & 0xF;
@@ -475,7 +475,7 @@ void Gsc_DumpCommandsById(GscFile *file, s32 id) {
     while (GSC_SWAP(action->tag) == GSC_TAG_GSAC) {
         cmd = (u32 *)((u8 *)action + action->headSize);
         while ((*cmd & 0xF) != GSC_WORD_END) {
-            if ((*cmd & 0xF) == GSC_WORD_COMMAND && ((u16 *)cmd)[1] == id) {
+            if ((*cmd & 0xF) == GSC_WORD_COMMAND && ((u16 *)cmd)[GSC_HALF] == id) {
                 Gsc_DumpCommand(cmd, (GscChunk *)data);
             }
             cmd = Gsc_NextCommand(cmd);
@@ -557,16 +557,16 @@ s32 Gsc_FindOptionN(s8 letter, s32 n) {
     s32 found = 0;
     s32 count = 0;
 
-    word = (u8 *)(task->pc + ((u8 *)task->pc)[1] + 1);
+    word = (u8 *)(task->pc + ((u8 *)task->pc)[GSC_BYTE(1)] + 1);
     while (type = *(u32 *)word & 0xF, *(u32 *)word & GSC_WORD_ARG) {
-        if (type == GSC_WORD_OPTION && word[1] == letter) {
+        if (type == GSC_WORD_OPTION && word[GSC_BYTE(1)] == letter) {
             if (count >= n) {
                 found = 1;
                 task->operand = (u32 *)word + 1;
                 break;
             }
             count++;
-            word = word + word[2] * 4 + 4;
+            word = word + word[GSC_BYTE(2)] * 4 + 4;
         } else {
             word += 4;
         }
@@ -582,16 +582,16 @@ s32 Gsc_SeekOption(s32 n) {
     s32 letter = 0;
     s32 count = 0;
 
-    word = (u8 *)(task->pc + ((u8 *)task->pc)[1] + 1);
+    word = (u8 *)(task->pc + ((u8 *)task->pc)[GSC_BYTE(1)] + 1);
     while (type = *(u32 *)word & 0xF, *(u32 *)word & GSC_WORD_ARG) {
         if (type == GSC_WORD_OPTION) {
             if (count >= n) {
                 task->operand = (u32 *)word + 1;
-                letter = (s8)word[1];
+                letter = (s8)word[GSC_BYTE(1)];
                 break;
             }
             count++;
-            word = word + word[2] * 4 + 4;
+            word = word + word[GSC_BYTE(2)] * 4 + 4;
         } else {
             word += 4;
         }
@@ -602,12 +602,12 @@ s32 Gsc_SeekOption(s32 n) {
 /* Returns the number of options of the current command. */
 s32 Gsc_CountOptions(void) {
     s8 count = 0;
-    u8 *word = (u8 *)(gGscCurTask->pc + ((u8 *)gGscCurTask->pc)[1] + 1);
+    u8 *word = (u8 *)(gGscCurTask->pc + ((u8 *)gGscCurTask->pc)[GSC_BYTE(1)] + 1);
 
     while (*(u32 *)word & GSC_WORD_ARG) {
         if ((*(u32 *)word & 0xF) == GSC_WORD_OPTION) {
             count++;
-            word = word + word[2] * 4 + 4;
+            word = word + word[GSC_BYTE(2)] * 4 + 4;
         } else {
             word += 4;
         }
@@ -618,14 +618,14 @@ s32 Gsc_CountOptions(void) {
 /* Returns how many options of the current command have this letter. */
 s32 Gsc_CountOption(s8 letter) {
     s8 count = 0;
-    u8 *word = (u8 *)(gGscCurTask->pc + ((u8 *)gGscCurTask->pc)[1] + 1);
+    u8 *word = (u8 *)(gGscCurTask->pc + ((u8 *)gGscCurTask->pc)[GSC_BYTE(1)] + 1);
 
     while (*(u32 *)word & GSC_WORD_ARG) {
         if ((*(u32 *)word & 0xF) == GSC_WORD_OPTION) {
-            if (word[1] == letter) {
+            if (word[GSC_BYTE(1)] == letter) {
                 count++;
             }
-            word = word + word[2] * 4 + 4;
+            word = word + word[GSC_BYTE(2)] * 4 + 4;
         } else {
             word += 4;
         }
@@ -655,14 +655,14 @@ s32 Gsc_GetFileHandle(s32 id) {
 
 /* Returns the command word that follows a command, its operands and its options. */
 u32 *Gsc_NextCommand(u32 *cmd) {
-    s32 count = ((u8 *)cmd)[1];
+    s32 count = ((u8 *)cmd)[GSC_BYTE(1)];
     u8 *word = (u8 *)(cmd + count + 1);
     s32 n;
 
     while (*(u32 *)word & GSC_WORD_ARG) {
         if ((*(u32 *)word & 0xF) == GSC_WORD_OPTION) {
-            n = word[2] + 1;
-            word = word + word[2] * 4 + 4;
+            n = word[GSC_BYTE(2)] + 1;
+            word = word + word[GSC_BYTE(2)] * 4 + 4;
             count += n;
         } else {
             word += 4;

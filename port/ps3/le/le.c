@@ -17,11 +17,11 @@ void Le_Swap(void *p, uint32_t width, uint32_t count) {
 void Port_FileToNative(int id, void *file, int size) {
     int ok = 1;
     if (file == NULL || size <= 0) return;
-    if (id == 6 || id == 7) ok = Le_ConvertBattle(id, file, (uint32_t)size);
+    if (id == 2 || id == 3 || id == 6 || id == 7) ok = Le_ConvertBattle(id, file, (uint32_t)size);
     else if (id >= 8 && id < 0x14A) ok = Le_ConvertFighter(id, file, (uint32_t)size);
     else if (id >= 0x14A && id < 0x171) ok = Le_ConvertSound(id, file, (uint32_t)size);
     else if (id >= 0x171 && id < 0x1C1) ok = Le_ConvertStage(id, file, (uint32_t)size);
-    else if (id >= 0x1FF && id < 0x3C1) ok = Le_ConvertBattle(id, file, (uint32_t)size);
+    else if (id >= 0x1FF && id < 0x2F9) ok = Le_ConvertBattle(id, file, (uint32_t)size);
     else if (id >= 0x590 && id < 0xBDA) ok = Le_ConvertChara(id, file, (uint32_t)size);
     else if (id >= 0xBDA && id < 0xD1C) ok = Le_ConvertSound(id, file, (uint32_t)size);
     else if (id >= 0xD1C && id < 0xD48) ok = Le_ConvertChara(id, file, (uint32_t)size);

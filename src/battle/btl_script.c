@@ -116,7 +116,7 @@ void BtlScript_ScanEvents(s32 script) {
             ev->kind = 0;
             while ((*cmd & 0xF) != GSC_WORD_END) {
                 if ((*cmd & 0xF) == GSC_WORD_COMMAND) {
-                    switch (((u16 *)cmd)[1]) {
+                    switch (((u16 *)cmd)[GSC_HALF]) {
                     case 0x4B1:
                         ev->cmd4B1 = 1;
                         break;
@@ -286,7 +286,7 @@ void BtlScript_RequestTextFile(s32 id) {
 void *BtlScript_GetText(s32 n) {
     u32 *file = gBtlScript.textFile;
 
-    return (u8 *)file + (Port_ReadLe32(&file[n + 1]) / 4) * 4;
+    return (u8 *)file + (file[n + 1] / 4) * 4;
 }
 
 /* Queues the read of the second file. */
@@ -298,7 +298,7 @@ void BtlScript_RequestFile8(s32 id) {
 void *BtlScript_GetFile8Entry(s32 n) {
     u32 *file = gBtlScript.file8;
 
-    return (u8 *)file + (Port_ReadLe32(&file[n + 1]) / 4) * 4;
+    return (u8 *)file + (file[n + 1] / 4) * 4;
 }
 
 /* Returns text window n. */

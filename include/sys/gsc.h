@@ -21,6 +21,16 @@
 #define GSC_WORD_OPERAND 10 /* bits 8..31 = index of a 4-byte value in the GSDT chunk, bits 4..7 = type (unread) */
 #define GSC_WORD_ARG 8      /* bit set in every word that belongs to the preceding command */
 
+/* Where a script word keeps its bytes 1 and 2 and its half at +2. The PS3 holds the words in native order
+   (port/ps3/le/le_battle.c), so there they are counted from the other end. */
+#if defined(PORT_PS3)
+#define GSC_BYTE(n) (3 - (n))
+#define GSC_HALF 0
+#else
+#define GSC_BYTE(n) (n)
+#define GSC_HALF 1
+#endif
+
 /* Phase handed to a command handler. */
 #define GSC_PHASE_BEGIN 0       /* first frame; a non-zero return ends the command at once */
 #define GSC_PHASE_END 1         /* the command is over */

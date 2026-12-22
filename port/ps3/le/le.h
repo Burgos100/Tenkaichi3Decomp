@@ -23,8 +23,13 @@ void Le_Swap(void *p, uint32_t width, uint32_t count);
 
 int Le_ConvertSound(int id, uint8_t *file, uint32_t size);     /* le_snd.c: sound banks */
 int Le_ConvertChara(int id, uint8_t *file, uint32_t size);     /* le_chara.c: fighter models and animations, battle objects */
-int Le_ConvertFighter(int id, uint8_t *file, uint32_t size);   /* le_battle.c: fighter parameter files */
-int Le_ConvertBattle(int id, uint8_t *file, uint32_t size);    /* le_battle.c: common battle files (HUD, effects), scripts */
+int Le_ConvertFighter(int id, uint8_t *file, uint32_t size);   /* le_battle.c: portraits of the team panel (8-0x149) */
+int Le_ConvertBattle(int id, uint8_t *file, uint32_t size);    /* le_battle.c: common battle files (2, 3), HUD (6, 7), scripts and story texts (0x1FF-0x2F8) */
+
+/* Effect set (EftEmit_LoadSet) whose head is entry idx of pack; the pack's table must still be little-endian and is
+   left so. apply = 0 only checks, so that the caller can check a whole file before changing it. le_battle.c. */
+int Le_ConvertEftSet(uint8_t *pack, uint32_t size, uint32_t idx, int apply);
+
 int Le_ConvertStage(int id, uint8_t *file, uint32_t size);     /* le_stage.c: stages and stage transitions */
 
 /* Converts file id (File_OpenById's numbering), just read into file. Files of other kinds are left alone. */
