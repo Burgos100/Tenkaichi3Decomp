@@ -36,7 +36,11 @@ uint32_t __truncdfsf2(uint64_t a) { return u((float)d(a)); }
 int32_t __fixdfsi(uint64_t a) { return (int32_t)d(a); }
 uint32_t __fixunsdfsi(uint64_t a) { return (uint32_t)d(a); }
 uint64_t __floatsidf(int32_t v) { return q((double)v); }
+#ifdef __PPU__ /* PORT_PS3, which halbuild.sh does not define here: ppu-gcc's soft-float callers sign-extend v */
+uint64_t __floatunsidf(uint64_t v) { return q((double)(uint32_t)v); }
+#else
 uint64_t __floatunsidf(uint32_t v) { return q((double)v); }
+#endif
 /* clang's soft-float code asks for this one for a 64-bit -> float/double cast. It used to be a diagnostic
    placeholder returning 0, which silently dropped every GS XYOFFSET from vertex coordinates (and would
    distort any other 64-bit-to-float conversion in the game). */
