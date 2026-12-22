@@ -19,8 +19,13 @@
  * stick bytes taken as they are, the pressure bytes taken as they are.
  */
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <io/pad.h>
+#include "ps3_config.h"
+
+extern int Port_Setting(const char *name, int def); /* plat_settings.c */
 
 #define PD_PORTS 2
 
@@ -37,6 +42,55 @@ static void pad_idle(unsigned char *data) {
     data[2] = data[3] = data[4] = data[5] = 0x80;
 }
 
+/* test_pads=1: a run with nobody at the controllers. Both are there and say what USRDIR/test_pads.txt has, a step a
+   line: "first last port buttons sticks", from one blank of the game (gPortVBlanks) to another, the buttons as the
+   PAD_ bits of include/sys/pad.h and the sticks as the frame's four bytes (80808080 at rest), both in hex. What the
+   game asks of the motors goes to the log. */
+#define STEPS_MAX 64
+static struct { unsigned first, last, port, buttons, sticks; } sStep[STEPS_MAX];
+static int sSteps = -1; /* -1 not read yet */
+static int sScripted;
+
+static int pads_scripted(void) {
+    if (sSteps < 0) {
+        FILE *f = Port_Setting("test_pads", 0) ? fopen(PS3_APP_ROOT "/test_pads.txt", "r") : NULL;
+        sSteps = 0;
+        if (f != NULL) {
+            sScripted = 1;
+            while (sSteps < STEPS_MAX && fscanf(f, "%u %u %u %x %x", &sStep[sSteps].first, &sStep[sSteps].last,
+                                                &sStep[sSteps].port, &sStep[sSteps].buttons, &sStep[sSteps].sticks) == 5) {
+                sSteps++;
+            }
+            fclose(f);
+        }
+    }
+    return sScripted;
+}
+
+static void pad_script(unsigned port, unsigned char *data) {
+    extern unsigned gPortVBlanks; /* plat_stub.c */
+    int i, k;
+
+    pad_idle(data);
+    for (i = 0; i < sSteps; i++) {
+        if (sStep[i].port == port && gPortVBlanks >= sStep[i].first && gPortVBlanks <= sStep[i].last) {
+            data[0] &= (unsigned char)~sStep[i].buttons;
+            data[1] &= (unsigned char)~(sStep[i].buttons >> 8);
+            for (k = 0; k < 4; k++) {
+                data[2 + k] = (unsigned char)(sStep[i].sticks >> (24 - 8 * k));
+            }
+        }
+    }
+}
+
+void Port_PadVibrate(int socket, int small, int large);
+static void motors_off(void) {
+    int i;
+    for (i = 0; i < PD_PORTS; i++) {
+        Port_PadVibrate(i, 0, 0);
+    }
+}
+
 static int pads_on(void) {
     if (sPadOn != 0) {
         return sPadOn > 0;
@@ -46,6 +100,25 @@ static int pads_on(void) {
         return 0;
     }
     sPadOn = 1;
+    atexit(motors_off);
+    return 1;
+}
+
+/* Whether the port has a controller (scePad2GetState): without one the game says so, stops the fight it was in and
+   does not offer "1P vs 2P". A run that presses the buttons itself (test_autopilot) needs none in the first port. */
+int Port_PadConnected(int socket) {
+    padInfo2 info;
+
+    if (pads_scripted() || (socket == 0 && Port_Setting("test_autopilot", 0))) {
+        return 1;
+    }
+    if (!pads_on() || socket < 0 || socket >= PD_PORTS) {
+        return 0;
+    }
+    if (ioPadGetInfo2(&info) != 0 || (info.port_status[socket] & 1) == 0) {
+        sKnown &= ~(1u << socket); /* (it is set up again when it comes back) */
+        return 0;
+    }
     return 1;
 }
 
@@ -54,7 +127,14 @@ int Port_PadRead(int socket, unsigned char *data) {
     padInfo2 info;
     padData d;
 
-    if (!pads_on() || socket < 0 || socket >= PD_PORTS) {
+    if (socket < 0 || socket >= PD_PORTS) {
+        return 0;
+    }
+    if (pads_scripted()) {
+        pad_script((unsigned)socket, data);
+        return 18;
+    }
+    if (!pads_on()) {
         return 0;
     }
     if (ioPadGetInfo2(&info) != 0 || (info.port_status[socket] & 1) == 0) {
@@ -64,9 +144,16 @@ int Port_PadRead(int socket, unsigned char *data) {
     if (!(sKnown & (1u << socket))) {
         sKnown |= 1u << socket;
         ioPadClearBuf(socket);                 /* drop what was in the buffer before the pad connected */
-        ioPadSetPortSetting(socket, 3);        /* 1=pressure on, 2=sensors on: the game reads the pressure */
+        ioPadSetPortSetting(socket, PAD_SETTINGS_PRESS_ON); /* the frame has the pressure */
         sSmallMotor[socket] = sLargeMotor[socket] = 0; /* a new motor starts still */
         pad_idle(sLast[socket]);               /* until the pad reports its first real frame */
+    }
+    if (info.info & 1) {
+        /* The console's own menu is up and takes the controllers: nothing of them is for the game, and what was held
+           when it opened is not held any more. */
+        pad_idle(sLast[socket]);
+        memcpy(data, sLast[socket], 18);
+        return 18;
     }
     memset(&d, 0, sizeof(d));
     if (ioPadGetData(socket, &d) != 0) {
@@ -91,16 +178,15 @@ int Port_PadRead(int socket, unsigned char *data) {
         }
     }
     memcpy(sLast[socket], data, 18);
-    (void)sSmallMotor;
     return 18;
 }
 
 /* The game's motor command (plat_stub.c's sceVibSetActParam): small = the small motor's on/off,
-   large = the large motor's power (bits 1..7). The controls are sent as they change, not every frame. */
+   large = the large motor's power, 0..127. The controls are sent as they change, not every frame. */
 void Port_PadVibrate(int socket, int small, int large) {
     padActParam act;
 
-    if (!pads_on() || socket < 0 || socket >= PD_PORTS || !(sKnown & (1u << socket))) {
+    if (socket < 0 || socket >= PD_PORTS || !(sScripted || (sKnown & (1u << socket)))) {
         return;
     }
     if ((small != 0) == (sSmallMotor[socket] != 0) && large == sLargeMotor[socket]) {
@@ -110,6 +196,10 @@ void Port_PadVibrate(int socket, int small, int large) {
     sLargeMotor[socket] = large;
     memset(&act, 0, sizeof(act));
     act.small_motor = (u8)(small != 0);
-    act.large_motor = (u8)(large & 0x7F);
+    act.large_motor = (u8)(large * 255 / 127);
+    if (sScripted) {
+        fprintf(stderr, "bt3: pad %d motors: small %d, large %d of 255\n", socket, act.small_motor, act.large_motor);
+        return;
+    }
     ioPadSetActDirect((u32)socket, &act);
 }
