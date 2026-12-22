@@ -2,8 +2,8 @@
 #   pwsh port/ps3/dev/run.ps1 -Rpcs3 E:\Emuladores\RPCS3 [-Seconds 90] [-Set test_draw_every=120,rsx3d=0] [-Title BT3P00001]
 # Waits up to 15 minutes for its turn. Logs and pictures are left in port/build/run.
 # What the game does is set in USRDIR\bt3_settings.txt (test_autopilot, test_menu_auto, test_exit_after...);
-# -Set changes some of it for this run only.
-param([Parameter(Mandatory)][string]$Rpcs3, [int]$Seconds = 90, [string[]]$Set = @(), [string]$Title = 'BT3P00001')
+# -Set changes some of it for this run only. -Config: an RPCS3 configuration file to use in place of the user's.
+param([Parameter(Mandatory)][string]$Rpcs3, [int]$Seconds = 90, [string[]]$Set = @(), [string]$Config, [string]$Title = 'BT3P00001')
 $ErrorActionPreference = 'Stop'
 $usr = "$Rpcs3\dev_hdd0\game\$Title\USRDIR"
 $build = (Resolve-Path "$PSScriptRoot\..\..\build\ps3").Path
@@ -19,7 +19,7 @@ if ($Set) {
 }
 Remove-Item "$usr\frame_*.bmp", "$usr\bootlog.txt", "$usr\bt3log.txt", "$usr\bt3trace.txt" -ErrorAction SilentlyContinue
 Copy-Item "$build\EBOOT.BIN", "$build\EBOOT.BIN.dat" $usr -Force
-$p = Start-Process "$Rpcs3\rpcs3.exe" -ArgumentList '--no-gui', "`"$usr\EBOOT.BIN`"" -WorkingDirectory $Rpcs3 -PassThru
+$p = Start-Process "$Rpcs3\rpcs3.exe" -ArgumentList (@('--no-gui') + $(if ($Config) { '--config', "`"$Config`"" }) + "`"$usr\EBOOT.BIN`"") -WorkingDirectory $Rpcs3 -PassThru
 $t = [Diagnostics.Stopwatch]::StartNew(); $boot = 0
 # the time counts from the game's start: RPCS3 first translates a new build, for minutes on a busy PC
 while (-not $p.HasExited -and $t.Elapsed.TotalSeconds -lt $(if ($boot) { $boot + $Seconds } else { 400 })) {
