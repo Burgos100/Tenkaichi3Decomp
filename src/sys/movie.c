@@ -14,6 +14,9 @@ extern void *memcpy(void *dst, const void *src, u32 n);
 #if defined(PORT_PS3)
 extern const u8 *sceMpegFrameRGBA(void);
 extern void Port_Ps3VideoPresent(const u32 *xrgb, u32 width, u32 height);
+extern void Port_StageTrace(const char *what);
+extern long long sysGetSystemTime(void); /* LV2's, as in timer.c */
+#define MOVIE_PICTURE_US 33367 /* two vertical blanks */
 #endif
 
 /* libmpeg */
@@ -354,6 +357,8 @@ void Movie_Run(void) {
 #if defined(PORT_PS3)
     s32 traceFrame = 0;
     s32 skipAt = -1;
+    s32 passed = 0;
+    u64 start, t, sumUs = 0, worstUs = 0;
 #endif
 
     gMovieRunCount++;
@@ -372,6 +377,9 @@ void Movie_Run(void) {
     Timer_Start(0);
     m->audioOn = 1;
     Adx_Resume(ADX_CH_BGM);
+#if defined(PORT_PS3)
+    start = (u64)sysGetSystemTime();
+#endif
     while (!sceMpegIsEnd(mp)) {
         Timer_Reset(0);
         Gfx_BeginFrame();
@@ -399,8 +407,22 @@ void Movie_Run(void) {
                 skip = 1;
             }
         }
+        /* The sound does not wait: pictures whose time is over are left out (each one stands by itself). */
+        t = (u64)sysGetSystemTime();
+        while (t - start > (u64)(traceFrame + passed + 1) * MOVIE_PICTURE_US && !sceMpegIsEnd(mp)) {
+            sceMpegGetPicture(mp, NULL, 0);
+            passed++;
+        }
+        t = (u64)sysGetSystemTime();
 #endif
         sceMpegGetPicture(mp, m->rgb, MOVIE_MB_COUNT);
+#if defined(PORT_PS3)
+        t = (u64)sysGetSystemTime() - t;
+        sumUs += t;
+        if (t > worstUs) {
+            worstUs = t;
+        }
+#endif
 #if !defined(PORT_PS3)
         sceGsSyncPath(0, 0);
         {
@@ -433,6 +455,14 @@ void Movie_Run(void) {
     }
     Adx_Stop(ADX_CH_BGM);
 #if defined(PORT_PS3)
+    {
+        char line[128];
+
+        snprintf(line, sizeof(line), "movie: %d pictures shown, %d left out, %d ms; decoding %d us each, %d at worst",
+                 traceFrame, passed, (s32)(((u64)sysGetSystemTime() - start) / 1000),
+                 traceFrame != 0 ? (s32)(sumUs / (u32)traceFrame) : 0, (s32)worstUs);
+        Port_StageTrace(line);
+    }
     /* One black picture over the last one, then the swap/clear the menu's first frame expects. The slot's colour
        is one ramp step behind (FadeSlot_Update computes it before stepping), so take the step the 0-second fade
        already made; otherwise this present still shows the last picture at alpha 0. */
