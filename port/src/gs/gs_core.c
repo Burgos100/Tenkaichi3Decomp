@@ -5769,8 +5769,17 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
             uint64_t slept = (uint64_t)gPortSleptNs;
             uint64_t list, gap, rest;
 
+            static int sDrawEvery = -1; /* test_draw_every=N: only one list in N is drawn, to test the logic quickly */
+            static unsigned sLists;
+
+            if (sDrawEvery < 0) {
+                extern int Port_Setting(const char *name, int def);
+                sDrawEvery = Port_Setting("test_draw_every", 1);
+            }
             gPortSleptNs = 0;
-            run_chain(tadr, tte);
+            if (sDrawEvery <= 1 || sLists++ % (unsigned)sDrawEvery == 0) {
+                run_chain(tadr, tte);
+            }
             list = now_ns() - e0;
             gap = prevStart != 0 ? e0 - prevStart : 0;
             prevStart = e0;

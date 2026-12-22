@@ -1,9 +1,6 @@
 #include "common.h"
 #include "sys/bpe.h"
 #include "sys/heap.h"
-#if defined(PORT_PS3)
-#include "../../port/src/port_addr.h"
-#endif
 
 /* Expands byte-pair-encoded data (Philip Gage's "expand"); allocates the output when dst is NULL. Returns the output. */
 void *Bpe_Decode(void *src, void *dst, s32 *rawSize) {
@@ -41,16 +38,6 @@ void *Bpe_Decode(void *src, void *dst, s32 *rawSize) {
         buf = Heap_Alloc(size, 0x20, 0, HEAP_ANY);
     }
     out = buf;
-#if defined(PORT_PS3)
-    {
-        extern void Port_StageTraceInt(const char *what, long value);
-        extern void Port_StageTracePtr(const char *what, const void *ptr);
-        Port_StageTraceInt("Bpe_Decode: size", size);
-        Port_StageTraceInt("Bpe_Decode: packSize", packSize);
-        Port_StageTracePtr("Bpe_Decode: buf", buf);
-        Port_StageTraceInt("Bpe_Decode: bufAddr", (long)(u32)Port_Addr(buf));
-    }
-#endif
     in = src;
     while (in - (u8 *)src != packSize) {
         count = *in++;
@@ -97,15 +84,5 @@ void *Bpe_Decode(void *src, void *dst, s32 *rawSize) {
             }
         }
     }
-#if defined(PORT_PS3)
-    {
-        extern void Port_StageTraceInt(const char *what, long value);
-        extern void Port_StageTracePtr(const char *what, const void *ptr);
-        Port_StageTracePtr("Bpe_Decode: out", out);
-        Port_StageTraceInt("Bpe_Decode: written", (long)(out - (u8 *)buf));
-        Port_StageTraceInt("Bpe_Decode: first0", (long)((u32 *)buf)[0]);
-        Port_StageTraceInt("Bpe_Decode: first1", (long)((u32 *)buf)[1]);
-    }
-#endif
     return buf;
 }

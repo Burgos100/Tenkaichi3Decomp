@@ -443,10 +443,12 @@ void Port_VBlank(void) {
         extern void PortA11y_GameTick(void); /* a11y_game.c: what the screen reader says (off without its library) */
         PortA11y_GameTick();
     }
+#if !defined(PORT_PS3) /* (no side bars there, and a port file's 8-byte pointers misread the game's structures) */
     {
         extern void PortPanels_GameTick(void); /* fight_panels.c: what the side bars show of a fight */
         PortPanels_GameTick();
     }
+#endif
     {
         extern void PortMods_GameTick(void); /* mods_game.c: the script mods (gs/mods.c), after the fight panels */
         PortMods_GameTick();
