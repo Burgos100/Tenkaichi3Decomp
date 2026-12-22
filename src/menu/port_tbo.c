@@ -3,7 +3,15 @@
 #include "sys/pad.h"
 #include "sys/save.h"
 
-#ifdef PORT
+#if defined(PORT_PS3) /* online play is not in the PS3 version: nothing of its screens is */
+s32 gPortTboSpar;
+
+void PortTbo_SparSign(void) {
+}
+
+void PortTbo_SpecDraw(s32 vsyncs) {
+}
+#elif defined(PORT)
 /*
  * PC only: "Tenkaichi Budokai Online", the main menu's item 11 (menu_a.c). The port's screen mode (port_screen.c)
  * runs this screen. Its own look for online play, after the mockups of online_design: every picture, piece,

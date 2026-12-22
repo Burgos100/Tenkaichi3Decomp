@@ -18,9 +18,13 @@ LIBS = ["-Wl,--start-group", "-llv2", "-lio", "-lsysutil", "-lrt", "-lsysfs", "-
 HARD_FLOAT = {"plat_libm.o", "ps3audio.o", "ps3mix.o", "snd_se.o", "snd_adx.o", "gs_rsx2d.o", "p_port_src_gs_gs_core.o"}  # built for the FPU (halbuild.sh, ps3port.py)
 SOFT_LIBRARY = {"plat_libm.o", "ps3softint.o", "p_port_src_softfloat_ps2.o"}  # the maths soft-float code calls
 
+# Functions of the sound and film library (CRI) and the start-up code of the disc's program, which this one does not
+# have: only tables of the game's data name them, and nothing that runs reads those tables. They hold 0 there.
+LIBRARY_TABLES = re.compile(r"(dvCi|mfCi|htCi)\w+|func_(00100000|002[789AB][0-9A-F]{4})")
+
 
 def objects(include_stubs=False):
-    keep = {"ps3time.o", "ps3pad.o", "main_ps3.o", "plat_stub.o", "plat_libm.o", "ps3softint.o", "ps3video.o", "ps3memory.o", "ps3sync.o", "ps3compat.o", "ps3audio.o", "ps3mix.o", "snd_se.o", "snd_adx.o", "gs_rsx2d.o",
+    keep = {"ps3time.o", "ps3pad.o", "main_ps3.o", "plat_stub.o", "plat_libm.o", "ps3softint.o", "ps3video.o", "ps3memory.o", "ps3sync.o", "ps3compat.o", "ps3absent.o", "ps3audio.o", "ps3mix.o", "snd_se.o", "snd_adx.o", "gs_rsx2d.o",
             "le.o", "le_snd.o", "le_chara.o", "le_stage.o", "le_battle.o"}
     hal = [obj for obj in sorted(HAL.glob("*.o")) if obj.name in keep]
     extra = [STUB_OBJ] if include_stubs and STUB_OBJ.exists() else []
@@ -44,12 +48,9 @@ def symbol_sizes():
 def stub_fail(callsites):
     sizes = symbol_sizes()
     lines = ['/* Generated diagnostic placeholders; unresolved behavior remains. */',
-             'extern int printf(const char *, ...);',
-             'static int sStubsShown;',
-             'static void stub_trace(const char *name) {',
-             '    if (sStubsShown < 200) { printf("STUB %s\\n", name); sStubsShown++; }',
-             '}',
-             '#define STUB_FN(name) long name(void) { stub_trace(#name); return 0; }']
+             'extern void Port_StageTrace(const char *);',
+             '#define STUB_FN(name) long name(void) { static char told; '
+             'if (!told) { told = 1; Port_StageTrace("STUB " #name); } return 0; }']
     funcs, data = [], []
     for name in callsites:
         if re.match(r"^(D_[0-9A-F]{8}|g[A-Za-z])", name):
@@ -60,6 +61,7 @@ def stub_fail(callsites):
     lines += funcs + ["/* data placeholders */"] + data
     STUBS.write_text("\n".join(lines) + "\n")
     print(f"  diagnostic placeholders: {len(funcs)} functions, {len(data)} zeroed objects")
+    print("  not classified (see port/ps3/ps3absent.c): " + " ".join(callsites))
 
 
 def link(extra_args, include_stubs=False):
@@ -95,6 +97,12 @@ def wrong_abi():
                   if name in (soft if pathlib.Path(obj).name in HARD_FLOAT else console - own))
 
 
+def library_tables():
+    """The LIBRARY_TABLES names that no code has or asks for."""
+    code = {name for _, name in symbols("-g", [f for f in objects() if f.parent != DATA_OBJ])}
+    return sorted({name for _, name in symbols("-u", DATA_OBJ.glob("*.o")) if LIBRARY_TABLES.fullmatch(name)} - code)
+
+
 def main():
     HAL.mkdir(parents=True, exist_ok=True)
     wrong = wrong_abi()
@@ -103,7 +111,11 @@ def main():
         print("\n".join("  " + line for line in wrong))
         return 1
     print("link layout: standard PSL1GHT")
-    result = link(["-msoft-float"])
+    STUBS.unlink(missing_ok=True)  # (an earlier link's list)
+    tables = library_tables()
+    print(f"left out: {len(tables)} functions that only the library's tables name")
+    options = ["-msoft-float"] + [f"-Wl,--defsym={name}=0" for name in tables]
+    result = link(options)
     count = 0
     for attempt in range(12):
         unresolved = missing(result)
@@ -118,7 +130,7 @@ def main():
             print("\n".join(compiled.stderr.splitlines()[-12:]))
             return 1
         count += len(unresolved)
-        result = link(["-msoft-float"], include_stubs=True)
+        result = link(options, include_stubs=True)
     if result.returncode:
         print("LINK FAILED:")
         errors = [line for line in result.stderr.splitlines()

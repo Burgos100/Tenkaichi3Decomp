@@ -14,6 +14,7 @@
 #include <time.h>
 #include <stdint.h>
 #include <lv2/systime.h>
+#include <ppu-lv2.h>
 
 #define US (1000000ull)
 
@@ -31,4 +32,10 @@ void nanosleep(const struct timespec *req, struct timespec *rem) {
     while ((unsigned long long)sysGetSystemTime() < until) {
         sysGetSystemTime(); /* spin: TODO post-boot: sys_timer_usleep (LV2 syscall 141) */
     }
+}
+
+/* The time base's ticks per second (gs_core.c). PSL1GHT has it only as an inline in <sys/systime.h>. */
+uint64_t sysGetTimebaseFrequency(void) {
+    lv2syscall0(147);
+    return_to_user_prog(uint64_t);
 }

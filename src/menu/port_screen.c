@@ -4,7 +4,14 @@
 #include "sys/pad.h"
 #include "menu/port_screen.h"
 
-#ifdef PORT
+#if defined(PORT_PS3) /* the mode's only screen is online play's, which is not in the PS3 version (port_tbo.c) */
+s32 gPortScreen;
+
+s32 PortScreen_Main(void) {
+    gProgress->mode = 4;
+    return 0;
+}
+#elif defined(PORT)
 /*
  * PC only: the progress mode of the port's own screens (include/menu/port_screen.h, docs/port/menus.md). The game
  * has no mode to spare for a new screen, so the screens run in one that Progress_Main (menu_a_b.c) hands to
