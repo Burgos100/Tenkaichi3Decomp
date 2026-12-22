@@ -40,6 +40,42 @@ static struct {
     uint32_t top, tops, base, ofst, dbf, itop, itops, mode, mask, cl, wl, row[4], col[4];
 } vu;
 
+/* Byte order. All that VIF1 brings here is 32-bit words in the host's order: what the game builds, and the disc's
+   vertex streams and vertex programs, which are turned word by word when they are loaded. So vu.mem and vu.micro are
+   such words too, word 0 of a quadword first. What is smaller or larger than a word counts from its low bits, as on
+   the PS2, which the big-endian PS3 has to say:
+     - element 0 of 16- or 8-bit UNPACK data is the low end of the first word (src_half, src_byte);
+     - a 64-bit value (GIF tag, A+D data) is word 0 | word 1 << 32: read with mem_u64(), sent with mem_gif(). */
+#if defined(PORT_PS3)
+#define src_half(dst, p) memcpy(dst, (const uint8_t *)((uintptr_t)(p) ^ 2), 2)
+#define src_byte(p) (*(const uint8_t *)((uintptr_t)(p) ^ 3))
+
+static void mem_u64(uint64_t *dst, const uint8_t *m, uint32_t count) {
+    uint32_t w[2];
+    for (; count != 0; count--, m += 8) {
+        memcpy(w, m, 8);
+        *dst++ = w[0] | (uint64_t)w[1] << 32;
+    }
+}
+
+static void mem_gif(const uint8_t *m, uint32_t qwc) { /* as the PS2's bytes: right for every GIF format */
+    uint32_t buf[64 * 4], n, i;
+    for (; qwc != 0; qwc -= n, m += n * 16) { /* (the GIF's tag state lasts from one run to the next) */
+        n = qwc < 64 ? qwc : 64;
+        memcpy(buf, m, n * 16);
+        for (i = 0; i < n * 4; i++) {
+            buf[i] = __builtin_bswap32(buf[i]);
+        }
+        Gs_Gif((const uint8_t *)buf, n, 1);
+    }
+}
+#else
+#define src_half(dst, p) memcpy(dst, p, 2)
+#define src_byte(p) (*(p))
+#define mem_u64(dst, m, count) memcpy(dst, m, (count) * 8)
+#define mem_gif(m, qwc) Gs_Gif(m, qwc, 0)
+#endif
+
 /* See Gs_StateKeep (gs_core.c): the vertex unit's memory and loaded programs, kept (0) or brought back (1). */
 void GsVu1_StateKeep(int restore) {
     static unsigned char *kept;
@@ -131,13 +167,13 @@ void GsVu1_Unpack(uint32_t cmd, uint32_t num, uint32_t imm, const uint32_t *data
             } else if (vl == 1) {
                 for (c = 0; c < comps; c++) {
                     uint16_t w;
-                    memcpy(&w, src + c * 2, 2);
+                    src_half(&w, src + c * 2);
                     out[c] = usn ? (uint32_t)w : (uint32_t)(int32_t)(int16_t)w;
                 }
                 src += comps * 2;
             } else {
                 for (c = 0; c < comps; c++) {
-                    out[c] = usn ? (uint32_t)src[c] : (uint32_t)(int32_t)(int8_t)src[c];
+                    out[c] = usn ? (uint32_t)src_byte(&src[c]) : (uint32_t)(int32_t)(int8_t)src_byte(&src[c]);
                 }
                 src += comps;
             }
@@ -151,14 +187,19 @@ void GsVu1_Unpack(uint32_t cmd, uint32_t num, uint32_t imm, const uint32_t *data
 
         if (have) {
             if (vn == 3 && vl == 3) {
-                uint32_t w = src[bitpos / 8] | src[bitpos / 8 + 1] << 8;
+                uint32_t w = src_byte(&src[bitpos / 8]) | src_byte(&src[bitpos / 8 + 1]) << 8;
                 v[0] = (w & 31) << 3; v[1] = ((w >> 5) & 31) << 3; v[2] = ((w >> 10) & 31) << 3; v[3] = ((w >> 15) & 1) << 7;
                 bitpos += 16;
             } else {
                 uint32_t size = 32u >> vl;
                 for (c = 0; c <= vn; c++) {
                     uint32_t w = 0;
+#if defined(PORT_PS3)
+                    memcpy(&w, &src[bitpos / 8 & ~3u], 4);
+                    w = w >> (bitpos & 31) & (0xFFFFFFFFu >> (32 - size));
+#else
                     memcpy(&w, &src[bitpos / 8], size / 8);
+#endif
                     if (!usn && size == 16) { w = (uint32_t)(int32_t)(int16_t)w; }
                     if (!usn && size == 8) { w = (uint32_t)(int32_t)(int8_t)w; }
                     v[c] = w;
@@ -209,8 +250,8 @@ static void kick(uint32_t addr) {
     for (;;) {
         uint64_t lo, hi;
         uint32_t nloop, flg, nreg, qw;
-        memcpy(&lo, &vu.mem[a & 0x3FFF], 8);
-        memcpy(&hi, &vu.mem[(a + 8) & 0x3FFF], 8);
+        mem_u64(&lo, &vu.mem[a & 0x3FFF], 1);
+        mem_u64(&hi, &vu.mem[(a + 8) & 0x3FFF], 1);
         nloop = lo & 0x7FFF;
         flg = (lo >> 58) & 3;
         nreg = (lo >> 60) & 15;
@@ -226,7 +267,7 @@ static void kick(uint32_t addr) {
             break;
         }
     }
-    Gs_Gif(buf, len / 16, 0);
+    mem_gif(buf, len / 16);
 }
 
 #define DEST(n) ((dest >> (3 - (n))) & 1) /* field order in the instruction: x y z w */
@@ -508,7 +549,7 @@ static int hle_program0(void) {
     uint32_t top = vu.top & 0x3FF, count;
     int layer;
 
-    memcpy(tag, &vu.mem[(top + 3) * 16], 16);
+    mem_u64(tag, &vu.mem[(top + 3) * 16], 2);
     count = (uint32_t)(tag[0] & 0x7FFF);
     if (count < 3 || top + 5 + count * 3 > 1024) {
         return 0;
@@ -516,8 +557,8 @@ static int hle_program0(void) {
     for (layer = 0; layer < 2; layer++) {
         memcpy(pkt, &vu.mem[top * 16], 16);
         memcpy(pkt + 16, &vu.mem[(top + 1 + (uint32_t)layer) * 16], 16);
-        Gs_Gif(pkt, 2, 0); /* the layer's TEX0 */
-        memcpy(tag, &vu.mem[(top + 3 + (uint32_t)layer) * 16], 16);
+        mem_gif(pkt, 2); /* the layer's TEX0 */
+        mem_u64(tag, &vu.mem[(top + 3 + (uint32_t)layer) * 16], 2);
         Gs_RegWrite(0, (tag[0] >> 47) & 0x7FF); /* PRIM from the tag */
         GsGpu_DrawVu0(layer, (int)((tag[0] >> 56) & 1), (const float *)&vu.mem[(top + 5) * 16], count, (const float *)vu.mem);
     }
@@ -535,7 +576,7 @@ static int hle_program1(void) {
     uint32_t top = vu.top & 0x3FF, count, mark;
     int layer;
 
-    memcpy(tag, &vu.mem[(top + 3) * 16], 16);
+    mem_u64(tag, &vu.mem[(top + 3) * 16], 2);
     count = (uint32_t)(tag[0] & 0x7FFF);
     if (count < 3 || top + 5 + count * 3 > 1024) {
         return 0;
@@ -547,8 +588,8 @@ static int hle_program1(void) {
     for (layer = 0; layer < 2; layer++) {
         memcpy(pkt, &vu.mem[top * 16], 16);
         memcpy(pkt + 16, layer == 0 ? &vu.mem[(top + 1) * 16] : &vu.mem[26 * 16], 16);
-        Gs_Gif(pkt, 2, 0); /* the layer's TEX0 */
-        memcpy(tag, &vu.mem[(top + 3 + (uint32_t)layer) * 16], 16);
+        mem_gif(pkt, 2); /* the layer's TEX0 */
+        mem_u64(tag, &vu.mem[(top + 3 + (uint32_t)layer) * 16], 2);
         Gs_RegWrite(0, (tag[0] >> 47) & 0x7FF); /* PRIM from the tag */
         GsGpu_DrawVu0(layer == 0 ? 0 : 5, (int)((tag[0] >> 56) & 1), (const float *)&vu.mem[(top + 5) * 16], count, (const float *)vu.mem);
     }
@@ -566,12 +607,12 @@ static int hle_program4(void) {
     uint64_t tag[2];
     uint32_t top = vu.top & 0x3FF, count;
 
-    memcpy(tag, &vu.mem[(top + 2) * 16], 16);
+    mem_u64(tag, &vu.mem[(top + 2) * 16], 2);
     count = (uint32_t)(tag[0] & 0x7FFF);
     if (count < 3 || top + 3 + count * 3 > 1024) {
         return 0;
     }
-    Gs_Gif(&vu.mem[top * 16], 2, 0);
+    mem_gif(&vu.mem[top * 16], 2);
     Gs_RegWrite(0, (tag[0] >> 47) & 0x7FF);
     GsGpu_DrawVu4((int)((tag[0] >> 56) & 1), (const float *)&vu.mem[(top + 3) * 16], count, (const float *)vu.mem);
     sStatKicks++;
@@ -590,7 +631,7 @@ static int hle_program2(void) {
     uint64_t tag[2];
     uint32_t top = vu.top & 0x3FF, count;
 
-    memcpy(tag, &vu.mem[(top + 4) * 16], 16);
+    mem_u64(tag, &vu.mem[(top + 4) * 16], 2);
     count = (uint32_t)(tag[0] & 0x7FFF);
     if (count < 3 || top + 5 + count * 3 > 1024) {
         return 0;
@@ -599,7 +640,7 @@ static int hle_program2(void) {
     memcpy(&consts[0], &vu.mem[0], 10 * 16);          /* bones and pivots: as in program 0 */
     memcpy(&consts[56], &vu.mem[11 * 16], 4 * 16);    /* screen matrix: program 0 has it at 14..17 */
     memcpy(&consts[88], &vu.mem[10 * 16], 16);        /* colour: program 0's layer 0 colour at 22 */
-    Gs_Gif(&vu.mem[top * 16], 2, 0);
+    mem_gif(&vu.mem[top * 16], 2);
     Gs_RegWrite(0, (tag[0] >> 47) & 0x7FF); /* PRIM from the tag */
     /* the context is the one of the PRIM in force, not the tag's: the shadow passes run with PRMODECONT.AC = 0,
        where the attributes (texturing, blending, context) come from PRMODE and the tag only gives the type */
@@ -622,7 +663,7 @@ static int hle_program78(int layer) {
     uint64_t tag[2];
     uint32_t top = vu.top & 0x3FF, count;
 
-    memcpy(tag, &vu.mem[(top + 2) * 16], 16);
+    mem_u64(tag, &vu.mem[(top + 2) * 16], 2);
     count = (uint32_t)(tag[0] & 0x7FFF);
     if (count < 3 || top + 3 + count * 3 > 1024) {
         return 0;
@@ -637,7 +678,7 @@ static int hle_program78(int layer) {
         memcpy(&consts[56], &vu.mem[4 * 16], 4 * 16);   /* screen matrix */
         memcpy(&consts[91], &vu.mem[12 * 16 + 12], 4);  /* the mesh's alpha */
     }
-    Gs_Gif(&vu.mem[top * 16], 2, 0);
+    mem_gif(&vu.mem[top * 16], 2);
     Gs_RegWrite(0, (tag[0] >> 47) & 0x7FF);
     GsGpu_DrawVu0(layer, (int)((tag[0] >> 56) & 1), (const float *)&vu.mem[(top + 3) * 16], count, consts);
     sStatKicks++;
@@ -650,7 +691,7 @@ static int hle_program6(void) {
     uint64_t tag[2];
     uint32_t top = vu.top & 0x3FF, count;
 
-    memcpy(tag, &vu.mem[(top + 2) * 16], 16);
+    mem_u64(tag, &vu.mem[(top + 2) * 16], 2);
     count = (uint32_t)(tag[0] & 0x7FFF);
     if (count < 3 || top + 3 + count * 4 > 1024) {
         return 0;

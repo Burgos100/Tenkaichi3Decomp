@@ -19,6 +19,7 @@ typedef struct HudCSprite {
         struct {
             u32 hidden : 1; /* not drawn (HudSprite_Show writes !show) */
             u32 mirror : 1; /* u0 and u1 are exchanged when drawing (HudSprite_SetMirror) */
+            u32 rest : 30; /* makes the setters write the whole word, whatever the byte order */
         };
     };
     /* 0x04 */ s16 tex;     /* texture entry of the sheet; negative: an untextured rectangle */

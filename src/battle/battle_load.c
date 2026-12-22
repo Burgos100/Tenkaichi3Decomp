@@ -47,6 +47,7 @@
 
 extern void *memset(void *dst, s32 c, u32 n);
 extern void *memcpy(void *dst, const void *src, u32 n);
+extern s32 memcmp(const void *a, const void *b, u32 n);
 extern s32 rand(void);
 
 extern BtlJobPool gBtlJobPool;
@@ -1605,7 +1606,7 @@ void BattleSetup_SetMemberByItemIds(s32 sideNo, s32 idx, s32 chara, s32 costume,
 
     memset(&items, 0, sizeof(items));
     for (i = 0; i < 8; i++) {
-        items.id[i] = *(u16 *)&itemIds[i] + 1;
+        items.id[i] = (u16)itemIds[i] + 1;
     }
     BtlMember_Init(m, chara, costume, variant, cpuLevel, health, &items);
 }
@@ -1740,7 +1741,7 @@ BtlReplay *BattleReplay_GetBuffer(s32 *size) {
 s32 BattleReplay_Load(BtlReplay *buf, s32 size) {
     if (buf != NULL) {
         if (size == sizeof(BtlReplay)) {
-            if (*(u64 *)buf == (((u64)BTL_SETUP_VERSION << 32) | BTL_SETUP_MAGIC)) {
+            if (memcmp(buf->setup.magic, "btls", 4) == 0 && buf->setup.version == BTL_SETUP_VERSION) {
                 *SETUP() = buf->setup;
                 memset(&gBattleReplay, 0, sizeof(BtlReplay));
                 gBattleReplay.setup = buf->setup;

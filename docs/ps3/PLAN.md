@@ -61,12 +61,12 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | Id | Tarea | Archivos propios | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|---|
 | 1.1 | Bancos de sonido: cabecera, sección HD y secuencias (0x14A-0x170, 0xBDA-0xD1B) | `le_snd.c`, `src/sys/snd.c` | `ps3-sonido` | 0.2 | `le_check` acepta todos los bancos | hecha en PC, falta RPCS3 |
-| 1.2 | Personajes: modelos, huesos, texturas y animaciones BPE (0x590-0xBD9) y objetos (0xD1C-0xD47) | `le_chara.c`, lectores `bobj*`, `btl_obj*` | `ps3-datos` | 0.2 | `le_check` acepta los 161 personajes con todos sus trajes | en curso |
+| 1.2 | Personajes: modelos, huesos, texturas y animaciones BPE (0x590-0xBD9) y objetos (0xD1C-0xD47) | `le_chara.c`, lectores `bobj*`, `btl_obj*` | `ps3-datos` | 0.2 | `le_check` acepta los 161 personajes con todos sus trajes | hecha en PC, falta RPCS3 |
 | 1.3 | Parámetros de luchador e IA (8-0x149) | `le_battle.c`, `btl_ai*`, `btl_char*` | `ps3-datos` | 0.2 | `le_check` acepta los 322 archivos | hecha en PC, falta RPCS3 |
 | 1.4 | Scripts, HUD y efectos (6, 7, 0x1FF+, archivos comunes 2 y 3) | `le_battle.c`, `btl_script*`, `hud_*`, `eft_*` | `ps3-datos` | 0.2 | `le_check` los acepta y no queda `Port_ReadLe*` en sus lectores | hecha en PC, falta RPCS3 |
-| 1.5 | Escenarios: geometría, colisión, rutas y animación (0x171-0x1C0) | `le_stage.c`, `stg*`, `col_*` | `ps3-datos` | 0.2 | `le_check` acepta todos los escenarios | en curso |
-| 1.6 | Conversiones numéricas de 64 bits a float | `ps3softint.c`, `plat_libm.c` | `ps3-runtime` | — | Coinciden bit a bit con el PC en casos límite y al azar | en curso |
-| 1.7 | **Integración:** la pelea carga y avanza | los anteriores | principal | 1.1-1.6 | 600 ticks de pelea en RPCS3 sin cerrarse | bloqueada |
+| 1.5 | Escenarios: geometría, colisión, rutas y animación (0x171-0x1C0) | `le_stage.c`, `stg*`, `col_*` | `ps3-datos` | 0.2 | `le_check` acepta todos los escenarios | hecha en PC; los flujos VIF se unen con 3.1 |
+| 1.6 | Conversiones numéricas de 64 bits a float | `ps3softint.c`, `plat_libm.c` | `ps3-runtime` | — | Coinciden bit a bit con el PC en casos límite y al azar | hecha en PC, falta RPCS3 |
+| 1.7 | **Integración:** la pelea carga y avanza | los anteriores | principal | 1.1-1.6 | 600 ticks de pelea en RPCS3 sin cerrarse | en curso |
 | 1.8 | Corregir diferencias de estado con el PC | según el hallazgo | `ps3-datos` | 0.4, 1.7 | Vida, posición y acción iguales en los ticks 1, 60 y 300 | bloqueada |
 
 ### Fase 2 — Velocidad de la lógica
@@ -74,7 +74,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | Id | Tarea | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|
 | 2.1 | Medir: ms por tick de lógica, por módulo | `ps3-runtime` | 1.7 | Tabla con las 20 funciones más caras | bloqueada |
-| 2.2 | Estudio del float por hardware en el PPU: qué cambia respecto a la PS2 (truncado, sin infinitos) y qué hizo Vita | `ps3-runtime` | — | Informe con opción recomendada y prueba pequeña que compila | en curso |
+| 2.2 | Estudio del float por hardware en el PPU: qué cambia respecto a la PS2 (truncado, sin infinitos) y qué hizo Vita | `ps3-runtime` | — | Informe con opción recomendada y prueba pequeña que compila | hecha |
 | 2.3 | Aplicarlo al juego (ABI de todos los objetos a la vez) | `ps3-runtime` | 1.8, 2.2 | Pelea completa; divergencia frente al PC medida y aceptada | bloqueada |
 | 2.4 | VU0 (matrices y vectores) con AltiVec | `ps3-runtime` | 2.3 | Lógica por debajo de 8 ms por imagen de 60 Hz | bloqueada |
 

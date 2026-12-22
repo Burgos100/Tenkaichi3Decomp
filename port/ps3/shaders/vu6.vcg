@@ -1,0 +1,20 @@
+/*
+ * Vertex program 6 of the game: a fighter's shadow laid on the stage. PC: port/src/gs/shaders/vu6.vert.
+ * The shadow page is bound as a texture of the size TEX0 gives it (its rows as far apart as the target's), so the PC's
+ * scale of the coordinates into a corner of a larger texture is not needed.
+ */
+#include "scene.cgh"
+
+void main(float4 in_pos : POSITION,  /* w: a "no draw" flag, for whoever makes the triangles */
+          float4 in_col : NORMAL,
+          out float4 out_pos : POSITION,
+          out float4 out_stq : TEXCOORD0,
+          out float4 out_col : TEXCOORD1,
+          out float4 out_func : TEXCOORD2)
+{
+    float2 c = (vu[12] * in_pos.x + vu[13] * in_pos.y + vu[14] * in_pos.z + vu[15]).xy; /* in the shadow camera */
+    out_pos = clip_position(vu[0] * in_pos.x + vu[1] * in_pos.y + vu[2] * in_pos.z + vu[3]);
+    out_stq = float4(c * vu[16].x * 0.5 + 0.5, 1.0, stsel.w);
+    out_col = vertex_colour(in_col);
+    out_func = texfunc;
+}

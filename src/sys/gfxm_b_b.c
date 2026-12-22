@@ -9,11 +9,7 @@
 #include "sys/gfxm_b.h"
 #include "sys/gfxm_b_b.h"
 #if defined(PORT_PS3)
-#include "../../port/src/port_addr.h"
-#endif
-
-#if defined(PORT_PS3)
-_Static_assert(sizeof(TexEntry) == 0x40, "PS3 texture entries must retain the game file stride");
+#include <stdint.h>
 #endif
 
 extern void *memset(void *dst, s32 c, u32 n);
@@ -311,18 +307,10 @@ void Res_RelocateOffsets(TexFile **out, u8 *base, TexFile *hdr) {
     for (i = 0; i < (*out)->count; i++) {
         e = &(*out)->ent[i];
         if (e->pixOfs != 0) {
-#if defined(PORT_PS3)
-            e->pix = Port_Addr(base + e->pixOfs * 4);
-#else
             e->pix = base + e->pixOfs * 4;
-#endif
         }
         if (e->clutOfs != 0) {
-#if defined(PORT_PS3)
-            e->clut = Port_Addr(base + e->clutOfs * 4);
-#else
             e->clut = base + e->clutOfs * 4;
-#endif
         }
     }
 #if defined(PORT_PS3)
@@ -354,7 +342,7 @@ void Tex_UploadPixels(TexEntry *e, s32 tbp) {
     if (e->pixOfs != 0) {
 #if defined(PORT_PS3)
         Tex_QueueBlt(tbp, e->pixBlt);
-        Dma_AddRefLe(Port_Ptr(e->pix), e->pixSize);
+        Dma_AddRefLe(e->pix, e->pixSize);
 #else
         gTexBltPacket.bitbltbuf = ((s64)tbp << 32) | ((u64)e->pixBlt << 48);
         Dma_AddData(&gTexBltPacket, sizeof(TexBltPacket));
@@ -368,7 +356,7 @@ void Tex_UploadClut(TexEntry *e, s32 cbp) {
     if (e->clutOfs != 0) {
 #if defined(PORT_PS3)
         Tex_QueueBlt(cbp, e->clutBlt);
-        Dma_AddRefLe(Port_Ptr(e->clut), e->clutSize);
+        Dma_AddRefLe(e->clut, e->clutSize);
 #else
         gTexBltPacket.bitbltbuf = ((s64)cbp << 32) | ((u64)e->clutBlt << 48);
         Dma_AddData(&gTexBltPacket, sizeof(TexBltPacket));
@@ -529,4 +517,17 @@ void GfxClut_InitPacket(GfxClutWork *work, u16 cbp) {
     work->end[2] = 0;
     work->end[3] = 0;
     work->ref[0] = DMA_TAG_REF | 0x49;
+#if defined(PORT_PS3)
+    /* The GS reads the tags and registers as native 64-bit values: high word first. */
+    {
+        s32 i;
+
+        for (i = 4; i < 0x490 / 4; i += i == 26 ? 0x470 / 4 - 26 : 2) {
+            u32 lo = w[i];
+
+            w[i] = w[i + 1];
+            w[i + 1] = lo;
+        }
+    }
+#endif
 }

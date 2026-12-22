@@ -388,16 +388,11 @@ typedef struct EftYCol {
 } EftYCol;
 
 typedef struct EftYRgbaq {
-    /* 0x0 */ u8 r;
-    /* 0x1 */ u8 g;
-    /* 0x2 */ u8 b;
-    /* 0x3 */ u8 a;
-    /* 0x4 */ f32 q;
+    /* 0x0 */ GS_RGBAQ_FIELDS;
 } EftYRgbaq;
 
 typedef struct EftYSt {
-    /* 0x0 */ f32 s;
-    /* 0x4 */ f32 t;
+    /* 0x0 */ GS_ST_FIELDS;
 } EftYSt;
 
 typedef struct EftYXyzf {

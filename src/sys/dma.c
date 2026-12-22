@@ -71,7 +71,11 @@ void Dma_AddRef(void *addr, s32 size) {
 }
 
 void Dma_AddRefLe(void *addr, s32 size) {
+#if defined(PORT_PS3)
     Dma_AddRefMarked(addr, size, DMA_REF_LE_MARKER);
+#else
+    Dma_AddRefMarked(addr, size, 0);
+#endif
 }
 
 /* Appends a NEXT tag that jumps to the chain at `addr`, and makes `retTag` point back to what follows. */

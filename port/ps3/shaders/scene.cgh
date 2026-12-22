@@ -1,0 +1,34 @@
+/*
+ * What the scene's vertex programs share (vu0.vcg, vu4.vcg, vu6.vcg, gs.vcg). They are port/src/gs/shaders of the PC
+ * back end for the RSX, with these differences:
+ *   - The constants 0..23 are VU memory's quadwords 0..23 as the vertex unit has them (gs_vu1.c hands them over in
+ *     the host's order): one rsxLoadVertexProgramParameterBlock, nothing gathered or transposed. A matrix is four
+ *     COLUMNS there: M * v = M[0] * v.x + M[1] * v.y + M[2] * v.z + M[3] * v.w.
+ *   - What the PC shaders ask of a uniform with `if` is a factor here, so a fighter's two layers run the very same
+ *     position code: the second is tested with "greater or equal" against the first.
+ *   - What the fragment program has to know of a draw goes to it through the interpolators, equal at all corners: an
+ *     RSX fragment constant lives in the program's code, and changing it means writing that code for every draw.
+ *   - The colour goes in TEXCOORD1 with 1.0 = 0x80 (up to 0xFF = 1.99): the COLOR interpolator stops at 1.0.
+ */
+uniform float4 vu[24]    : C0;
+uniform float4 scale     : C24; /* 2 / width, -2 / height of the target, 1 / depth maximum, 1 */
+uniform float4 offset    : C25; /* -1 - XYOFFSET.x * 2 / width, 1 + XYOFFSET.y * 2 / height, bias / depth maximum, 0 */
+uniform float4 texfunc   : C26; /* for gs.fcg */
+uniform float4 flatcol   : C27; /* colour of the whole draw, 1.0 = 0x80; 0 where the vertices have theirs */
+uniform float4 vertcol   : C28; /* factor of the vertex's colour (0..255): 1 / 128, or 0 */
+uniform float4 stsel     : C29; /* w: for gs.fcg (the colour scaled by its alpha); xyz: vu0.vcg */
+
+/* GS pixels and depth out of the program's screen coordinates. The depth is over the maximum of a 24-bit buffer, so
+   the buffer itself makes whole numbers of it as the GS has them, and no fragment program has to write depth (gs.frag
+   on the PC does). bias: 0 where the buffer drops fractions, -0.5 where it rounds; to be measured on the console
+   (docs/ps3/render3d.md). The PC's floor() here would only add error: 32-bit floats have no room for a fraction in the
+   far half of the range, and going back and forth by w costs up to two steps more (port/tests/ps3shaders/check.py). */
+float4 clip_position(float4 s)
+{
+    return s * scale + s.w * offset;
+}
+
+float4 vertex_colour(float4 c)
+{
+    return clamp(floor(c), 0.0, 255.0) * vertcol + flatcol;
+}

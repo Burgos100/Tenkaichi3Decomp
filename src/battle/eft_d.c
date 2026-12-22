@@ -56,13 +56,8 @@ typedef struct EftXyzf {
 
 /* One vertex of a REGLIST triangle: RGBAQ, ST, XYZF2. */
 typedef struct EftTriVtx {
-    /* 0x00 */ u8 r;
-    /* 0x01 */ u8 g;
-    /* 0x02 */ u8 b;
-    /* 0x03 */ u8 a;
-    /* 0x04 */ f32 q;
-    /* 0x08 */ f32 s;
-    /* 0x0C */ f32 t;
+    /* 0x00 */ GS_RGBAQ_FIELDS;
+    /* 0x08 */ GS_ST_FIELDS;
     /* 0x10 */ EftXyzf xyzf;
 } EftTriVtx; /* 0x18 */
 
