@@ -549,6 +549,12 @@ s32 File_UpdateRequests(void) {
         }
         /* fallthrough */
     case FILE_QUEUE_OPEN:
+#if defined(PORT_PS3)
+        {
+            extern void Port_StageTraceInt(const char *what, long value);
+            Port_StageTraceInt("File: request", req->id);
+        }
+#endif
         queue->adxf = File_OpenById(req->id);
         if (queue->adxf != NULL) {
             queue->state = FILE_QUEUE_READ;

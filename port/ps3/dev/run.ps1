@@ -16,7 +16,7 @@ while (-not $p.HasExited -and $t.Elapsed.TotalSeconds -lt $(if ($boot) { $boot +
     Start-Sleep 1
     if (-not $boot -and (Test-Path "$usr\bootlog.txt")) { $boot = [int]$t.Elapsed.TotalSeconds }
 }
-"arranque=${boot}s total=$([int]$t.Elapsed.TotalSeconds)s salio_solo=$($p.HasExited)"
+"arranque=${boot}s total=$([int]$t.Elapsed.TotalSeconds)s salio_solo=$($p.HasExited) codigo=$(if ($p.HasExited) { '0x{0:X}' -f $p.ExitCode })"
 if (-not $p.HasExited) { [void]$p.CloseMainWindow(); if (-not $p.WaitForExit(8000)) { Stop-Process -Id $p.Id; $p.WaitForExit() } }
 # the logs can only be read once RPCS3 has closed them
 Get-Content "$Rpcs3\log\RPCS3.log" | Where-Object { $_.StartsWith([char]0xB7 + 'F') } | Select-Object -First 3

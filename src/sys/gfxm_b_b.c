@@ -291,15 +291,6 @@ void Res_RelocateOffsets(TexFile **out, u8 *base, TexFile *hdr) {
                 }
             }
         }
-        {
-            extern void Port_StageTraceInt(const char *what, long value);
-            extern void Port_HeapCheck(const char *where);
-            Port_StageTraceInt("Reloc: hdr", (long)(u32)(uintptr_t)hdr);
-            Port_StageTraceInt("Reloc: count", (long)count);
-            Port_StageTraceInt("Reloc: entOfs", (long)entOfs);
-            Port_StageTraceInt("Reloc: entEnd", (long)(u32)(uintptr_t)(base + entOfs * 4 + count * sizeof(TexEntry)));
-            Port_HeapCheck("Reloc: heap after");
-        }
     }
 #endif
     *out = hdr;
@@ -313,12 +304,6 @@ void Res_RelocateOffsets(TexFile **out, u8 *base, TexFile *hdr) {
             e->clut = base + e->clutOfs * 4;
         }
     }
-#if defined(PORT_PS3)
-    {
-        extern void Port_StageTraceInt(const char *what, long value);
-        Port_StageTraceInt("Reloc: done", (long)hdr->count);
-    }
-#endif
 }
 
 #if defined(PORT_PS3)
