@@ -244,7 +244,7 @@ extern void BtlObj_UpdateChains(BtlMgrObj *obj);
 #define OBJ_WORD_18028(obj) (*(s32 *)((obj)->unk1660 + 0x18028))
 
 /* A table inside a data file: the header word gives its byte offset. */
-#define FILE_TABLE(file, word) ((u32 *)(file) + Port_ReadLe32((const u8 *)(file) + (word) * 4) / 4)
+#define FILE_TABLE(file, word) ((u32 *)(file) + ((u32 *)(file))[word] / 4)
 
 /* Binds the fighter to its side's object and clears the state that belongs to the old object. */
 void BtlChar_BindObject(BtlMgrChr *chr) {
