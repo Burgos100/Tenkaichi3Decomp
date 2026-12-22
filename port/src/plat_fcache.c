@@ -238,6 +238,12 @@ size_t Port_FileReadAt(const char *rel, long offset, void *buf, size_t bytes) {
     while (__sync_lock_test_and_set(&sLock, 1)) {
     }
     i = slot_of(rel);
+#if defined(PORT_PS3)
+    if (i >= 0) {
+        extern const char *volatile gPortLastFile; /* ps3diag.c */
+        gPortLastFile = sSlot[i].rel;
+    }
+#endif
     if (i >= 0 && offset >= 0 && offset < sSlot[i].size && fseek(sSlot[i].fp, sSlot[i].base + offset, SEEK_SET) == 0) {
         size_t left = (size_t)(sSlot[i].size - offset);
         Port_StateTouch(buf, bytes); /* (gs/state.c: file data straight into watched memory) */

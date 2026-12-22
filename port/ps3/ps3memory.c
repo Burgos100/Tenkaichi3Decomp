@@ -87,6 +87,8 @@ static void *runtime_sbrk(ptrdiff_t increment) {
     return sRuntimeHeap + old;
 }
 
+unsigned Port_HeapUsedKb(void) { return (unsigned)(sRuntimeHeapUsed / 1024); } /* the most it has been */
+
 /* newlib's reentrant sbrk callback used by lv2-crt0. */
 void *__librt_sbrk_r(void *reent, ptrdiff_t increment) {
     (void)reent;

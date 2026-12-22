@@ -22,6 +22,7 @@
 #include <sysmodule/sysmodule.h>
 #include <sysutil/sysutil.h>
 #include <sysutil/video.h>
+#include "ps3_config.h"
 
 /* The RSX sees main memory through the LV2 page tables, and it needs the buffer's pages mapped by
    sys_mmapper with 1 MB pages and ANY access rights. That is what PSL1GHT's own newlib heap uses, but
@@ -1007,7 +1008,7 @@ int Port_Ps3VideoTestWantsFrame(void) {
 void Port_Ps3VideoTestDump(const char *tag, const uint32_t *pixels, uint32_t width, uint32_t height,
                            uint32_t stride_px) {
     uint32_t x;
-    char path[128];
+    char name[32];
     FILE *f;
     uint32_t stride = (width * 3 + 3) & ~3u;
     uint32_t data = stride * height;
@@ -1016,8 +1017,8 @@ void Port_Ps3VideoTestDump(const char *tag, const uint32_t *pixels, uint32_t wid
     if (pixels == NULL || width == 0 || height == 0 || stride_px < width) {
         return;
     }
-    sprintf(path, "/dev_hdd0/game/BT3P00001/USRDIR/frame_%03d%s.bmp", sDumpCount, tag != NULL ? tag : "");
-    f = fopen(path, "wb");
+    snprintf(name, sizeof(name), "frame_%03d%s.bmp", sDumpCount, tag != NULL ? tag : "");
+    f = fopen(Port_WritePath(name), "wb");
     if (f == NULL) {
         return;
     }

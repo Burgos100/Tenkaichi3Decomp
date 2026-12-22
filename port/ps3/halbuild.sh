@@ -28,6 +28,9 @@ ppu-gcc $SND port/ps3/ps3audio.c -o port/build/ps3/ps3audio.o
 ppu-gcc $SND port/ps3/ps3mix.c -o port/build/ps3/ps3mix.o
 ppu-gcc $SND port/src/gs/snd_se.c -o port/build/ps3/snd_se.o
 ppu-gcc $SND port/src/gs/snd_adx.c -o port/build/ps3/snd_adx.o
+echo "== ps3paths, ps3diag"
+ppu-gcc $FLAGS -msoft-float port/ps3/ps3paths.c -o port/build/ps3/ps3paths.o
+ppu-gcc $FLAGS -msoft-float port/ps3/ps3diag.c -o port/build/ps3/ps3diag.o
 echo "== ps3compat"
 ppu-gcc $FLAGS -msoft-float port/ps3/ps3compat.c -o port/build/ps3/ps3compat.o
 echo "== ps3absent"

@@ -10,6 +10,9 @@
 #include <string.h>
 
 #include "port_addr.h"
+#if defined(PORT_PS3)
+#include "ps3_config.h"
+#endif
 
 /* The game's variables are read as 32-bit words and its pointers passed as such: a port file's own pointers are
    64-bit on the PS3. */
@@ -57,7 +60,7 @@ static void dump_heap(int line) {
         return;
     }
 #if defined(PORT_PS3)
-    fp = fopen("/dev_hdd0/game/BT3P00001/USRDIR/heap_state.bin", "wb");
+    fp = fopen(Port_WritePath("heap_state.bin"), "wb");
 #else
     fp = fopen("port/build/heap_state.bin", "wb");
 #endif

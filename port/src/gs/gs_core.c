@@ -176,7 +176,13 @@ static unsigned sFastTexDecodes, sFastTexPals, sFastTexHits, sFastTexTexels, sFa
 static unsigned sFastTexReject[5]; /* why fasttex_get refused a texture: psm, palette, size, frame pages, depth pages */
 static unsigned sUpCalls, sUpHits, sUpNew, sUpChanged, sUpGen;
 static int sUpDbgDone;
-#define UPDUMP_DIR "/dev_hdd0/game/BT3P00001/USRDIR/"
+/* the dumps' file names (local `name`), numbered */
+#if defined(PORT_PS3)
+#include "ps3_config.h"
+#define UPDUMP_NAME(fmt, n) snprintf(name, sizeof name, "%s" fmt, Port_WritePath(""), n)
+#else
+#define UPDUMP_NAME(fmt, n) snprintf(name, sizeof name, fmt, n)
+#endif
 static int sUpDumpN;             /* large uploads dumped since arming */
 static int sUpDumpArmed;
 static int sUpDumpAfter;
@@ -996,7 +1002,7 @@ static FastTex *fasttex_get(int ctx) {
         for (k = 0; k < ncol; k++) {
             psum = psum * 31u + ft->pal[k];
         }
-        snprintf(name, sizeof name, UPDUMP_DIR "tx%03d_idx.bin", sTexDumpN);
+        UPDUMP_NAME("tx%03d_idx.bin", sTexDumpN);
         f = fopen(name, "wb");
         if (f != NULL) {
             fwrite(ft->idx, 1, (size_t)tw * th, f);
@@ -1011,14 +1017,14 @@ static FastTex *fasttex_get(int ctx) {
                 sTexPic[k * 4 + 2] = (uint8_t)c;
                 sTexPic[k * 4 + 3] = (uint8_t)(c >> 24);
             }
-            snprintf(name, sizeof name, UPDUMP_DIR "tx%03d_pic.bin", sTexDumpN);
+            UPDUMP_NAME("tx%03d_pic.bin", sTexDumpN);
             f = fopen(name, "wb");
             if (f != NULL) {
                 fwrite(sTexPic, 4, (size_t)tw * th, f);
                 fclose(f);
             }
         }
-        snprintf(name, sizeof name, UPDUMP_DIR "tx%03d_pal.bin", sTexDumpN);
+        UPDUMP_NAME("tx%03d_pal.bin", sTexDumpN);
         f = fopen(name, "wb");
         if (f != NULL) {
             uint8_t q[4];
@@ -4833,13 +4839,13 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
         sUpDumpTw = gs.tw;
         sUpDumpTh = gs.th;
         sUpDumpAfter = 1;
-        snprintf(name, sizeof name, UPDUMP_DIR "tile%02d_src.bin", sUpDumpN);
+        UPDUMP_NAME("tile%02d_src.bin", sUpDumpN);
         fs = fopen(name, "wb");
         if (fs != NULL) {
             fwrite(p, 1, bytes, fs);
             fclose(fs);
         }
-        snprintf(name, sizeof name, UPDUMP_DIR "tile%02d_before.bin", sUpDumpN);
+        UPDUMP_NAME("tile%02d_before.bin", sUpDumpN);
         up_dump_rgba(name, dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th);
         fprintf(stderr, "bt3: UPDUMP %d dbp=%04x dbw=%u psm=%02x tx=%u ty=%u tw=%u th=%u bytes=%u frame=%u\n",
                 sUpDumpN, dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th, bytes, (unsigned)sFrame);
@@ -4967,7 +4973,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
 #if defined(PORT_PS3)
     if (sUpDumpAfter) {
         char name[64];
-        snprintf(name, sizeof name, UPDUMP_DIR "tile%02d_after.bin", sUpDumpN);
+        UPDUMP_NAME("tile%02d_after.bin", sUpDumpN);
         up_dump_rgba(name, sUpDumpDbp, sUpDumpDbw, sUpDumpPsm, sUpDumpTx, sUpDumpTy, sUpDumpTw, sUpDumpTh);
         sUpDumpAfter = 0;
         sUpDumpN++;
@@ -5841,6 +5847,10 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
             sumList += list;
             sumSlept += slept;
             sumRest += rest;
+            {
+                extern void Port_DiagFrame(unsigned long long listNs, unsigned long long sleptNs, unsigned long long restNs);
+                Port_DiagFrame(list, slept, rest); /* ps3diag.c */
+            }
             if (gap != 0) {
                 if (gap < minGap) { minGap = gap; }
                 if (gap > maxGap) { maxGap = gap; }

@@ -9,7 +9,7 @@
  * Neither thread may call the C library beyond memcpy/memset: newlib runs here with one state for the whole program
  * (ps3memory.c, __getreent). Files go through the system calls; what there is to say is said by the game's thread.
  *
- * Setting test_sound_dump=1 also writes what is played to USRDIR/sound.pcm (48 kHz, stereo, 16-bit big-endian).
+ * Setting test_sound_dump=1 also writes what is played to sound.pcm (Port_WritePath) (48 kHz, stereo, 16-bit big-endian).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +22,7 @@
 #include <sysmodule/sysmodule.h>
 #include "ps3_config.h"
 #include "ps3audio.h"
+#include "ps3diag.h"
 
 #define LEAD 3            /* blocks of 5.3 ms */
 #define LOADS 32          /* 16 players, and as many dropped while they were being read */
@@ -34,6 +35,13 @@ extern int Port_Setting(const char *name, int def); /* plat_settings.c */
 static audioPortConfig sConfig;
 static sys_mutex_t sMutex;
 static unsigned sBlocks, sLate, sWorstUs; /* written by the mixer thread, for the log */
+static int sStop, sStopped; /* leaving the game: asked, and the mixer has let go of the port */
+static u32 sPort;
+
+void Port_AudioStats(unsigned *late, unsigned *worstUs) {
+    *late = sLate;
+    *worstUs = sWorstUs;
+}
 
 void Port_AudioLock(void) { sysMutexLock(sMutex, 0); }
 void Port_AudioUnlock(void) { sysMutexUnlock(sMutex); }
@@ -72,7 +80,7 @@ static void mixer_thread(void *arg) {
     const u32 n = (u32)sConfig.numBlocks;
     u32 next = 1;
     (void)arg;
-    for (;;) {
+    while (!__atomic_load_n(&sStop, __ATOMIC_ACQUIRE)) {
         u32 now = (u32)*reading, ahead = (next + n - now) % n; /* next is that many blocks after the one played */
         if (ahead == 0 || ahead > LEAD + 1) { /* the port overtook this thread */
             next = (now + 1) % n;
@@ -95,6 +103,23 @@ static void mixer_thread(void *arg) {
         }
         sysUsleep(2000);
     }
+    __atomic_store_n(&sStopped, 1, __ATOMIC_RELEASE);
+    sysThreadExit(0);
+}
+
+/* The port is the system's: it is given back before the process ends. (Without the mixer's answer it is left alone:
+   the exit may have come from inside the sound's lock.) */
+static void audio_stop(void) {
+    int i;
+    __atomic_store_n(&sStop, 1, __ATOMIC_RELEASE);
+    for (i = 0; i < 100 && !__atomic_load_n(&sStopped, __ATOMIC_ACQUIRE); i++) {
+        sysUsleep(1000);
+    }
+    if (sStopped) {
+        audioPortStop(sPort);
+        audioPortClose(sPort);
+        audioQuit();
+    }
 }
 
 /* ------------------------------------------------------------------------------------------ the files */
@@ -107,11 +132,13 @@ static void read_piece(PortLoad *l) {
     u64 n = 0;
     int from = READING;
     if (l->state == READING && left > 0) {
+        u64 t = sysGetSystemTime();
         if (sysLv2FsRead(l->fd, l->buf + l->got, left < PIECE ? left : PIECE, &n) != 0 || n == 0) {
             memset(l->buf + l->got, 0, left); /* (plays as silence; Port_LoadDrop says so) */
             l->failed = 1;
             n = left;
         }
+        Port_DiagRead(n, sysGetSystemTime() - t);
         __atomic_store_n(&l->got, l->got + (uint32_t)n, __ATOMIC_RELEASE);
         if (l->got < l->size) {
             return;
@@ -127,7 +154,7 @@ static void loader_thread(void *arg) {
     s32 dump = -1;
     int i, busy;
     (void)arg;
-    if (sDump && sysLv2FsOpen(PS3_APP_ROOT "/sound.pcm", SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC, &dump, 0666, NULL, 0) != 0) {
+    if (sDump && sysLv2FsOpen(Port_WritePath("sound.pcm"), SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC, &dump, 0666, NULL, 0) != 0) {
         dump = -1;
     }
     for (;;) {
@@ -225,7 +252,6 @@ static int start_thread(void (*entry)(void *), int priority, char *name) {
 int Port_AudioStart(void) {
     audioPortParam param;
     sys_mutex_attr_t attr;
-    u32 port = 0;
     s32 rc;
 
     sDump = Port_Setting("test_sound_dump", 0) != 0;
@@ -237,11 +263,15 @@ int Port_AudioStart(void) {
     param.attrib = AUDIO_PORT_INITLEVEL;
     param.level = 1.0f;
     sysModuleLoad(SYSMODULE_AUDIO); /* (loaded already is not an error; anything else shows in audioInit) */
-    if ((rc = sysMutexCreate(&sMutex, &attr)) != 0 || (rc = audioInit()) != 0 || (rc = audioPortOpen(&param, &port)) != 0 ||
-        (rc = audioGetPortConfig(port, &sConfig)) != 0 || (rc = audioPortStart(port)) != 0) {
+    if ((rc = sysMutexCreate(&sMutex, &attr)) != 0 || (rc = audioInit()) != 0 || (rc = audioPortOpen(&param, &sPort)) != 0 ||
+        (rc = audioGetPortConfig(sPort, &sConfig)) != 0 || (rc = audioPortStart(sPort)) != 0) {
         fprintf(stderr, "bt3: sound: no audio port: %08x\n", (unsigned)rc);
         return 0;
     }
     /* above the game's thread (1001); the mixer above the loader */
-    return start_thread(mixer_thread, 100, "bt3_mixer") && start_thread(loader_thread, 500, "bt3_loader");
+    if (!start_thread(mixer_thread, 100, "bt3_mixer")) {
+        return 0;
+    }
+    atexit(audio_stop);
+    return start_thread(loader_thread, 500, "bt3_loader");
 }

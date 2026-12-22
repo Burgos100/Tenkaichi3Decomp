@@ -24,7 +24,7 @@ LIBRARY_TABLES = re.compile(r"(dvCi|mfCi|htCi)\w+|func_(00100000|002[789AB][0-9A
 
 
 def objects(include_stubs=False):
-    keep = {"ps3time.o", "ps3pad.o", "main_ps3.o", "plat_stub.o", "plat_libm.o", "ps3softint.o", "ps3video.o", "ps3memory.o", "ps3sync.o", "ps3compat.o", "ps3absent.o", "ps3audio.o", "ps3mix.o", "snd_se.o", "snd_adx.o", "gs_rsx2d.o", "gs_rsx3d.o",
+    keep = {"ps3time.o", "ps3pad.o", "main_ps3.o", "plat_stub.o", "plat_libm.o", "ps3softint.o", "ps3video.o", "ps3memory.o", "ps3sync.o", "ps3compat.o", "ps3paths.o", "ps3diag.o", "ps3absent.o", "ps3audio.o", "ps3mix.o", "snd_se.o", "snd_adx.o", "gs_rsx2d.o", "gs_rsx3d.o",
             "le.o", "le_snd.o", "le_chara.o", "le_stage.o", "le_battle.o"}
     hal = [obj for obj in sorted(HAL.glob("*.o")) if obj.name in keep]
     extra = [STUB_OBJ] if include_stubs and STUB_OBJ.exists() else []
@@ -65,7 +65,7 @@ def stub_fail(callsites):
 
 
 def link(extra_args, include_stubs=False):
-    cmd = (["ppu-gcc", "-w", "-Wl,--wrap=main", "-Wl,--wrap=Progress_Main", "-Wl,--no-warn-mismatch",
+    cmd = (["ppu-gcc", "-w", "-Wl,--wrap=main", "-Wl,--wrap=Progress_Main", "-Wl,--wrap=__librt_read_r", "-Wl,--no-warn-mismatch",
            "-Wl,--defsym=D_3BE71C=0x3BE71C",
            "-Wl,-Map=" + str(MAP), "-o", str(EXE)] + extra_args +
           [str(obj) for obj in objects(include_stubs)] +

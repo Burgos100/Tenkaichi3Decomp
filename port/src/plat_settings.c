@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef PORT_PS3
+#include "ps3_config.h"
 /* v1 on the PS3 runs the game on one thread (the game's stack, plat_mem.c): the pthread pieces here guard
    a lazy first read against concurrent settings-window access, which does not exist on the console.
    The types already come in with <stdio.h> (glibc pulls the pthread kinds for its own locks); only the
@@ -51,7 +52,7 @@ static pthread_mutex_t sLock = PTHREAD_MUTEX_INITIALIZER;
 static const char *path(void) {
     const char *p = getenv("BT3_SETTINGS");
 #if defined(PORT_PS3)
-    return p == NULL ? "/dev_hdd0/game/BT3P00001/USRDIR/bt3_settings.txt" : p[0] == '\0' ? NULL : p;
+    return p == NULL ? Port_WritePath("bt3_settings.txt") : p[0] == '\0' ? NULL : p;
 #else
     return p == NULL ? "bt3_settings.txt" : p[0] == '\0' ? NULL : p;
 #endif
@@ -68,6 +69,11 @@ static void load(void) {
     int value;
     FILE *fp = path() != NULL ? fopen(path(), "r") : NULL;
 
+#if defined(PORT_PS3)
+    if (fp == NULL) { /* a game folder on USB: until the player changes something, the file that came with it */
+        fp = fopen(Port_GamePath("bt3_settings.txt"), "r");
+    }
+#endif
     while (fp != NULL && fgets(line, sizeof(line), fp) != NULL && sCount < MAX_SETTINGS) {
         char text[64];
         if (sscanf(line, " %23[a-z0-9_]=\"%63[^\"\n]", name, text) == 2) {
