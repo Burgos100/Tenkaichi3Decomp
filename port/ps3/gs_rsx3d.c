@@ -26,6 +26,8 @@
 #define GS_VERTS 32768
 #define Z_LEAD 2.0            /* gs_draw.c GS_Z_LEAD */
 #define CMD_WORDS (900u * 1024u / 4u) /* of commands in one frame: ps3video.c starts its 4 MB over with 1 MB left */
+#define TEX_SLOTS 1024        /* a power of two */
+#define TEX_POOL (64u * 1024u * 1024u)
 
 typedef struct { float x, y, z; uint8_t c[4]; float s, t, q; } GsVtx;
 typedef struct { float pos[4], nrm[4], st[4]; } VuVtx; /* as in VU memory */
@@ -45,6 +47,13 @@ typedef struct State {
     uint32_t sx, sy, sw, sh;
     float func[4];                 /* scene.cgh texfunc */
 } State;
+
+/* A texture decoded from GS memory: what it was made of, and where it is in the pool (size 0: a free slot). */
+typedef struct Tex {
+    uint64_t tex0, texa;
+    uint32_t gen, at, size, dim;
+    unsigned last; /* the frame that last used it */
+} Tex;
 
 static gcmContextData *sCtx;
 static int sReady, sOn, sPass, sFresh; /* set up; this frame is ours; the picture is bound; it has to be cleared */
@@ -67,7 +76,15 @@ static float sConst[32][4];
 static uint32_t sConstKnown;
 static uint32_t sRunFirst, sRunCount; /* triangles of the GS that go in one draw */
 
+static Tex sTex[TEX_SLOTS];
+static uint8_t *sPool;
+static uint32_t sPoolOff, sPoolAt;
+static int sTexNew;      /* texels were written since the RSX's texture cache was last emptied */
+static unsigned sFrames; /* pictures shown: one's memory is free again two later */
+static uint32_t sDrawn[512]; /* page + 1's upload count when something was last drawn there: a picture, not a texture */
+
 static u32 *sCmdStart;
+static unsigned sStatNew, sStatTexels, sStatEvicted;
 static unsigned sStatDraws[PROGS], sStatSkip[SKIPS], sStatVerts, sStatCmd, sStatFrames;
 
 extern int gGsMainFbp;  /* gs_sony.c: the frame buffer the game shows */
@@ -232,6 +249,10 @@ static void apply(const State *s) {
     }
     if (all || s->tex != sNow.tex || s->texdim != sNow.texdim) {
         gcmTexture t;
+        if (sTexNew) {
+            rsxInvalidateTextureCache(sCtx, GCM_INVALIDATE_TEXTURE);
+            sTexNew = 0;
+        }
         Rsx_TextureDesc(&t, s->tex, (uint16_t)(s->texdim >> 16), (uint16_t)s->texdim, GCM_TEXTURE_FORMAT_A8R8G8B8);
         rsxLoadTexture(sCtx, 0, &t);
         rsxTextureControl(sCtx, 0, GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
@@ -258,6 +279,157 @@ static void apply(const State *s) {
     sHaveNow = 1;
 }
 
+/* gs_draw.c clut_hash: the content of a palette, remembered until its pages are written again. */
+static uint32_t clut_hash(uint32_t cbp, uint32_t cpsm, uint32_t count) {
+    static struct { uint32_t key, gen0, gen1, hash; } memo[1024];
+    uint32_t key = cbp << 5 | cpsm << 1 | (count == 256), slot = (key * 2654435761u) >> 22, h = 2166136261u, i;
+    uint32_t g0 = gGsPageGen[(cbp / 32) & 511], g1 = gGsPageGen[(cbp / 32 + 1) & 511];
+
+    if (memo[slot].key == key + 1 && memo[slot].gen0 == g0 && memo[slot].gen1 == g1) {
+        return memo[slot].hash;
+    }
+    for (i = 0; i < count; i++) {
+        h = (h ^ Gs_VramRead(cbp, 1, cpsm, i & 15, i >> 4)) * 16777619u;
+    }
+    memo[slot].key = key + 1;
+    memo[slot].gen0 = g0;
+    memo[slot].gen1 = g1;
+    memo[slot].hash = h;
+    return h;
+}
+
+/* A slot with `size` bytes of the pool. The pool is filled round and round; what the RSX may still be reading is
+   passed over. NULL: all of it is in use. */
+static Tex *tex_alloc(uint32_t size) {
+    int i, turns = 0, slot = -1;
+
+    while (turns < 2) {
+        const Tex *busy = NULL;
+
+        if (sPoolAt + size > TEX_POOL) {
+            sPoolAt = 0;
+            turns++;
+        }
+        for (i = 0; i < TEX_SLOTS && busy == NULL; i++) {
+            if (sTex[i].size != 0 && sFrames - sTex[i].last < 2 && sTex[i].at < sPoolAt + size && sPoolAt < sTex[i].at + sTex[i].size) {
+                busy = &sTex[i];
+            }
+        }
+        if (busy != NULL) {
+            sPoolAt = busy->at + busy->size;
+            continue;
+        }
+        for (i = 0; i < TEX_SLOTS; i++) {
+            if (sTex[i].size != 0 && sTex[i].at < sPoolAt + size && sPoolAt < sTex[i].at + sTex[i].size) {
+                sTex[i].size = 0;
+                sStatEvicted++;
+            }
+            if (slot < 0 || (sTex[slot].size != 0 && (sTex[i].size == 0 || sTex[i].last < sTex[slot].last))) {
+                slot = i;
+            }
+        }
+        if (sTex[slot].size != 0 && sFrames - sTex[slot].last < 2) {
+            return NULL;
+        }
+        sTex[slot].at = sPoolAt;
+        sTex[slot].size = size;
+        sPoolAt += size;
+        return &sTex[slot];
+    }
+    return NULL;
+}
+
+static uint32_t argb(uint32_t c) { /* Gs_Expand's order to the RSX's; the alpha stays as the GS has it */
+    return (c & 0xFF00FF00u) | (c & 0xFF) << 16 | ((c >> 16) & 0xFF);
+}
+
+/* The texture of the state in force (gs_draw.c texture_get), decoded if its content was not seen before. */
+static const Tex *tex_get(int ctx) {
+    static Tex *last;
+    static uint16_t find[TEX_SLOTS]; /* a slot to look at first, by hash */
+    const GsTex0 *d = &gGs.tex0d[ctx];
+    uint64_t t0 = gGs.tex0[ctx] & 0x1FFFFFFFFFFFFFFFull, texa = gGs.texa;
+    uint32_t tw = 1u << (d->tw < 10 ? d->tw : 10), th = 1u << (d->th < 10 ? d->th : 10), bits = (uint32_t)Gs_PsmBits(d->psm);
+    uint32_t pages = ((d->tbw ? d->tbw : 1) * 64 * th * (bits == 24 ? 32 : bits) / 8 + 8191) / 8192, gen = 0, i, x, y, h, pitch, lut[256];
+    Tex *t;
+
+    for (i = 0; i <= pages; i++) {
+        gen = (gen ^ Gs_PageHash(d->tbp / 32 + i)) * 16777619u + i;
+    }
+    if (bits <= 8) {
+        gen = (gen ^ clut_hash(d->cbp, d->cpsm, bits == 8 ? 256 : 16)) * 16777619u;
+    }
+#define TEX_IS(p) ((p)->size != 0 && (p)->gen == gen && (p)->tex0 == t0 && (p)->texa == texa)
+    if (last != NULL && TEX_IS(last)) {
+        last->last = sFrames;
+        return last;
+    }
+    h = (uint32_t)(((t0 ^ (texa * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)gen << 17)) * 0xD6E8FEB86659FD93ull) >> 40) & (TEX_SLOTS - 1);
+    t = &sTex[find[h]];
+    if (!TEX_IS(t)) {
+        Tex *old = NULL; /* the same texture with other content, which no frame uses any more: its place */
+        for (t = sTex; t < sTex + TEX_SLOTS && !TEX_IS(t); t++) {
+            if (t->size != 0 && t->tex0 == t0 && t->texa == texa && sFrames - t->last >= 2) {
+                old = t;
+            }
+        }
+        if (t == sTex + TEX_SLOTS) {
+            uint8_t *px;
+
+            pitch = (tw * 4 + 15) & ~15u; /* as Rsx_TextureDesc has it */
+            t = old != NULL ? old : tex_alloc((pitch * th + 127) & ~127u);
+            if (t == NULL) {
+                return NULL;
+            }
+            for (i = 0; bits <= 8 && i < (1u << bits); i++) {
+                uint32_t n = bits == 8 ? (i & 0xE7) | (i & 8) << 1 | (i & 0x10) >> 1 : i; /* the GS's order of a palette */
+                lut[i] = argb(Gs_Expand(bits == 8 ? Gs_VramRead(d->cbp, 1, d->cpsm, n & 15, n >> 4) : Gs_VramRead(d->cbp, 1, d->cpsm, n & 7, n >> 3), d->cpsm));
+            }
+            px = sPool + t->at;
+            for (y = 0; y < th; y++, px += pitch) {
+                for (x = 0; x < tw; x++) {
+                    uint32_t c = Gs_VramRead(d->tbp, d->tbw, d->psm, x, y);
+                    ((uint32_t *)px)[x] = bits <= 8 ? lut[c] : argb(Gs_Expand(c, d->psm));
+                }
+            }
+            t->tex0 = t0;
+            t->texa = texa;
+            t->gen = gen;
+            t->dim = tw << 16 | th;
+            sTexNew = 1;
+            sStatNew++;
+            sStatTexels += tw * th;
+        }
+        find[h] = (uint16_t)(t - sTex);
+    }
+#undef TEX_IS
+    t->last = sFrames;
+    last = t;
+    return t;
+}
+
+/* TEST.ATST on whole alphas (0x80 = 1.0) as a test on the RSX's 0..255 (0x80 = 255): between two of them. */
+static void alpha_test(const GsTest *te, State *s) {
+#define BELOW(r) ((r) > 0x80 ? 255u : ((r) * 255u - 64u) / 128u)
+    uint32_t r = te->aref;
+
+    s->afunc = GCM_ALWAYS;
+    if (!te->ate || te->afail != 0) { /* (a failure that writes a part of the pixel: as the PC, not tested) */
+        return;
+    }
+    switch (te->atst) {
+    case 0: s->afunc = GCM_NEVER; break;
+    case 6: r++; /* > r, >= r + 1 */ /* fallthrough */
+    case 5: if (r != 0) { s->afunc = GCM_GEQUAL; s->aref = BELOW(r); } break;
+    case 3: r++; /* fallthrough */
+    case 2: s->afunc = r != 0 ? GCM_LESS : GCM_NEVER; s->aref = BELOW(r); break;
+    case 4: s->afunc = r == 0 ? GCM_LESS : GCM_EQUAL; s->aref = r == 0 ? 1 : r > 0x80 ? 255 : r * 255 / 128; break;
+    case 7: s->afunc = r == 0 ? GCM_GEQUAL : GCM_NOTEQUAL; s->aref = r == 0 ? 1 : r > 0x80 ? 255 : r * 255 / 128; break;
+    default: break;
+    }
+#undef BELOW
+}
+
 /* The GS's state for a primitive as the RSX's (gs_draw.c draw_state, pipeline_get). 0: it is not drawn. */
 static int state_get(int ctx, State *s) {
     static const uint32_t zf[4] = {GCM_NEVER, GCM_ALWAYS, GCM_GEQUAL, GCM_GREATER};
@@ -275,7 +447,9 @@ static int state_get(int ctx, State *s) {
         sStatSkip[SKIP_PASS]++;
         return 0;
     }
-    if (fr->fbp != (uint32_t)gGsMainFbp) { /* the shadow's page, the glow's (task 3.4) */
+    sDrawn[fr->fbp] = gGsPageGen[fr->fbp] + 1;
+    if (fr->fbp != (uint32_t)gGsMainFbp ||
+        (tme && (t0->tbp & 31) == 0 && sDrawn[t0->tbp / 32] == gGsPageGen[t0->tbp / 32] + 1)) { /* the shadow's page, the glow's (task 3.4) */
         sStatSkip[SKIP_WORK]++;
         return 0;
     }
@@ -307,7 +481,26 @@ static int state_get(int ctx, State *s) {
     s->zwrite = !gGs.zbufd[ctx].zmsk;
     s->mask = ((m & 0xFF) != 0xFF ? GCM_COLOR_MASK_R : 0) | ((m & 0xFF00) != 0xFF00 ? GCM_COLOR_MASK_G : 0) |
               ((m & 0xFF0000) != 0xFF0000 ? GCM_COLOR_MASK_B : 0) | ((m & 0xFF000000u) != 0xFF000000u ? GCM_COLOR_MASK_A : 0);
-    s->afunc = GCM_ALWAYS;
+    alpha_test(te, s);
+    if (tme) {
+        const Tex *t = tex_get(ctx);
+        uint32_t cl = (uint32_t)gGs.clamp[ctx] & 15;
+        float k = 255.0f / 128.0f;
+
+        if (t == NULL) {
+            sStatSkip[SKIP_ROOM]++;
+            return 0;
+        }
+        s->tex = sPoolOff + t->at;
+        s->texdim = t->dim;
+        s->texmode = gGs.tex1d[ctx].mmag | (uint32_t)((cl & 3) ? GCM_TEXTURE_CLAMP_TO_EDGE : GCM_TEXTURE_REPEAT) << 8 |
+                     (uint32_t)((cl & 12) ? GCM_TEXTURE_CLAMP_TO_EDGE : GCM_TEXTURE_REPEAT) << 16;
+        /* gs.fcg's table */
+        s->func[0] = t0->tcc && t0->tfx == 0 ? k : 0.0f;
+        s->func[1] = t0->tcc && t0->tfx != 0 ? k : 0.0f;
+        s->func[2] = !t0->tcc || t0->tfx == 2 ? 1.0f : 0.0f;
+        s->func[3] = t0->tfx >= 2 ? 128.0f / 255.0f : 0.0f;
+    }
     return 1;
 }
 
@@ -418,7 +611,9 @@ void GsGpu_DrawVu4(int ctx, const float *vertices, uint32_t count, const float *
         return;
     }
     for (i = 0; i < 4; i++) {
-        k[4][i] = 1.0f / 128.0f;
+        int alone = i < 3 && gGs.primd.texture && gGs.tex0d[ctx].tfx == 1; /* decal: the texture's colour alone */
+        k[3][i] = alone ? 1.0f : 0.0f;
+        k[4][i] = alone ? 0.0f : 1.0f / 128.0f;
     }
     vu_draw(PROG_VU4, ctx, &s, vertices, count, consts, 4, k);
 }
@@ -489,13 +684,15 @@ static void frame_end(unsigned frame) {
         for (i = 0; i < SKIPS; i++) {
             fprintf(stderr, " %s %u", kSkip[i], sStatSkip[i] / 60);
         }
-        fprintf(stderr, "\n");
+        fprintf(stderr, "; textures: %u new, %u Ktexels, %u thrown out\n", sStatNew, sStatTexels >> 10, sStatEvicted);
         fflush(stderr);
+        sStatNew = sStatTexels = sStatEvicted = 0;
         memset(sStatDraws, 0, sizeof(sStatDraws));
         memset(sStatSkip, 0, sizeof(sStatSkip));
     }
     sVuUsed = sGsUsed = 0;
     sHalf ^= 1;
+    sFrames++;
 }
 
 /* A quad a quarter of a step under a whole depth: what the RSX's depth buffer makes of fractions. */
@@ -540,7 +737,8 @@ int GsGpu_Init(void) {
     fp = rsxMemalign(128, size);
     sVuVerts = rsxMemalign(128, 2 * VU_VERTS * sizeof(VuVtx));
     sGsVerts = rsxMemalign(128, 2 * GS_VERTS * sizeof(GsVtx));
-    if (sPic == NULL || sDepth == NULL || white == NULL || fp == NULL || sVuVerts == NULL || sGsVerts == NULL ||
+    sPool = rsxMemalign(128, TEX_POOL);
+    if (sPool == NULL || rsxAddressToOffset(sPool, &sPoolOff) != 0 || sPic == NULL || sDepth == NULL || white == NULL || fp == NULL || sVuVerts == NULL || sGsVerts == NULL ||
         rsxAddressToOffset(sPic, &sPicOff) != 0 || rsxAddressToOffset(sDepth, &sDepthOff) != 0 ||
         rsxAddressToOffset(white, &sWhiteOff) != 0 || rsxAddressToOffset(fp, &sFpOff) != 0 ||
         rsxAddressToOffset(sVuVerts, &sVuOff) != 0 || rsxAddressToOffset(sGsVerts, &sGsOff) != 0) {
