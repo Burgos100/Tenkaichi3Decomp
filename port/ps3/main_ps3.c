@@ -102,6 +102,7 @@ int __wrap_main(int argc, char **argv) { /* the link runs crt's call to main thr
     }
     Port_BootLog("main: video ready");
     Gs_Rsx2dInit(); /* test_rsx2d: install the accelerated 2D backend for bring-up */
+    GsGpu_Init();   /* rsx3d=0: the software draws the fights too */
     fprintf(stderr, "bt3-ps3: video is ready, starting the game\n");
     Port_BootLog("main: entering game");
     {

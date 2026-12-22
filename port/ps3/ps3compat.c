@@ -160,23 +160,8 @@ int __wrap_Progress_Main(int arg) {
 }
 
 
-/*
- * This first PS3 renderer uses the existing CPU GS rasterizer and copies its
- * 640x448 output into the RSX scanout buffers. These hooks deliberately keep
- * the optional desktop GPU backend disabled; GsGpu_Enabled() remains false.
- */
-int GsGpu_Init(void) { return 0; }
+/* What gs_core.c asks of the PC's renderer (gs_draw.c) and gs_rsx3d.c does not do. */
 int GsGpu_BackendIsGl(void) { return 0; }
-void GsGpu_Draw(int type, int ctx, const void *vertices) { (void)type; (void)ctx; (void)vertices; }
-void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, const float *constants) {
-    (void)layer; (void)ctx; (void)vertices; (void)count; (void)constants;
-}
-void GsGpu_DrawVu4(int ctx, const float *vertices, uint32_t count, const float *constants) {
-    (void)ctx; (void)vertices; (void)count; (void)constants;
-}
-void GsGpu_DrawVu6(int ctx, const float *vertices, uint32_t count, const float *constants) {
-    (void)ctx; (void)vertices; (void)count; (void)constants;
-}
 void GsGpu_FbUpload(int second) { (void)second; }
 void GsGpu_FrameEnd(void) {}
 void GsGpu_InterpHurry(int on) { (void)on; }

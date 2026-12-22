@@ -33,6 +33,12 @@ extern long long sysGetSystemTime(void);
 #include "gs_2d.h"
 #include "sys/gfx.h"
 #include "../port_addr.h"
+#if defined(PORT_PS3)
+/* This file is compiled for the float unit; port_libm.h's functions take a float in an integer register. */
+#undef sqrtf
+#undef __builtin_sqrtf
+#define sqrtf __builtin_sqrtf
+#endif
 
 /* DMA tags carry native PPU pointers on PS3. These live in the ELF image/BSS
    window, which overlaps the synthetic PS2 GS/low-memory address windows used
@@ -4500,6 +4506,13 @@ static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
                    buffer): the game paints over its fighters' palettes this way, to give them all one alpha before the
                    see-through pass. That has to happen in GS memory, where the GPU back end reads palettes from. */
                 uint32_t fb = (uint32_t)(gs.frame[ctx] & 0x1FF);
+#if defined(PORT_PS3)
+                /* (with a texture it is a step of the glow, in pages the menus uploaded to before: 24 of them in
+                   software were 20 ms of a fight's frame) */
+                if (kick && sGpu && gs.primd.texture) {
+                    GsGpu_Draw(6, ctx, vv);
+                } else
+#endif
                 if (kick && sGpu && ((gs.frame[ctx] >> 16) & 0x3F) == 1 && gGsPageGen[fb] != 0) {
                     draw_sprite(sf, ctx, &vv[0], &vv[1]);
                     gGsPageGen[fb]++;
@@ -5791,7 +5804,11 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
         extern int Port_Setting(const char *name, int def);
         sPerfLog = Port_Setting("test_fps_log", 0) != 0;
     }
+#if defined(PORT_PS3)
+    {   /* the RSX's frames too: there is no render thread */
+#else
     if (!sGpu) {
+#endif
 #if defined(PORT_PS3)
         {   /* the console's split: the display list (the GS emulation), the game's own blanks, and the rest
                (its menu code and the present). One chain is one presented frame here. */
@@ -5811,7 +5828,11 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
             }
             gPortSleptNs = 0;
             if (sDrawEvery <= 1 || sLists++ % (unsigned)sDrawEvery == 0) {
+                extern int gRsx3dPair; /* port/ps3/gs_rsx3d.c */
                 run_chain(tadr, tte);
+                if (gRsx3dPair == 2) {
+                    run_chain(tadr, tte);
+                }
             }
             list = now_ns() - e0;
             gap = prevStart != 0 ? e0 - prevStart : 0;
@@ -6261,6 +6282,10 @@ static void chain_end(void) {
             st0 = now_ns();
             Port_Ps3VideoPresent(frame32, 512, 448);
             sProfPresentNs = now_ns() - st0;
+        }
+        if (finished) {
+            extern int Gs_Rsx3dNext(void); /* port/ps3/gs_rsx3d.c */
+            sGpu = Gs_Rsx3dNext();
         }
     }
 #endif

@@ -69,6 +69,7 @@ def run_fp(prog, tex, inputs):
             return [(-1 if s >> 17 & 1 else 1) * v[s >> (9 + 2 * k) & 3] for k in range(4)]
         code = op >> 24 & 63
         assert code in (1, 2, 4, 0x18) and not s1 >> 28 & 7
+        assert not s2 >> 31, "an input without its perspective correction"
         if code == 0x18:
             res = tex(src(s0))
         else:
