@@ -28,8 +28,7 @@ typedef struct BtlCharVoice {
     /* 0xE4 */ s32 timer[BTL_VOICE_KINDS]; /* frames until the kind may play again */
 } BtlCharVoice; /* size 0x1C8 */
 
-/* Entry of the voice table (BtlCharMgr.tbl[2], common file 2 word 6). The fields are little-endian on the
-   PS3; read them through the helpers in btl_char_get.c. */
+/* Entry of the voice table (BtlCharMgr.tbl[2], common file 2 word 6). */
 typedef struct BtlVoiceEntry {
     /* 0x0 */ s16 first;    /* first line */
     /* 0x2 */ s16 count;    /* number of lines */

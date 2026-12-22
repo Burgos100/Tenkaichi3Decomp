@@ -234,7 +234,11 @@ typedef struct EftAuraPool {
 } EftAuraPool;
 
 typedef struct EftAuraCfgFlame {
+#if defined(PORT_PS3)
+    /* 0x0 */ s32 unk0;  /* the word's low byte is not the first one here */
+#else
     /* 0x0 */ u8 unk0;
+#endif
     /* 0x4 */ s32 node;  /* second model node of the part, or negative */
     /* 0x8 */ s32 unk8;
 } EftAuraCfgFlame;

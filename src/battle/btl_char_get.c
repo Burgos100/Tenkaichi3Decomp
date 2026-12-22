@@ -372,26 +372,6 @@ void BtlChar_UpdateVibration(BtlCharGetChr *chr) {
     }
 }
 
-/* The voice table is common file 2's word-6 section (BtlCharMgr.tbl[2]); its entries are little-endian like
-   the rest of the file. */
-static inline s16 BtlVoice_First(const BtlVoiceEntry *ent) {
-    return (s16)Port_ReadLe16(&ent->first);
-}
-
-static inline s16 BtlVoice_Count(const BtlVoiceEntry *ent) {
-    return (s16)Port_ReadLe16(&ent->count);
-}
-
-static inline f32 BtlVoice_Interval(const BtlVoiceEntry *ent) {
-    union {
-        u32 u;
-        f32 f;
-    } bits;
-
-    bits.u = Port_ReadLe32(&ent->interval);
-    return bits.f;
-}
-
 /* Entry of the voice table for a kind. */
 BtlVoiceEntry *BtlChar_GetVoiceEntry(s32 kind) {
     return (BtlVoiceEntry *)gBtlChars->tbl[2] + kind;
@@ -418,13 +398,13 @@ void BtlChar_PlayVoice(BtlCharGetChr *chr, s32 kind) {
         }
     }
     ent = BtlChar_GetVoiceEntry(kind);
-    if (BtlVoice_Count(ent) >= 2) {
-        line = BtlVoice_First(ent) + BtlChar_FrameMod(BtlVoice_Count(ent) - 1);
+    if (ent->count >= 2) {
+        line = ent->first + BtlChar_FrameMod(ent->count - 1);
         if (line >= chr->voice.last[kind]) {
             line++;
         }
     } else {
-        line = BtlVoice_First(ent);
+        line = ent->first;
     }
     if (kind < 15) {
         BtlCharSnd_PlayOwn(chr, line);
@@ -434,7 +414,7 @@ void BtlChar_PlayVoice(BtlCharGetChr *chr, s32 kind) {
         BtlObj_SetSubState(obj, 2, line);
     }
     chr->voice.last[kind] = line;
-    chr->voice.timer[kind] = BtlVoice_Interval(ent) * 30.0f;
+    chr->voice.timer[kind] = ent->interval * 30.0f;
 }
 
 /* Stops the fighter's voice while flag 0x129 is set (in mode 1 only when BtlScript_IsTextShown returns 0). */
@@ -464,7 +444,7 @@ void BtlChar_TickVoiceTimers(BtlCharGetChr *chr) {
 void BtlChar_PlayVoiceSingle(BtlCharGetChr *chr, s32 kind) {
     BtlVoiceEntry *ent = BtlChar_GetVoiceEntry(kind);
 
-    if (BtlVoice_Count(ent) < 2) {
-        BtlCharSnd_StopOwn(chr, BtlVoice_First(ent));
+    if (ent->count < 2) {
+        BtlCharSnd_StopOwn(chr, ent->first);
     }
 }
