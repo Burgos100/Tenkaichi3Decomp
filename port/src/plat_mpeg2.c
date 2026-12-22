@@ -11,7 +11,7 @@
  *
  *   Mpeg2 *Mpeg2_Open(path)          NULL when the file cannot be read
  *   int Mpeg2_Next(m, rgba)          decodes the next picture into width * height * 4 bytes (R, G, B, 255);
- *                                    0 at the end of the stream
+ *                                    0 at the end of the stream. rgba NULL: the picture is passed over, undecoded
  *   Mpeg2_Width / Mpeg2_Height       valid after the first Mpeg2_Next
  *   Mpeg2_Close
  *
@@ -42,6 +42,7 @@ typedef struct Mpeg2 {
     int pictureType, dcPrecision, qScaleType, intraVlc, altScan, pictureStructure, framePredFrameDct;
     uint8_t *y, *cb, *cr;
     int havePicture;
+    int passOver; /* the headers only */
 } Mpeg2;
 
 /* ---- tables of the standard ---- */
@@ -468,7 +469,7 @@ static void decode_unit(Mpeg2 *m, const uint8_t *p, const uint8_t *end) {
         } else if (code == 0x00) {
             skip(m, 10); /* temporal_reference */
             m->pictureType = (int)get(m, 3);
-        } else if (code >= 0x01 && code <= 0xAF && m->y != NULL && m->pictureType == 1 && m->pictureStructure == 3) {
+        } else if (code >= 0x01 && code <= 0xAF && m->y != NULL && !m->passOver && m->pictureType == 1 && m->pictureStructure == 3) {
             slice(m, code - 1);
             m->havePicture = 1;
         }
@@ -499,7 +500,9 @@ static int more(Mpeg2 *m) {
             if (fread(h + 4, 1, 10, m->fp) != 10) {
                 break;
             }
-            fseek(m->fp, h[13] & 7, SEEK_CUR);
+            for (h[13] &= 7; h[13] != 0; h[13]--) { /* (not fseek: the console's drops what it has read ahead) */
+                fgetc(m->fp);
+            }
             continue;
         }
         if (fread(h + 4, 1, 2, m->fp) != 2) {
@@ -609,8 +612,12 @@ static int next_planes(Mpeg2 *m) {
 int Mpeg2_Next(Mpeg2 *m, uint8_t *rgba) {
     int x, y, w, h, stride;
 
+    m->passOver = rgba == NULL;
     if (!next_planes(m)) {
         return 0;
+    }
+    if (rgba == NULL) {
+        return 1;
     }
     w = m->width;
     h = m->height;

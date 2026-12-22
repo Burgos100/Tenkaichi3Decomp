@@ -22,7 +22,6 @@ extern int Port_NetSession(void); /* gs/net.c: no movies in an online session */
 #if defined(PORT_PS3)
 extern void Port_StageTrace(const char *what);
 extern void Port_StageTracePtr(const char *what, const void *ptr);
-extern void Port_StageTraceInt(const char *what, long value);
 #endif
 
 extern char gPortMoviePath[512];
@@ -35,12 +34,15 @@ extern int Mpeg2_Width(const Mpeg2 *m);
 extern int Mpeg2_Height(const Mpeg2 *m);
 extern void Mpeg2_Close(Mpeg2 *m);
 
+#if defined(PORT_PS3)
+#define MOVIE_PICTURE(rgb) ((rgb) != NULL ? sFrame : NULL)
+#else
+#define MOVIE_PICTURE(rgb) sFrame
+#endif
+
 static Mpeg2 *sMovie;
 static int sStarted, sEnd;
 static uint8_t sFrame[MOVIE_W * MOVIE_H * 4];
-#if defined(PORT_PS3)
-static int sPicCount;
-#endif
 
 static void movie_close(void) {
     if (sMovie != NULL) {
@@ -91,7 +93,8 @@ int sceMpegIsEnd(void *mp) {
 
 /* One picture into `rgb`: `blocks` 16 x 16 RGBA blocks of 0x400 bytes, columns first (the order the game's upload
    chain expects); alpha 0x80. On the PS3 the picture is not rearranged: the presenter reads the decoder's linear
-   frame (sceMpegFrameRGBA) instead, so no 896-block copy and no upload into the software GS. */
+   frame (sceMpegFrameRGBA) instead, so no 896-block copy and no upload into the software GS; `rgb` NULL passes
+   the picture over without decoding it. */
 int sceMpegGetPicture(void *mp, void *rgb, int blocks) {
 #if !defined(PORT_PS3)
     uint8_t *out = rgb;
@@ -102,19 +105,8 @@ int sceMpegGetPicture(void *mp, void *rgb, int blocks) {
     if (!sStarted) {
         movie_start();
     }
-#if defined(PORT_PS3)
-    if (sPicCount < 40) { Port_StageTraceInt("sceMpegGetPicture: call", sPicCount); }
-#endif
     {
-        int nextOk = sMovie != NULL ? Mpeg2_Next(sMovie, sFrame) : 0;
-#if defined(PORT_PS3)
-        if (sPicCount < 40) {
-            Port_StageTraceInt("sceMpegGetPicture: next", nextOk);
-            Port_StageTraceInt("sceMpegGetPicture: width", sMovie != NULL ? Mpeg2_Width(sMovie) : 0);
-            Port_StageTraceInt("sceMpegGetPicture: height", sMovie != NULL ? Mpeg2_Height(sMovie) : 0);
-            sPicCount++;
-        }
-#endif
+        int nextOk = sMovie != NULL ? Mpeg2_Next(sMovie, MOVIE_PICTURE(rgb)) : 0;
         if (!nextOk || Mpeg2_Width(sMovie) != MOVIE_W || Mpeg2_Height(sMovie) != MOVIE_H) {
             sEnd = 1;
             return -1;
