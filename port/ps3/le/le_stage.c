@@ -9,10 +9,7 @@
  * Left little-endian, for their own readers:
  *   - texture files (entries 6, 0xA, 0xB, 0xE, 0x12, 0x14, 0x15; the one inside the stage object; every third
  *     entry of the animation table; entry 3 of the transition): Res_RelocateOffsets converts their headers;
- *   - pixel and CLUT packets of the textures of entry 0xD and of the transition's model;
- *   - VIF streams: StgMMesh.chain (stage object) and Vu1Node.vif (animation table), 103796 on the disc. Each is a
- *     RET tag with its qwc quadwords and one END quadword behind, (qwc + 2) * 4 words, and holds only NOP, MSCNT and
- *     UNPACK V4-32: every one of its words is 32-bit, so whoever makes them native may swap them all alike.
+ *   - pixel and CLUT packets of the textures of entry 0xD and of the transition's model (sent with Dma_AddRefLe).
  */
 #include <stdlib.h>
 #include "le.h"
@@ -23,6 +20,7 @@
 #define W16_1 4  /* a 16-bit value in the second half */
 #define W64_0 8  /* first word of a 64-bit value */
 #define W64_1 16 /* its second word */
+#define VIF 32   /* besides W32: a checked VIF stream starts here */
 
 typedef struct Conv {
     uint8_t *file;
@@ -87,13 +85,31 @@ static void n64(Conv *c, uint32_t at) {
     note(c, at + 4, W64_1, 0);
 }
 
+/* A mesh for VU1: a DMA RET tag, its qwc quadwords of VIF data (from the tag's third word on) and an END quadword.
+   All its words are 32-bit as long as it holds nothing but NOP, MSCNT and UNPACK V4-32; anything else is refused. */
+static void vif_stream(Conv *c, uint32_t at) {
+    uint32_t tag = r32(c, at), qwc = tag & 0xFFFF, p = at + 8, end = at + 16 + qwc * 16;
+    if (!inside(c, at, qwc + 2, 16)) return;
+    if (c->map[at / 4] & VIF) return; /* meshes are reached by several lists */
+    if ((at & 15) || tag != (0x60000000 | qwc) || r32(c, end) != 0x70000000) c->bad = 1;
+    while (p < end && !c->bad) {
+        uint32_t code = r32(c, p), num = code >> 16 & 0xFF;
+        p += 4;
+        if (code >> 24 == 0x6C) p += (num ? num : 256) * 16;
+        else if (code >> 24 != 0x00 && code >> 24 != 0x17) c->bad = 1;
+    }
+    if (p != end) c->bad = 1;
+    n32(c, at, (qwc + 2) * 4);
+    c->map[at / 4] |= VIF;
+}
+
 /* ---- the stage object (entry 1): offsets are words from its start (src/sys/gfxm_e_d.c) ---- */
 
 /* StgMMesh: visIdx, bytes, the VIF chain and the debris node's matrix (a node of the c table). */
-static void mesh(Conv *c, uint32_t at) {
+static void mesh(Conv *c, uint32_t base, uint32_t at) {
     n16(c, at, 1);
     n32(c, at + 8, 2);
-    if (!c->bad) at_words(c, 0, Le_32(c->file + at + 8)); /* the chain lies in the file */
+    vif_stream(c, at_words(c, base, r32(c, at + 8)));
 }
 
 /* StgMPart: count, flags, mesh list, node, sphere. */
@@ -102,7 +118,7 @@ static void part(Conv *c, uint32_t base, uint32_t at) {
     n16(c, at, 2);
     n32(c, at + 4, 7);
     n32(c, list, count);
-    for (i = 0; i < count && !c->bad; i++) mesh(c, at_words(c, base, r32(c, list + i * 4)));
+    for (i = 0; i < count && !c->bad; i++) mesh(c, base, at_words(c, base, r32(c, list + i * 4)));
 }
 
 /* A list of part offsets; 0 and -1 are empty places. */
@@ -175,7 +191,7 @@ static void stage_object(Conv *c, uint32_t base) {
             n16(c, mat + 0xC, 2);
             n = r16(c, mat + 2);
             p = at_words(c, base, r32(c, mat + 4));
-            for (; n != 0 && !c->bad; n--, p += 0x10) mesh(c, p);
+            for (; n != 0 && !c->bad; n--, p += 0x10) mesh(c, base, p);
         }
     }
 
@@ -378,6 +394,10 @@ static void animations(Conv *c, uint32_t base) {
             last = r32(c, node + 8);
             if (size < 0xF0 || !inside(c, node, size, 1)) c->bad = 1;
             n32(c, node, 0xF0 / 4);
+            if (r32(c, node + 0xC) != 0) {
+                if (size < 0x110 || (r32(c, node + 0xF0) & 0xFFFF) > (size - 0x110) / 16) c->bad = 1;
+                vif_stream(c, node + 0xF0);
+            }
             keys = r16(c, track + 0xA);
             n16(c, track + 0xA, 2); /* keys, length in frames */
             n32(c, track + 0x10, keys * 8);

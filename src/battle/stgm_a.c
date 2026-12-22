@@ -350,10 +350,6 @@ void StgModel_Draw(void *view) {
     s32 k;
     u32 chain;
 
-#if defined(PORT_PS3)
-    /* PS3: the VIF chains of the meshes are still little-endian (port/ps3/le/le_stage.c). */
-    return;
-#endif
     if (Battle_GetWork()->flags & 0x2000) {
         return;
     }
