@@ -1,8 +1,6 @@
 #include "common.h"
 #include "sys/bpe.h"
 #include "sys/heap.h"
-#if defined(PORT_PS3)
-#endif
 
 /* Expands byte-pair-encoded data (Philip Gage's "expand"); allocates the output when dst is NULL. Returns the output. */
 void *Bpe_Decode(void *src, void *dst, s32 *rawSize) {
