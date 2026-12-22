@@ -19,6 +19,7 @@
 #include "imgui_internal.h"
 #include "fight_panels.h"
 
+extern "C" uint8_t *Port_FileLoad(const char *path, long *size); // plat_file.c
 extern "C" int Port_HudSwap(void);                         // gs/net.c: the HUD's sides are swapped on this copy
 SDL_GPUTexture *Ui_Texture(uint8_t *pix, uint32_t w, uint32_t h); // ui.cpp (takes pix)
 void Ui_TextureFree(SDL_GPUTexture *tex);
@@ -186,7 +187,6 @@ static int csm1(int i) {
 
 // The portrait file at path as RGBA (256 x 512 x 4 bytes, the PS2's alpha doubled). 1 = read.
 static int portrait_rgba(const char *path, uint8_t *rgba) {
-    extern uint8_t *Port_FileLoad(const char *path, long *size); /* plat_file.c */
     long len = 0;
     uint8_t *pk = Port_FileLoad(path, &len);
     if (pk == NULL) {

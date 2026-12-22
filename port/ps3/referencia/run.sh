@@ -3,8 +3,9 @@
 # twice, with no window or sound, dumping the state at some battle ticks; the two runs must be identical.
 # For Git Bash on Windows (or Linux):
 #     port/ps3/referencia/run.sh <folder of the extracted disc> [ticks, default 1,60,300]
-# The folder holds SLUS_216.78, BIN/DBZP.BIN and DATA/*.AFS; it is mounted read-only; its archives are split inside
-# the container, which is removed at the end.
+# The folder holds SLUS_216.78, BIN/DBZP.BIN and DATA/*.AFS; it is mounted read-only.
+# The split archives, the finished program of each source tree and the compiler cache are kept in the Docker volume
+# bt3-ref-cache (disc data: delete it with `docker volume rm bt3-ref-cache`, also if the disc folder's content changes).
 #
 # What is built: the commit BT3_REF, not the working tree. Default 48d66c1, the last commit before the PS3 port: its PC
 # build is the one that reproduces the console's recorded fight. Since then the game sources carry PS3 changes outside
@@ -43,4 +44,9 @@ if command -v cygpath > /dev/null; then ROOT="$(cygpath -m "$ROOT")"; DISC="$(cy
 export MSYS_NO_PATHCONV=1
 docker image inspect bt3-ps3 > /dev/null 2>&1 || docker build -t bt3-ps3 "$ROOT/port/ps3/docker"
 docker build -q -t bt3-ref "$ROOT/port/ps3/referencia" > /dev/null
-git -C "$ROOT" archive "$REF" | docker run --rm -i --cpus=4 -v "$ROOT:/repo" -v "$DISC:/disc:ro" bt3-ref bash /repo/port/ps3/referencia/inside.sh "$TICKS"
+TREE="$(git -C "$ROOT" rev-parse "$REF^{tree}")"
+IMAGE="$(docker image inspect bt3-ref --format '{{.Id}}')"
+KEY="${IMAGE:7:12}-${TREE:0:16}"
+DKEY="$(printf %s "$DISC" | md5sum | cut -c1-8)"
+git -C "$ROOT" archive "$TREE" | docker run --rm -i --cpus=4 -v "$ROOT:/repo" -v "$DISC:/disc:ro" -v bt3-ref-cache:/cache \
+    bt3-ref bash /repo/port/ps3/referencia/inside.sh "$TICKS" "$KEY" "$DKEY"

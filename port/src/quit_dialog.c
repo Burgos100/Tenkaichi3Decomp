@@ -155,7 +155,7 @@ void PortQuit_Draw(int vsyncs) {
         sQuitState = 2;
     }
     quit_select(&previous);
-    gDialog->flash[0].unkC[2] = vsyncs; /* the animation's frames per Flash_Advance (Flash.speed, +0x14) */
+    gDialog->flash[0].speed = vsyncs; /* the animation's frames per Flash_Advance (Flash.speed, +0x14) */
     action = sQuitAction;
     if (sQuitState == 2 && (gDialog->flash[0].flags & 2)) {
         sQuitAction = 0;

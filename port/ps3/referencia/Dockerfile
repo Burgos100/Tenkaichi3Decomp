@@ -12,3 +12,7 @@ RUN curl -fsSL -o /tmp/sdl.tar.gz https://github.com/libsdl-org/SDL/releases/dow
              -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
     && cmake --build /tmp/sdl-build -j4 && cmake --install /tmp/sdl-build && ldconfig \
     && rm -rf /tmp/sdl.tar.gz /tmp/SDL3-${SDL_VERSION} /tmp/sdl-build
+# compiler cache for the iterations: kept in the bt3-ref-cache volume (inside.sh)
+RUN apt-get update && apt-get install -y --no-install-recommends ccache && rm -rf /var/lib/apt/lists/* \
+    && mkdir /opt/ccache && for c in gcc g++ clang; do ln -s /usr/bin/ccache /opt/ccache/$c; done
+ENV CCACHE_DIR=/cache/ccache
