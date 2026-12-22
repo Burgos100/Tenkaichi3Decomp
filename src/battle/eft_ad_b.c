@@ -48,12 +48,11 @@ typedef struct EftAdXyzf {
 } EftAdXyzf;
 
 typedef struct EftAdRgbaq {
-    u8 r, g, b, a;
-    f32 q;
+    GS_RGBAQ_FIELDS;
 } EftAdRgbaq;
 
 typedef struct EftAdSt {
-    f32 s, t;
+    GS_ST_FIELDS;
 } EftAdSt;
 
 /* Sets CLAMP_1 and CLAMP_2 (texture wrap modes of both GS contexts) to 0. */

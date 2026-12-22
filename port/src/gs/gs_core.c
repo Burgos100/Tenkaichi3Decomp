@@ -4385,7 +4385,11 @@ static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
         }
     }
     v.r = gs.rgbaq & 0xFF; v.g = (gs.rgbaq >> 8) & 0xFF; v.b = (gs.rgbaq >> 16) & 0xFF; v.a = (gs.rgbaq >> 24) & 0xFF;
+#if defined(PORT_PS3)
+    { uint32_t ss = (uint32_t)gs.st; memcpy(&v.s, &ss, 4); }
+#else
     memcpy(&v.s, &gs.st, 4);
+#endif
     { uint32_t tt = (uint32_t)(gs.st >> 32); memcpy(&v.t, &tt, 4); }
     v.q = gs.q;
     v.u = gs.uv & 0x3FFF; v.v = (gs.uv >> 16) & 0x3FFF;
@@ -5173,11 +5177,34 @@ void Gs_Gif(const uint8_t *p, uint32_t qwc, int le) {
             uint64_t high = gs_u64(q + 1, le);
             uint32_t r = (tag_hi >> (4 * reg)) & 15;
 
+#if defined(PORT_PS3)
+            /* A vertex's registers have a layout of their own here, one quadword each: the vertex programs' packets and
+               the models' seams are made of them (the game's other packets are REGLIST and A+D). */
+            switch (r) {
+            case 0x0: reg_write(0, value & 0x7FF); break;
+            case 0x1: {
+                uint32_t qq;
+                memcpy(&qq, &gs.q, 4);
+                reg_write(1, (value & 0xFF) | ((value >> 32) & 0xFF) << 8 | (high & 0xFF) << 16 | ((high >> 32) & 0xFF) << 24 | (uint64_t)qq << 32);
+                break;
+            }
+            case 0x2: gs.st = value; { uint32_t qq = (uint32_t)high; memcpy(&gs.q, &qq, 4); } break;
+            case 0x3: reg_write(3, (value & 0x3FFF) | ((value >> 32) & 0x3FFF) << 16); break;
+            case 0x4: vertex(value & 0xFFFF, (value >> 32) & 0xFFFF, (uint32_t)((high >> 4) & 0xFFFFFF), !((high >> 47) & 1)); break;
+            case 0x5: vertex(value & 0xFFFF, (value >> 32) & 0xFFFF, (uint32_t)high, !((high >> 47) & 1)); break;
+            case 0xC: vertex(value & 0xFFFF, (value >> 32) & 0xFFFF, (uint32_t)((high >> 4) & 0xFFFFFF), 0); break;
+            case 0xD: vertex(value & 0xFFFF, (value >> 32) & 0xFFFF, (uint32_t)high, 0); break;
+            case 0xE: reg_write((uint32_t)(high & 0xFF), value); break;
+            case 0xF: break;
+            default: reg_write(r, value); break;
+            }
+#else
             if (r == 0xE) {
                 reg_write((uint32_t)(high & 0xFF), value);
             } else {
                 reg_write(r, value);
             }
+#endif
             q += 2;
             qwc--;
             if (++reg == nreg) {

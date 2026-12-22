@@ -84,10 +84,8 @@ typedef struct EftPXyzf {
 } EftPXyzf;
 
 typedef struct EftPGsVtx {
-    /* 0x00 */ u8 rgba[4];
-    /* 0x04 */ f32 q;
-    /* 0x08 */ f32 s;
-    /* 0x0C */ f32 t;
+    /* 0x00 */ GS_RGBAQ_ARRAY;
+    /* 0x08 */ GS_ST_FIELDS;
     /* 0x10 */ EftPXyzf xyz;
 } EftPGsVtx; /* size 0x18 */
 
@@ -1068,25 +1066,25 @@ void EftGlow_DrawParts(EftPGlow *e, s32 objId, f32 alpha) {
         pkt->gif0 = 0xE400000000008001;
         pkt->gif1 = 0x42142142142160;
         pkt->next = 0;
-        pkt->v[0].rgba[0] = col[0];
-        pkt->v[0].rgba[1] = col[1];
-        pkt->v[0].rgba[2] = col[2];
-        pkt->v[0].rgba[3] = a;
+        pkt->v[0].rgba[GS_R] = col[0];
+        pkt->v[0].rgba[GS_G] = col[1];
+        pkt->v[0].rgba[GS_B] = col[2];
+        pkt->v[0].rgba[GS_A] = a;
         pkt->v[0].q = uv[0].z;
-        pkt->v[1].rgba[0] = col[0];
-        pkt->v[1].rgba[1] = col[1];
-        pkt->v[1].rgba[2] = col[2];
-        pkt->v[1].rgba[3] = a;
+        pkt->v[1].rgba[GS_R] = col[0];
+        pkt->v[1].rgba[GS_G] = col[1];
+        pkt->v[1].rgba[GS_B] = col[2];
+        pkt->v[1].rgba[GS_A] = a;
         pkt->v[1].q = uv[1].z;
-        pkt->v[2].rgba[0] = col[0];
-        pkt->v[2].rgba[1] = col[1];
-        pkt->v[2].rgba[2] = col[2];
-        pkt->v[2].rgba[3] = a;
+        pkt->v[2].rgba[GS_R] = col[0];
+        pkt->v[2].rgba[GS_G] = col[1];
+        pkt->v[2].rgba[GS_B] = col[2];
+        pkt->v[2].rgba[GS_A] = a;
         pkt->v[2].q = uv[2].z;
-        pkt->v[3].rgba[0] = col[0];
-        pkt->v[3].rgba[1] = col[1];
-        pkt->v[3].rgba[2] = col[2];
-        pkt->v[3].rgba[3] = a;
+        pkt->v[3].rgba[GS_R] = col[0];
+        pkt->v[3].rgba[GS_G] = col[1];
+        pkt->v[3].rgba[GS_B] = col[2];
+        pkt->v[3].rgba[GS_A] = a;
         pkt->v[3].q = uv[3].z;
         pkt->v[0].s = uv[0].x;
         pkt->v[0].t = uv[0].y;

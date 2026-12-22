@@ -1,0 +1,27 @@
+/*
+ * The GS's texture function (TEX0.TFX / TCC) for every primitive of the scene. PC: port/src/gs/shaders/gs.frag.
+ *
+ *   in_func (texfunc)   x: Ta * Av   y: Ta    z: Av   w: Av added to the colour     k = 255 / 128 for a texture from
+ *   modulate            k, 0         0        0                                     GS memory, whose alpha is as the
+ *   decal               0            k        0                                     GS has it; 1 for a picture drawn
+ *   highlight           0            k        1       128 / 255                     here, whose alpha is 1.0 = 0x80
+ *   highlight 2         0            k        0       128 / 255
+ *   any with TCC = 0    0            0        1       (as above)
+ *   no texture          0            0        1       0         (a white texel)
+ *
+ * Decal's colour, the texture's alone, is a vertex colour of 1.0. in_stq.w = 1: the colour scaled by its alpha, blended
+ * with factor one, for a source alpha above 0x80 (gs_draw.c blend_key, bit 9).
+ * Not here, because the RSX does it outside the program: alpha test (rsxSetAlphaFunc), whole-number depth (the buffer
+ * has 24 bits), destination alpha test (stencil), the edge of a work buffer read as a texture (a descriptor of its own).
+ */
+void main(float4 in_stq : TEXCOORD0,
+          float4 in_col : TEXCOORD1,
+          float4 in_func : TEXCOORD2,
+          out float4 out_col : COLOR,
+          uniform sampler2D tex : TEXUNIT0)
+{
+    float4 t = tex2Dproj(tex, in_stq.xyzz);
+    float a = t.a * (in_col.a * in_func.x + in_func.y) + in_col.a * in_func.z;
+    float3 rgb = t.rgb * in_col.rgb + in_col.a * in_func.w;
+    out_col = float4(rgb + rgb * (in_stq.w * a - in_stq.w), a);
+}

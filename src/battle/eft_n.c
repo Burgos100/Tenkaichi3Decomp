@@ -50,13 +50,8 @@ typedef struct EftNScr {
 
 /* One vertex of the quad packets built here: colour, texture coordinates, position. */
 typedef struct EftNVtx {
-    /* 0x00 */ u8 r;
-    /* 0x01 */ u8 g;
-    /* 0x02 */ u8 b;
-    /* 0x03 */ u8 a;
-    /* 0x04 */ f32 q;
-    /* 0x08 */ f32 s;
-    /* 0x0C */ f32 t;
+    /* 0x00 */ GS_RGBAQ_FIELDS;
+    /* 0x08 */ GS_ST_FIELDS;
     /* 0x10 */ u64 x : 16;
     /* 0x12 */ u64 y : 16;
     /* 0x14 */ u64 z : 24;

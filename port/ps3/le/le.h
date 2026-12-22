@@ -5,10 +5,11 @@
  * once, right after it is read (sys/file.c calls Port_FileToNative), so the game's own code reads it as it is.
  * A reader must therefore never use Port_ReadLe* on data that comes from a converted file.
  *
- * One converter per kind of file, le_<kind>.c. Each swaps only the numeric fields it knows (pixels, ADPCM samples
- * and packed VIF data stay), checks offsets against size before following them, and returns 1, or 0 when the file
- * does not look as expected (Port_FileToNative then logs it). The code is byte-wise, so le_check.c runs the same
- * converters on a PC over every file of the disc.
+ * One converter per kind of file, le_<kind>.c. Each swaps only the numeric fields it knows and the VIF streams made
+ * only of NOP, MSCNT and UNPACK V4-32, which are 32-bit words throughout (pixels and ADPCM samples stay). It checks
+ * offsets against size before following them and returns 1, or 0 when the file does not look as expected
+ * (Port_FileToNative then logs it). The code is byte-wise, so le_check.c runs the same converters on a PC over
+ * every file of the disc.
  */
 #include <stdint.h>
 

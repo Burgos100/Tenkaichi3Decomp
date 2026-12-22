@@ -1303,11 +1303,11 @@ void BtlFx_UpdateObjFlag80(FxChr *chr) {
         on = BtlMember_HasAbility(chr, 0x79) != 0;
     }
     if (on) {
-        if ((*(u64 *)&obj->flags & 0x82) != 0x82) {
+        if ((obj->flags & 0x82) != 0x82) {
             obj->flags |= 0x80;
         }
     } else {
-        if ((*(u64 *)&obj->flags & 0x82) == 0x82) {
+        if ((obj->flags & 0x82) == 0x82) {
             obj->flags &= ~0x80;
         }
     }

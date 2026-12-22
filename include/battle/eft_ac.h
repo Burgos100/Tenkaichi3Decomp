@@ -63,12 +63,11 @@ typedef struct EftAcXyzf {
 } EftAcXyzf;
 
 typedef struct EftAcRgbaq {
-    u8 r, g, b, a;
-    f32 q;
+    GS_RGBAQ_FIELDS;
 } EftAcRgbaq;
 
 typedef struct EftAcSt {
-    f32 s, t;
+    GS_ST_FIELDS;
 } EftAcSt;
 
 typedef struct EftAcQuadPkt {

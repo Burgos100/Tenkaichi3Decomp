@@ -1,0 +1,53 @@
+/*
+ * Vertex program 0 of the game and its relatives (1, 2a / 2b, 7, 8): the fighters and what moves with a bone.
+ * PC: port/src/gs/shaders/vu0.vert, whose layers are chosen here by constants:
+ *
+ *   layer (gs_vu1.c)             stsel.xyz      mode.xyz   flatcol            vertcol (1 = 1 / 128)
+ *   0  model, colour 22          1, 0, 0        0, 0, 0    vu[22] / 128       0
+ *   1  toon ramp, colour 23      0, .5, 0       1, 0, 0    vu[23] / 128       0
+ *   2  flat shadow (2a / 2b)     1, 0, 0        0, 2, 1    vu[22] / 128       0
+ *   3  stage objects (8)         1, 0, 0        0, 0, 0    0                  1, 1, 1, 1
+ *   4  debris (7)                1, 0, 0        0, 0, 0    0, 0, 0, vu[22].w  1, 1, 1, 0
+ *   5  second texture (1)        0, .5, .5      0, 0, 0    vu[23] / 128       0
+ *
+ * Layer 4's vertices have a flag where the others have the bone's weight: whoever copies them writes 1.0 there.
+ * Layer 6 (the rim light of a PC mod) is not here.
+ */
+#include "scene.cgh"
+uniform float4 mode : C30; /* x: the normal turned by the bones; y, z: 2, 1 for the shadow camera (below) */
+
+float4 bone(int m, float3 v)
+{
+    return vu[m] * v.x + vu[m + 1] * v.y + vu[m + 2] * v.z;
+}
+
+void main(float4 in_pos : POSITION,  /* xyz, weight of bone A */
+          float4 in_nrm : NORMAL,    /* normal, or colour 0..255 */
+          float2 in_st : TEXCOORD0,
+          out float4 out_pos : POSITION,
+          out float4 out_stq : TEXCOORD0,
+          out float4 out_col : TEXCOORD1,
+          out float4 out_func : TEXCOORD2)
+{
+    float3 a = (bone(0, in_pos.xyz - vu[8].xyz) + vu[3]).xyz;
+    float3 b = (bone(4, in_pos.xyz - vu[9].xyz) + vu[7]).xyz;
+    float3 p = b + (a - b) * in_pos.w;
+    float4 s = bone(14, p) + vu[17];
+    float3 n, na, nb;
+    float2 m;
+
+    /* the shadow camera (programs 2a / 2b) has a constant NEGATIVE w: the same point with w > 0 */
+    s = s - s * (s.w < 0.0 ? 1.0 : 0.0) * mode.y;
+    out_pos = clip_position(s);
+    /* and a depth that is not kept in range: every triangle is kept */
+    out_pos.z += (min(max(out_pos.z, 0.0), out_pos.w) - out_pos.z) * mode.z;
+
+    na = bone(0, in_nrm.xyz).xyz;
+    nb = bone(4, in_nrm.xyz).xyz;
+    n = nb + (na - nb) * in_pos.w;
+    n = in_nrm.xyz + (n - in_nrm.xyz) * mode.x;
+    m = (bone(10, n) + vu[13]).xy; /* the light, or program 1's camera-aligned frame */
+    out_stq = float4(in_st * stsel.x + (m + 1.0) * stsel.yz, 1.0, stsel.w);
+    out_col = vertex_colour(in_nrm);
+    out_func = texfunc;
+}

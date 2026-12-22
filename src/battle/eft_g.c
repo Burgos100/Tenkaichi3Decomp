@@ -167,10 +167,8 @@ typedef struct EftGsXyzf {
 } EftGsXyzf;
 
 typedef struct EftGsVtx {
-    /* 0x00 */ u8 rgba[4];
-    /* 0x04 */ f32 q;
-    /* 0x08 */ f32 s;
-    /* 0x0C */ f32 t;
+    /* 0x00 */ GS_RGBAQ_ARRAY;
+    /* 0x08 */ GS_ST_FIELDS;
     /* 0x10 */ EftGsXyzf xyz;
 } EftGsVtx; /* 0x18: RGBAQ, ST, XYZF2 */
 
@@ -198,11 +196,9 @@ typedef struct EftStripPkt {
     /* 0x18 */ u64 gif1;
     /* 0x20 */ u64 prim;
     /* 0x28 */ u64 tex0;
-    /* 0x30 */ u8 rgba[4];
-    /* 0x34 */ f32 q;
+    /* 0x30 */ GS_RGBAQ_ARRAY;
     /* 0x38 */ struct {
-        f32 s;
-        f32 t;
+        GS_ST_FIELDS;
         EftGsXyzf xyz;
     } v[4];
     /* 0x78 */ u64 pad;
@@ -217,8 +213,7 @@ typedef struct EftLinePkt {
     /* 0x10 */ u64 gif0;
     /* 0x18 */ u64 gif1;
     /* 0x20 */ u64 prim;
-    /* 0x28 */ u8 rgba[4];
-    /* 0x2C */ f32 q;
+    /* 0x28 */ GS_RGBAQ_ARRAY;
     /* 0x30 */ EftGsXyzf xyz[2];
 } EftLinePkt; /* 0x40 */
 
@@ -412,20 +407,20 @@ void EftUtil_DrawTri(EftScrXyz *xyz0, EftScrXyz *xyz1, EftScrXyz *xyz2, f32 *col
     p->gif1 = gif1;
     p->next = 0;
     p->pad = 0;
-    p->v[0].rgba[0] = (u32)col0[0];
-    p->v[0].rgba[1] = (u32)col0[1];
-    p->v[0].rgba[2] = (u32)col0[2];
-    p->v[0].rgba[3] = (u32)col0[3];
+    p->v[0].rgba[GS_R] = (u32)col0[0];
+    p->v[0].rgba[GS_G] = (u32)col0[1];
+    p->v[0].rgba[GS_B] = (u32)col0[2];
+    p->v[0].rgba[GS_A] = (u32)col0[3];
     p->v[0].q = st0[2];
-    p->v[1].rgba[0] = (u32)col1[0];
-    p->v[1].rgba[1] = (u32)col1[1];
-    p->v[1].rgba[2] = (u32)col1[2];
-    p->v[1].rgba[3] = (u32)col1[3];
+    p->v[1].rgba[GS_R] = (u32)col1[0];
+    p->v[1].rgba[GS_G] = (u32)col1[1];
+    p->v[1].rgba[GS_B] = (u32)col1[2];
+    p->v[1].rgba[GS_A] = (u32)col1[3];
     p->v[1].q = st1[2];
-    p->v[2].rgba[0] = (u32)col2[0];
-    p->v[2].rgba[1] = (u32)col2[1];
-    p->v[2].rgba[2] = (u32)col2[2];
-    p->v[2].rgba[3] = (u32)col2[3];
+    p->v[2].rgba[GS_R] = (u32)col2[0];
+    p->v[2].rgba[GS_G] = (u32)col2[1];
+    p->v[2].rgba[GS_B] = (u32)col2[2];
+    p->v[2].rgba[GS_A] = (u32)col2[3];
     p->v[2].q = st2[2];
     p->tex0 = tex0;
     p->v[0].s = st0[0];
@@ -523,10 +518,10 @@ converted to float through a spilled variable, and pointer variables assigned tw
         p->gif0 = 0xC400000000008001; \
         p->vif1 = (vifv); \
         p->prim = 0x54; \
-        p->rgba[0] = (u32)(col); \
-        p->rgba[1] = (u32)(col); \
-        p->rgba[2] = (u32)(col); \
-        p->rgba[3] = (bolt->life << 7) / bolt->lifeMax; \
+        p->rgba[GS_R] = (u32)(col); \
+        p->rgba[GS_G] = (u32)(col); \
+        p->rgba[GS_B] = (u32)(col); \
+        p->rgba[GS_A] = (bolt->life << 7) / bolt->lifeMax; \
         p->q = 1.0f; \
         p->v[0].xyz.x =  (a)->x; \
         p->v[0].xyz.y =  (a)->y; \
@@ -736,12 +731,12 @@ void EftStorm_DrawRainLines(EftStormDrop *drop, s32 count, Vec4 *streak) {
         p->vif1 = 0x50000003;
         p->gif0 = 0x4400000000008001;
         p->gif1 = 0x4410;
-        p->rgba[3] = 0x20;
+        p->rgba[GS_A] = 0x20;
         p->q = 1.0f;
         p->next = 0;
-        p->rgba[0] = 0x60;
-        p->rgba[1] = 0x60;
-        p->rgba[2] = 0x60;
+        p->rgba[GS_R] = 0x60;
+        p->rgba[GS_G] = 0x60;
+        p->rgba[GS_B] = 0x60;
         p->xyz[0].x = xyz[0].x;
         p->xyz[0].y = xyz[0].y;
         p->xyz[0].z = xyz[0].z;

@@ -37,7 +37,6 @@ extern int Port_MenuPart(int part);
 #endif
 #if defined(PORT_PS3)
 #include "sys/gfxm_b_b.h"
-#include "../../port/src/port_addr.h"
 #endif
 
 #if defined(PORT_PS3)
@@ -868,18 +867,18 @@ u64 FlashDraw_UploadTex(FlashTex *tex, s32 index, s32 tbp) {
     pkt[9] = (u32)(bitblt >> 32);
     Dma_AddData(pkt, sizeof(pkt));
 #if defined(PORT_PS3)
-    Dma_AddRefLe(Port_Ptr(pix->pix), pix->pixSize);
+    Dma_AddRefLe(pix->pix, pix->pixSize);
 #else
-    Dma_AddRef(Port_Ptr(pix->pix), pix->pixSize);
+    Dma_AddRef(pix->pix, pix->pixSize);
 #endif
     bitblt = (cbp << 32) | ((u64)clut->clutBlt << 48);
     pkt[8] = (u32)bitblt;
     pkt[9] = (u32)(bitblt >> 32);
     Dma_AddData(pkt, sizeof(pkt));
 #if defined(PORT_PS3)
-    Dma_AddRefLe(Port_Ptr(clut->clut), clut->clutSize);
+    Dma_AddRefLe(clut->clut, clut->clutSize);
 #else
-    Dma_AddRef(Port_Ptr(clut->clut), clut->clutSize);
+    Dma_AddRef(clut->clut, clut->clutSize);
 #endif
     tex0 = pix->tex0;
     tex0 |= cbp << 37;

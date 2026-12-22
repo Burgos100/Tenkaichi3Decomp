@@ -97,6 +97,7 @@ typedef struct Hud {
             u32 showNotice : 1;
             u32 showCombo : 1;
             u32 showPrompt : 1;
+            u32 rest : 27; /* makes the setters write the whole word, whatever the byte order */
         };
     };
     /* 0x34 */ s32 replayMode;   /* 0, 1, 2: how a replay shows the HUD (Hud_Draw) */

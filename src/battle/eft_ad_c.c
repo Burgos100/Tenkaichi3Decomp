@@ -46,10 +46,9 @@ typedef struct EftSprPkt {
     /* 0x18 */ u64 regs;       /* PRIM, TEX0_1 (TEX0_2 with ctx), RGBAQ, 4 x (ST, XYZF2), NOP */
     /* 0x20 */ u64 prim;       /* 0x54 (textured blended triangle strip) | ctx << 9 */
     /* 0x28 */ u64 tex0;
-    /* 0x30 */ u8 r, g, b, a;
-    /* 0x34 */ f32 q;          /* 1.0 */
+    /* 0x30 */ GS_RGBAQ_FIELDS;
     /* 0x38 */ struct {
-        f32 s, t;
+        GS_ST_FIELDS;
         EftAdCXyzf xyz;
     } v[4];
     /* 0x78 */ u64 nop;

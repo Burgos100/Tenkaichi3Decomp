@@ -39,8 +39,7 @@ typedef struct TexEntry {
     /* 0x24 */ s32 cbpOfs;
     /* 0x28 */ u8 unk28[8];
     /* 0x30 */ u64 tex0;     /* TEX0 without the block pointers */
-#if defined(PORT_PS3)
-    /* 32-bit game address, decoded with Port_Ptr before DMA. */
+#if defined(PORT_PS3) && defined(__LP64__) /* the port's own files: their pointers take 8 bytes, the game's 4 */
     /* 0x38 */ u32 pix;
     /* 0x3C */ u32 clut;
 #else
