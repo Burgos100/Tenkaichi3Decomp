@@ -53,8 +53,8 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | 0.1 | Compilación en Docker por carpeta y prueba desatendida (`port/ps3/dev/`) | principal | — | Compila y ejecuta con un comando cada una | hecha |
 | 0.2 | Punto único de conversión y `le_check` | principal | — | Enlazado; el juego llama a `Port_FileToNative` | hecha |
 | 0.3 | **PC de referencia** sin ventana en Docker: misma pelea de demostración, volcado de estado por tick | `ps3-referencia` | — | Dos ejecuciones dan el mismo volcado en los ticks 1, 60 y 300 | hecha |
-| 0.5 | Reparar el build de PC de la rama actual (7 archivos no compilan desde el fork) | `ps3-referencia` | 0.3 | `BT3_REF=HEAD` da el mismo estado que `48d66c1` en los ticks 1, 60 y 300 | en curso |
-| 0.4 | Volcado equivalente en PS3 y comparador que tenga en cuenta el orden de bytes | `ps3-referencia` | 0.3, 1.7 | Lista las variables distintas por nombre | lista |
+| 0.5 | Reparar el build de PC de la rama actual (7 archivos no compilan desde el fork) | `ps3-referencia` | 0.3 | `BT3_REF=HEAD` da el mismo estado que `48d66c1` en los ticks 1, 60 y 300 | hecha |
+| 0.4 | Volcado equivalente en PS3 y comparador que tenga en cuenta el orden de bytes | `ps3-referencia` | 0.3, 1.7 | Lista las variables distintas por nombre | en curso |
 
 ### Fase 1 — Cargar una pelea (sin exigir imagen)
 
