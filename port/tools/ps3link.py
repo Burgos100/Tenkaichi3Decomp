@@ -17,7 +17,7 @@ LIBS = ["-Wl,--start-group", "-llv2", "-lio", "-lsysutil", "-lrt", "-lsysfs", "-
 
 
 def objects(include_stubs=False):
-    keep = {"ps3time.o", "ps3pad.o", "main_ps3.o", "plat_stub.o", "plat_libm.o", "ps3softint.o", "ps3video.o", "ps3memory.o", "ps3sync.o", "ps3compat.o", "ps3audio.o", "gs_rsx2d.o",
+    keep = {"ps3time.o", "ps3pad.o", "main_ps3.o", "plat_stub.o", "plat_libm.o", "ps3softint.o", "ps3video.o", "ps3memory.o", "ps3sync.o", "ps3compat.o", "ps3audio.o", "gs_rsx2d.o", "gs_rsx3d.o",
             "le.o", "le_snd.o", "le_chara.o", "le_stage.o", "le_battle.o"}
     hal = [obj for obj in sorted(HAL.glob("*.o")) if obj.name in keep]
     extra = [STUB_OBJ] if include_stubs and STUB_OBJ.exists() else []

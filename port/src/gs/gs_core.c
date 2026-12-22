@@ -6220,6 +6220,10 @@ static void chain_end(void) {
             Port_Ps3VideoPresent(frame32, 512, 448);
             sProfPresentNs = now_ns() - st0;
         }
+        if (finished) {
+            extern int Gs_Rsx3dNext(void); /* port/ps3/gs_rsx3d.c */
+            sGpu = Gs_Rsx3dNext();
+        }
     }
 #endif
 #if defined(PORT_PS3)

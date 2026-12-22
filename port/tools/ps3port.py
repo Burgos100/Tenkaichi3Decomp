@@ -63,7 +63,7 @@ def main(argv):
             # the soft-compiled file calls the integer-ABI wrappers in plat_libm.o (its own float unit)
             extra = ["-include", "vu0_names.h", "-DREF_VU0_EXTERN_ARITH", "-include", "port_libm.h"]
         o, err = ps3.compile_one(f, route="newlib" if f.parent.name == "newlib_libm" else "port", extra_cpp=extra,
-                                 hard_float=(f.name in ("gs_core.c",)),
+                                 hard_float=(f.name in ("gs_core.c", "gs_vu1.c")),
                                  altivec=(f.name in ("gs_core.c",)))
         if err:
             print("FAILED", f.name, err[:400])

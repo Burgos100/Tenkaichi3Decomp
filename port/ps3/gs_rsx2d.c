@@ -236,7 +236,7 @@ static uint32_t texture_remap(void) {
            (GCM_TEXTURE_REMAP_COLOR_A << GCM_TEXTURE_REMAP_COLOR_A_SHIFT);
 }
 
-static void texture_desc(gcmTexture *t, uint32_t offset, uint16_t w, uint16_t h, uint8_t format) {
+void Rsx_TextureDesc(gcmTexture *t, uint32_t offset, uint16_t w, uint16_t h, uint8_t format) {
     memset(t, 0, sizeof(*t));
     t->format = (uint8_t)(format | GCM_TEXTURE_FORMAT_LIN);
     t->mipmap = 1; /* the register counts levels; one level is a non-mipmapped texture */
@@ -810,7 +810,7 @@ expand:
     if (atlas) {
         slot->tex = sAtlasTex[page];
     } else {
-        texture_desc(&slot->tex, sTexPoolOff + at, (uint16_t)src->width, (uint16_t)src->height,
+        Rsx_TextureDesc(&slot->tex, sTexPoolOff + at, (uint16_t)src->width, (uint16_t)src->height,
                      GCM_TEXTURE_FORMAT_A8R8G8B8);
     }
     last = slot; last_serial = src->serial; last_content = content; last_pal_gen = src->pal_gen;
@@ -1720,11 +1720,11 @@ static int rsx2d_init(void) {
         wp[(RSX2D_WHITE_Y + 1u) * RSX2D_ATLAS_W + RSX2D_WHITE_X + 1u] = 0xFFFFFFFFu;
     }
 
-    texture_desc(&sWhiteTex, sWhiteOff, 1, 1, GCM_TEXTURE_FORMAT_A8R8G8B8);
-    texture_desc(&sCheckTex, sCheckOff, 64, 64, GCM_TEXTURE_FORMAT_A8R8G8B8);
-    texture_desc(&sTargetTex, sTargetOff, RSX2D_W, RSX2D_TARGET_H, GCM_TEXTURE_FORMAT_A8R8G8B8);
+    Rsx_TextureDesc(&sWhiteTex, sWhiteOff, 1, 1, GCM_TEXTURE_FORMAT_A8R8G8B8);
+    Rsx_TextureDesc(&sCheckTex, sCheckOff, 64, 64, GCM_TEXTURE_FORMAT_A8R8G8B8);
+    Rsx_TextureDesc(&sTargetTex, sTargetOff, RSX2D_W, RSX2D_TARGET_H, GCM_TEXTURE_FORMAT_A8R8G8B8);
     for (i = 0; i < RSX2D_ATLAS_PAGES; i++) {
-        texture_desc(&sAtlasTex[i], sTexPoolOff + i * RSX2D_ATLAS_BYTES,
+        Rsx_TextureDesc(&sAtlasTex[i], sTexPoolOff + i * RSX2D_ATLAS_BYTES,
                      RSX2D_ATLAS_W, RSX2D_ATLAS_H, GCM_TEXTURE_FORMAT_A8R8G8B8);
     }
 
