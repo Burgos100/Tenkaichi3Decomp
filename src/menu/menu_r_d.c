@@ -107,6 +107,7 @@ void SimTop_Init(s32 section) {
     gSimTop->tex[39] = MTEX(res, 29);
 
     gSimTop->faces = (u32 *)MPACK_AT(gSimTop->res, 7);
+    MPACK_SWAP_PACK(gSimTop->faces);
     for (i = 0; i < SIMTOP_FACE_NUM; i++) {
         res = (MTexRes *)MPACK_AT(gSimTop->faces, i + 1);
         Res_RelocateOffsets(&res, res, res);

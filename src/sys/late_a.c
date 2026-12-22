@@ -600,6 +600,12 @@ void Shen_Init(ShenWork *work, s32 section) {
     }
 
     Shen_DebugFile("host:data/test/shenron/shenron_list_PS2_.dat");
+#if defined(PORT_PS3)
+    {
+        extern void File_SwapRecords(void *pack, u32 section, const char *layout);
+        File_SwapRecords(work->res, 2, "4");
+    }
+#endif
     Shen_BuildList(work, PACK_AT_BE(work->res, 2));
     gSaveData->unlockFlags &= ~0x7F;
 }

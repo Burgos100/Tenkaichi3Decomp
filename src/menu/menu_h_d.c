@@ -715,6 +715,9 @@ void Train_Init(s32 section) {
         TextBox_SetUnkC(&gTrain->box[i], 0xA, 4);
     }
     gTrain->pageText = Train_Section(17, TR_HOST "font_BattleTutorial_JP_PS2_.dat");
+    MPACK_SWAP(gTrain->res, 22, "211441111");
+    MPACK_SWAP(gTrain->res, 24, "4");
+    MPACK_SWAP(gTrain->res, 26, "4");
     gTrain->tbl.lessons = (TrainLesson *)Train_Section(22, TR_HOST "ut_normal_index_data_PS2_.dat");
     gTrain->tbl.skip = (s32 *)(Train_Section(24, TR_HOST "tu_noraml_botu_PS2_.dat") + 0x10);
     gTrain->tbl.skipNum = *(u32 *)Train_Section(24, TR_HOST "tu_noraml_botu_PS2_.dat");

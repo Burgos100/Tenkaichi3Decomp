@@ -138,6 +138,7 @@ void TourMenu_Init(s32 section) {
     gTourMenu->subtitles = MPACK_AT(gTourMenu->res, 23);
     MsgWin_Init(MPACK_AT(gTourMenu->res, 20), gTourMenu->msgText, 0, 0);
     MsgWin_Open();
+    MPACK_SWAP(gTourMenu->res, 27, "4");
     gTourMenu->info = (TourInfo *)MPACK_AT(gTourMenu->res, 27);
     gTourMenu->voiceLine = -1;
     StreamSe_PlayDefault(0, 0x10BDF);

@@ -108,6 +108,10 @@ void CharRef_Init(s32 section) {
     /* One variable carries every table pointer: with the pointers stored directly the four additions come out
        as `addu v1,v1,v0` instead of `addu v0,v1,v0`, and the store to `total` has to sit between the last
        computation and its store. */
+    MPACK_SWAP(gCharRef->res, 17, "4");
+    MPACK_SWAP(gCharRef->res, 26, "4");
+    MPACK_SWAP(gCharRef->res, 27, "4");
+    MPACK_SWAP(gCharRef->res, 28, "4");
     table = (s32 *)MPACK_AT(gCharRef->res, 26);
     gCharRef->commentTbl = table;
     table = (s32 *)MPACK_AT(gCharRef->res, 28);
@@ -837,7 +841,13 @@ void CharRef_MeasureText(void) {
     for (i = 0; i < gCharRef->cursor; i++) {
         e = e->next;
     }
+#if defined(PORT_PS3)
+    /* (the offsets of a text pack stay as they are on the disc) */
+    gCharRef->textHeight = Font_GetHeight((u16 *)((u8 *)gCharRef->text[3] +
+                                                  (Port_ReadLe32((u32 *)gCharRef->text[3] + e->chara * 2 + 2) & ~3u))) + 4;
+#else
     gCharRef->textHeight = Font_GetHeight((u16 *)MPACK_AT(gCharRef->text[3], e->chara * 2 + 2)) + 4;
+#endif
 }
 
 /* One step of the large picture's background loader (the same machine as ModeMenu_UpdateImage). */

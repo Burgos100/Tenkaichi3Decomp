@@ -52,6 +52,7 @@ void PassWin_Init(u32 *pack) {
 
     gPassWin = Heap_Alloc(sizeof(PassWin), 0x20, 0, 2);
     memset(gPassWin, 0, sizeof(PassWin));
+    MPACK_SWAP_PACK(pack);
     res = (MTexRes *)PassWin_Section(pack, 2, PASSWIN_HOST "PWD_password_Wii_.dbt");
     Res_RelocateOffsets(&res, res, res);
     gPassWin->tex[0] = MTEX(res, 0);

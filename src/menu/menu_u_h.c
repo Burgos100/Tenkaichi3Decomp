@@ -666,10 +666,12 @@ void EvoZ_Load(UEvoZ *ez, s32 section) {
     ez->text[1] = MPACK_AT(ez->res, 35);
     ez->text[2] = MPACK_AT(ez->res, 37);
     ez->chipPack = (u32 *)MPACK_AT(ez->res, 36);
+    MPACK_SWAP_PACK(ez->chipPack);
     for (i = 0; i < 165; i++) {
         res = (MTexRes *)MPACK_AT(ez->chipPack, i + 1);
         Res_RelocateOffsets(&res, res, res);
     }
+    MPACK_SWAP(ez->res, 33, "4");
     ez->grid = ((UChrGridList *)MPACK_AT(ez->res, 33))->cell;
     ez->gridCount = ez->res[ez->res[33] >> 2];
 }

@@ -1108,6 +1108,7 @@ void DcList_Init(DcList *list) {
     Dialog_Init(DcList_Section(list, 12, DCLIST_HOST "if_system_window_JP_PS2_.pak"), list->dialogMsg, 0);
     PassWin_Init(DcList_Section(list, 10, DCLIST_HOST "dc_password_window_JP_PS2_.pak"));
     ItemHelp_Init(DcList_Section(list, 16, DCLIST_HOST "ez_item_details_JP_PS2_.pak"));
+    MPACK_SWAP(list->res, 15, MITEM_LAYOUT);
     list->itemTbl = (ZItemEntry *)DcList_Section(list, 15, DCLIST_HOST "zitem_parameter_PS2_.dat");
     list->subtitles = DcList_Section(list, 14, DCLIST_HOST "dcenter_lips_PS2_.pak");
 }

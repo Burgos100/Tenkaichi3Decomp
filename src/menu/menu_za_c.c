@@ -23,6 +23,10 @@ static inline void *PassChk_Section(u32 *pack, s32 n, const char *host) {
 void PassChk_Init(u32 *pack) {
     gPassChk = Heap_Alloc(sizeof(PassChk), 0x20, 0, 2);
     memset(gPassChk, 0, sizeof(PassChk));
+    MPACK_SWAP_PACK(pack);
+    MPACK_SWAP(pack, 1, "4");
+    MPACK_SWAP(pack, 3, "4");
+    MPACK_SWAP(pack, 5, "2");
     gPassChk->oldChara = PassChk_Section(pack, 1, PASSCHK_HOST "password_chara_ID_Neo_PS2_.dat");
     gPassChk->oldItem = PassChk_Section(pack, 2, PASSCHK_HOST "password_chara_item_Neo_PS2_.dat");
     gPassChk->preset = PassChk_Section(pack, 3, PASSCHK_HOST "password_Item_toZs3_PS2_.dat");

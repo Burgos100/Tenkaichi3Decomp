@@ -100,6 +100,7 @@ void SurvResult_Init(s32 section) {
     TextBox_Init(&gSurvResult->itemBox, gSurvResult->itemText, 0);
     TextBox_SetUnk50(&gSurvResult->itemBox, 0);
     TextBox_SetLineOffsets(&gSurvResult->itemBox, 0xC, 0, 0, 0, 0);
+    MPACK_SWAP(gSurvResult->res, 13, "4");
     gSurvResult->price = MPACK_AT(gSurvResult->res, 13);
     gSurvResult->voiceLine = -1;
     gSurvResult->page = 0;
