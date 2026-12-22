@@ -80,7 +80,11 @@ typedef struct Voice {
 
 /* Beside the sound chip's memory: room for the clip banks this copy plays in the place of the game's (voice_own_bank). */
 #define OWN_SLOT 0x100000 /* a megabyte each; the largest voice bank file of the disc has 591,104 bytes */
+#if defined(PORT_PS3)
+#define SPU_TOTAL SPU_SIZE /* (no online play, no second voice set) */
+#else
 #define SPU_TOTAL (SPU_SIZE + 8 * OWN_SLOT)
+#endif
 static uint8_t sSpu[SPU_TOTAL];
 static uint8_t *sOwnTables[8]; /* the two tables of such a bank (one allocation) */
 static Bank sBanks[8];
@@ -92,6 +96,15 @@ extern SDL_AudioDeviceID Port_AudioDevice(void); /* snd_adx.c */
 
 static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint32_t le16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
+
+/* The bank tables and the command queue as the game holds them: the PS3's are in its own order (port/ps3/le). */
+#if defined(PORT_PS3)
+static uint32_t own32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static uint32_t own16(const uint8_t *p) { return (uint32_t)p[0] << 8 | p[1]; }
+#else
+#define own32 le32
+#define own16 le16
+#endif
 
 /* The chunk "SCEI<name>" inside a table (searched over at most `limit` bytes). */
 static const uint8_t *chunk(const uint8_t *p, const char *name, uint32_t limit) {
@@ -115,21 +128,21 @@ static int lookup(const Bank *b, int id, uint32_t *start, uint32_t *rate) {
         return 0;
     }
     if (sesq != NULL) {
-        const uint8_t *seq = sesq + le32(sesq + 0x34 + 4 * (uint32_t)id);
+        const uint8_t *seq = sesq + own32(sesq + 0x34 + 4 * (uint32_t)id);
         if (seq[0x11] == 0x90) { /* note on: 90, 00, timbre, velocity */
             timbre = seq[0x13];
         }
     }
     vag = timbre;
     if (setb != NULL && timbre <= setb[0x22]) {
-        vag = le16(setb + 0x24 + timbre * setb[0x20]);
+        vag = own16(setb + 0x24 + timbre * setb[0x20]);
     }
-    if (vag > le32(vagi + 0x0C)) {
+    if (vag > own32(vagi + 0x0C)) {
         return 0;
     }
-    o = le32(vagi + 0x10 + 4 * vag);
-    *start = b->spu + le32(vagi + o);
-    *rate = le16(vagi + o + 4);
+    o = own32(vagi + 0x10 + 4 * vag);
+    *start = b->spu + own32(vagi + o);
+    *rate = own16(vagi + o + 4);
     return *start + 16 <= SPU_TOTAL && *rate != 0;
 }
 
@@ -589,6 +602,9 @@ static int sd_remote(int block, int cmd, int core, int mode, void *iopAddr, uint
 int func_002967C0(int block, int cmd, int core, int mode, void *iopAddr, uint32_t spuAddr, uint32_t size) {
 #endif
     (void)block; (void)core; (void)mode;
+#if defined(PORT_PS3)
+    iopAddr = Port_Ptr((uint32_t)(uintptr_t)iopAddr); /* a game address: the caller's pointers are 4 bytes */
+#endif
     if (cmd == 0x80D0) {
         if (iopAddr != NULL && spuAddr < SPU_SIZE && size <= SPU_SIZE - spuAddr) {
             if (sStream != NULL) { SDL_LockAudioStream(sStream); }
@@ -652,15 +668,15 @@ int sceSifCallRpc(void *client, int fno, int mode, void *send, int sendSize, voi
     case 0xA: stop(w[0], -1, -1); break; /* STOP_BANK */
     case 0xD: { /* QUEUE: count, then 12-byte commands { type, loop, u16 handle, bank, id, volume, pan, s32 pitch } */
         const uint8_t *q = send;
-        uint32_t count = le32(q);
+        uint32_t count = own32(q);
         for (i = 0; ready && i < (int)count && i < 32; i++) {
             const uint8_t *c = q + 4 + i * 12;
             if (c[0] == 0) {
-                play(c[4], c[5], c[6], c[7], (int32_t)le32(c + 8), (int)le16(c + 2));
+                play(c[4], c[5], c[6], c[7], (int32_t)own32(c + 8), (int)own16(c + 2));
             } else if (c[0] == 1) {
                 stop(c[4], c[5], -1);
             } else if (c[0] == 2) {
-                stop(0, -1, (int)le16(c + 2));
+                stop(0, -1, (int)own16(c + 2));
             }
         }
         break;

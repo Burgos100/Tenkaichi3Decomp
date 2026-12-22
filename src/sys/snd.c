@@ -282,11 +282,7 @@ s32 Snd_SpuTransferWait(void) {
 
 /* Polls the SPU upload: sceSdRemote(1, rSdVoiceTransStatus, core 1, check); 1 = finished. */
 s32 Snd_SpuTransferCheck(void) {
-#if defined(PORT_PS3)
-    return 1; /* no sound chip: a transfer is over at once */
-#else
     return func_002967C0(1, 0x80F0, 1, 0);
-#endif
 }
 
 /* RPC 0xE (no arguments). No callers reach it. */
@@ -429,32 +425,6 @@ void Snd_SendBank(SndBank *bank, s32 sync) {
 
 /* Allocates the manager and the IOP staging buffer, starts libsdr and the RPC link, sets full volume. */
 void Snd_Init(void) {
-#if defined(PORT_PS3)
-    /* The menu still loads sound banks (Snd_LoadBankFile) even though this backend only plays placeholder
-       audio, so the bank manager's bookkeeping must exist: the SPU address heap, the IOP staging buffer and
-       the RPC reply block. Without them SpuHeap_Alloc walks an empty table into NULL. */
-    gSndMgr = Heap_Alloc(sizeof(SndMgr), 0x20, 0, 2);
-    if (gSndMgr != NULL) {
-        memset(gSndMgr, 0, sizeof(SndMgr));
-        gSndMgr->iopBuf = IopHeap_Alloc(0xA4800);
-    }
-    SpuHeap_Init();
-    gSndRpc = Heap_Alloc(sizeof(SndRpc), 0x20, 0, 2);
-    if (gSndRpc != NULL) {
-        memset(gSndRpc, 0, sizeof(SndRpc));
-    }
-#if defined(PORT_PS3)
-    {
-        extern void Port_StageTracePtr(const char *what, const void *ptr);
-        Port_StageTracePtr("Snd_Init: gSndMgr", gSndMgr);
-        Port_StageTracePtr("Snd_Init: iopBuf", gSndMgr != NULL ? gSndMgr->iopBuf : NULL);
-        Port_StageTracePtr("Snd_Init: gSndRpc", gSndRpc);
-    }
-#endif
-    extern int Port_AudioInit(void);
-    Port_AudioInit();
-    return;
-#else
     gSndMgr = Heap_Alloc(sizeof(SndMgr), 0x20, 0, 2);
     memset(gSndMgr, 0, sizeof(SndMgr));
     gSndMgr->iopBuf = IopHeap_Alloc(0xA4800);
@@ -463,7 +433,6 @@ void Snd_Init(void) {
     func_00296B48(5);
     Snd_RpcInit();
     Snd_SetMasterVolume(0x7F);
-#endif
 }
 
 /* Shuts the driver down and frees everything. No callers. (The loop unloads only empty slots, i.e. nothing.) */
@@ -666,12 +635,6 @@ s32 Snd_PlaySe(u32 mask, s32 id) {
 /* Plays sample `id` of a bank: volume 0..0x7F (before the bank and option scaling), pan -0x40..0x3F, pitch in 1/64 octave.
    Returns the voice handle, or -1 when the bank is missing, still uploading or muted, or the queue is full. */
 s32 Snd_PlaySeEx(u32 mask, s32 id, s32 volume, s32 pan, s32 pitch) {
-#if defined(PORT_PS3)
-    (void)mask; (void)volume; (void)pan; (void)pitch;
-    extern void Port_AudioPlayBeep(int id);
-    Port_AudioPlayBeep(id);
-    return 0;
-#else
     s32 idx = Snd_BankIndex(mask);
     s32 side;
 
@@ -703,8 +666,6 @@ play:
     }
 #endif
     return Snd_QueuePlay(mask, id, volume, pan, pitch, Snd_IsLoopSe(mask, id));
-
-#endif
 }
 
 /* Stops every voice playing sample `id` of a loaded bank. No callers. */
