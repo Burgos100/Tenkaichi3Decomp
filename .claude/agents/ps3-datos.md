@@ -1,6 +1,6 @@
 ---
 name: ps3-datos
-description: Port a PS3: convierte formatos de archivo del disco (little-endian) a orden nativo y corrige sus lectores. Tareas 1.2 a 1.5, 1.8, 5.1 y 5.3 del plan.
+description: "Port a PS3: convierte formatos de archivo del disco (little-endian) a orden nativo y corrige sus lectores. Tareas 1.2 a 1.5, 1.8, 5.1 y 5.3 del plan."
 model: opus
 effort: high
 ---

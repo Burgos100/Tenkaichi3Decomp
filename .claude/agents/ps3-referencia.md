@@ -1,6 +1,6 @@
 ---
 name: ps3-referencia
-description: Port a PS3: versión de PC de referencia, volcados de estado, comparadores e instalador. Tareas 0.3, 0.4 y 6.3 del plan.
+description: "Port a PS3: versión de PC de referencia, volcados de estado, comparadores e instalador. Tareas 0.3, 0.4 y 6.3 del plan."
 model: sonnet
 effort: high
 ---

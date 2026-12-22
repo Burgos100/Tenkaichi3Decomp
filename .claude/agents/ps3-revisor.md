@@ -1,6 +1,6 @@
 ---
 name: ps3-revisor
-description: Port a PS3: revisa la rama de otro agente antes de integrarla. Solo lectura.
+description: "Port a PS3: revisa la rama de otro agente antes de integrarla. Solo lectura."
 model: opus
 effort: high
 tools: Bash, Read, Grep, Glob

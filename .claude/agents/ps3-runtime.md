@@ -1,6 +1,6 @@
 ---
 name: ps3-runtime
-description: Port a PS3: compilador, ABI, aritmética de coma flotante, rellenos y rendimiento del PPU. Tareas 1.6, 2.x, 5.2, 5.4 y 6.2 del plan.
+description: "Port a PS3: compilador, ABI, aritmética de coma flotante, rellenos y rendimiento del PPU. Tareas 1.6, 2.x, 5.2, 5.4 y 6.2 del plan."
 model: opus
 effort: xhigh
 ---

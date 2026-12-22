@@ -1,6 +1,6 @@
 ---
 name: ps3-pruebas
-description: Port a PS3: ejecuta una compilación en RPCS3, mira las capturas y registros, y describe qué pasó. No corrige código.
+description: "Port a PS3: ejecuta una compilación en RPCS3, mira las capturas y registros, y describe qué pasó. No corrige código."
 model: sonnet
 effort: low
 tools: Bash, PowerShell, Read, Grep, Glob

@@ -1,6 +1,6 @@
 ---
 name: ps3-render
-description: Port a PS3: renderer 3D sobre RSX, VIF/VU1, shaders Cg y efectos. Tareas 3.x del plan.
+description: "Port a PS3: renderer 3D sobre RSX, VIF/VU1, shaders Cg y efectos. Tareas 3.x del plan."
 model: opus
 effort: xhigh
 ---

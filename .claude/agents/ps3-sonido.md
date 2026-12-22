@@ -1,6 +1,6 @@
 ---
 name: ps3-sonido
-description: Port a PS3: bancos de sonido, efectos ADPCM, música y voces ADX, y vídeos. Tareas 1.1 y 4.x del plan.
+description: "Port a PS3: bancos de sonido, efectos ADPCM, música y voces ADX, y vídeos. Tareas 1.1 y 4.x del plan."
 model: opus
 effort: medium
 ---
