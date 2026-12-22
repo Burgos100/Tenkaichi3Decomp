@@ -517,7 +517,11 @@ typedef struct EftPart9Arg {
     /* 0x20 */ EftXVec dir;
     /* 0x30 */ f32 size;
     /* 0x34 */ f32 life;                        /* seconds */
+#ifdef PORT_PS3
+    /* 0x38 */ s32 objId; /* the caller writes an int (EftArg9): its first byte is the high one here */
+#else
     /* 0x38 */ u8 objId;
+#endif
 } EftPart9Arg;
 
 /* eft_x.c */
