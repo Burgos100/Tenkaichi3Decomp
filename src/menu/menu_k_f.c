@@ -190,10 +190,14 @@ void Bracket_Load(LBracket *b) {
     b->nameText = MPACK_AT(b->res, 21);
     b->formText = MPACK_AT(b->res, 22);
     b->chips = (u32 *)MPACK_AT(b->res, 23);
+    MPACK_SWAP_PACK(b->chips);
     for (i = 0; i < LCHR_CELL_MAX; i++) {
         res = (MTexRes *)MPACK_AT(b->chips, i + 1);
         Res_RelocateOffsets(&res, res, res);
     }
+    MPACK_SWAP(b->res, 24, "4");
+    MPACK_SWAP(b->res, 31, "422222222");
+    MPACK_SWAP(b->res, 41, "4");
     b->grid = (LChrCell *)(MPACK_AT(b->res, 24) + 0x10);
     b->gridCount = b->res[b->res[24] >> 2];
     b->cpu = (LTourCpu *)MPACK_AT(b->res, 31);

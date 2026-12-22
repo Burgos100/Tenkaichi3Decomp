@@ -272,10 +272,12 @@ void EntrySel_Init(s32 section) {
     gEntrySel->nameText = MPACK_AT(gEntrySel->res, 30);
     gEntrySel->formText = MPACK_AT(gEntrySel->res, 31);
     gEntrySel->chips = (u32 *)MPACK_AT(gEntrySel->res, 32);
+    MPACK_SWAP_PACK(gEntrySel->chips);
     for (i = 0; i < ESEL_CELL_MAX; i++) {
         res = (MTexRes *)MPACK_AT(gEntrySel->chips, i + 1);
         Res_RelocateOffsets(&res, res, res);
     }
+    MPACK_SWAP(gEntrySel->res, 29, "4");
     gEntrySel->grid = ((ESelGridList *)MPACK_AT(gEntrySel->res, 29))->cell;
     gEntrySel->gridCount = gEntrySel->res[gEntrySel->res[29] >> 2];
     ChrGrid_Build(&gEntrySel->gridOutCount, gEntrySel->gridBuf, &gEntrySel->gridCount, gEntrySel->grid, NULL, NULL);

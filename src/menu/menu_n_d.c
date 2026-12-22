@@ -122,6 +122,7 @@ void UbResult_Init(s32 section) {
     TextBox_Init(&gUbResult->itemBox, gUbResult->itemText, 0);
     TextBox_SetUnk50(&gUbResult->itemBox, 0);
     TextBox_SetLineOffsets(&gUbResult->itemBox, 12, 0, 0, 0, 0);
+    MPACK_SWAP(gUbResult->res, 13, "4");
     gUbResult->bonusTbl = MPACK_AT(gUbResult->res, 13);
     gUbResult->voiceLine = -1;
     gUbResult->page = 0;

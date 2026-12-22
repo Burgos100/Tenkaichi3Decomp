@@ -1066,6 +1066,8 @@ void DcPass_Init(DcPass *pass, s32 section) {
     MsgWin_Init(DcPass_Section(pass, 6, DP_HOST "if_msg_window_PS2_.pak"), pass->view.msgText, 0, (s32)pass->view.unk17C);
     pass->view.dialogMsg = DcPass_Section(pass, 21, DP_HOST "font_datacenter_JP_PS2_.pak");
     Dialog_Init(DcPass_Section(pass, 7, DP_HOST "if_system_window_JP_PS2_.pak"), pass->view.dialogMsg, 0);
+    MPACK_SWAP(pass->res, 12, MITEM_LAYOUT);
+    MPACK_SWAP(pass->res, 20, "4");
     pass->itemTbl = (ZItemEntry *)DcPass_Section(pass, 12, DP_HOST "zitem_parameter_PS2_.dat");
     PassChk_Init((u32 *)DcPass_Section(pass, 19, DP_HOST "zitem_parameter_PS2_.pak"));
     pass->grid = (DcGridCell *)(DcPass_Section(pass, 20, DP_HOST "character_select_order_PS2_.dat") + 0x10);

@@ -60,6 +60,20 @@ typedef struct MTexRes {
 /* A section of a pack: header word n is a byte offset, rounded down to a multiple of 4. */
 #define MPACK_AT(pack, n) ((u8 *)(pack) + ((((u32 *)(pack))[n] >> 2) << 2))
 
+/* The disc's tables are little-endian: a screen turns those of the pack it has just unpacked into the host's order,
+   once. MPACK_SWAP: section n is a table of records whose fields have the sizes in layout; MPACK_SWAP_PACK: a pack
+   inside a pack. */
+#if defined(PORT_PS3)
+extern void File_SwapRecords(void *pack, u32 section, const char *layout);
+extern void File_ConvertNestedPack(void *pack, u32 maxCount);
+#define MPACK_SWAP(pack, n, layout) File_SwapRecords((pack), (n), (layout))
+#define MPACK_SWAP_PACK(pack) File_ConvertNestedPack((pack), 0x1000)
+#else
+#define MPACK_SWAP(pack, n, layout) ((void)0)
+#define MPACK_SWAP_PACK(pack) ((void)0)
+#endif
+#define MITEM_LAYOUT "1111442222" "44444" /* an entry of the item table (ItemTblEntry in battle/view_b.h) */
+
 /* gProgress (0x7FC bytes, main executable): the fields this file uses. */
 typedef struct MenuProgress {
     /* 0x000 */ s32 unk0;

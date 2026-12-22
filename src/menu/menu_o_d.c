@@ -148,6 +148,8 @@ void MisSel_Init(s32 section) {
     memset(gMisSel, 0, sizeof(MisSel));
     gMisSel->pack = (u32 *)MPACK_AT(gMenuArc3, section);
     gMisSel->res = Sprite_Unpack(gMisSel->pack, NULL, NULL);
+    MPACK_SWAP(gMisSel->res, 10, "4");
+    MPACK_SWAP(gMisSel->res, 11, "4");
     gMisSel->missions = (MisSelDef *)MPACK_AT(gMisSel->res, 10);
     gMisSel->opps = (MisSelOpp *)MPACK_AT(gMisSel->res, 11);
     MS_RES(4);
@@ -193,6 +195,7 @@ void MisSel_Init(s32 section) {
     gMisSel->tex[25] = NULL;
     gMisSel->tex[27] = NULL;
     gMisSel->chips = (u32 *)MPACK_AT(gMisSel->res, 15);
+    MPACK_SWAP_PACK(gMisSel->chips);
     for (i = 0; i < MISSEL_CHIP_NUM; i++) {
         res = (MTexRes *)MPACK_AT(gMisSel->chips, i + 1);
         Res_RelocateOffsets(&res, res, res);

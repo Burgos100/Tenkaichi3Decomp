@@ -380,10 +380,12 @@ void UbTeamSel_Init(s32 section) {
     gUbTeamSel->nameText = MPACK_AT(gUbTeamSel->res, 28);
     gUbTeamSel->formText = MPACK_AT(gUbTeamSel->res, 29);
     gUbTeamSel->chips = (u32 *)MPACK_AT(gUbTeamSel->res, 27);
+    MPACK_SWAP_PACK(gUbTeamSel->chips);
     for (i = 0; i < UB_CELL_MAX; i++) {
         res = (MTexRes *)MPACK_AT(gUbTeamSel->chips, i + 1);
         Res_RelocateOffsets(&res, res, res);
     }
+    MPACK_SWAP(gUbTeamSel->res, 30, "4");
     gUbTeamSel->grid = (UbCell *)(MPACK_AT(gUbTeamSel->res, 30) + 0x10);
     gUbTeamSel->gridCount = gUbTeamSel->res[gUbTeamSel->res[30] >> 2];
     ChrGrid_Build(&gUbTeamSel->gridOutCount, gUbTeamSel->gridBuf, &gUbTeamSel->gridCount, gUbTeamSel->grid, NULL, NULL);

@@ -265,8 +265,9 @@ u32 Port_TitleAutoButtons(void) {
         if (sHold) {
             return 0;
         }
-        /* The menu opens on New Game; step down to Continue (cursor 1) and take it, as the test flow wants. */
-        if (gTitle->cursor == 0) {
+        /* The menu opens on New Game; step down to Continue (cursor 1) and take it, as the test flow wants. With no
+           save to continue from, New Game is all there is. */
+        if (gTitle->cursor == 0 && gTitle->itemCount >= 2) {
             return PADG_DOWN;
         }
         return PADG_CROSS;

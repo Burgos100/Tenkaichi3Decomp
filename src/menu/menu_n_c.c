@@ -146,6 +146,12 @@ void UbRank_Init(void) {
     gUbRank->faceFile[1] = Heap_Alloc(0x16800, 0x40, 0, 2);
     gUbRank->faceRes[0] = Heap_Alloc(0x20800, 0x20, 0, 2);
     gUbRank->faceRes[1] = Heap_Alloc(0x20800, 0x20, 0, 2);
+    MPACK_SWAP(gUbRank->res, 8, "4");
+    MPACK_SWAP(gUbRank->res, 9, "4");
+    MPACK_SWAP(gUbRank->res, 10, "4");
+    MPACK_SWAP(gUbRank->res, 11, "4");
+    MPACK_SWAP(gUbRank->res, 12, "4");
+    MPACK_SWAP(gUbRank->res, 13, "4");
     gUbRank->rule = (NRankRule *)MPACK_AT(gUbRank->res, 8);
     gUbRank->intruderRule = (NRankRule *)MPACK_AT(gUbRank->res, 9);
     gUbRank->foe = (NFoe *)MPACK_AT(gUbRank->res, 10);
@@ -213,6 +219,7 @@ void UbRank_Init(void) {
     gUbRank->texC[9] = MTEX(res, 9);
     gUbRank->texC[12] = MTEX(res, 10);
     gUbRank->chips = (u32 *)MPACK_AT(gUbRank->res, 6);
+    MPACK_SWAP_PACK(gUbRank->chips);
     for (i = 0; i < N_CHIP_NUM; i++) {
         res = (MTexRes *)MPACK_AT(gUbRank->chips, i + 1);
         Res_RelocateOffsets(&res, res, res);

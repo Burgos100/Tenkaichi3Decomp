@@ -100,6 +100,8 @@ void UbzSel_Init(void) {
     memset(gUbzSel, 0, sizeof(UbzSel));
     gUbzSel->file = File_LoadSync(gProgress->baseFile + 0x1C, NULL, 0);
     gUbzSel->res = Sprite_Unpack(gUbzSel->file, NULL, NULL);
+    MPACK_SWAP(gUbzSel->res, 8, "4");
+    MPACK_SWAP(gUbzSel->res, 9, "4");
     gUbzSel->course = (NCourse *)MPACK_AT(gUbzSel->res, 8);
     gUbzSel->foe = (NFoe *)MPACK_AT(gUbzSel->res, 9);
     UZ_RES(4);
@@ -145,6 +147,7 @@ void UbzSel_Init(void) {
     gUbzSel->tex[23] = NULL;
     gUbzSel->tex[24] = NULL;
     gUbzSel->chips = (u32 *)MPACK_AT(gUbzSel->res, 6);
+    MPACK_SWAP_PACK(gUbzSel->chips);
     for (i = 0; i < N_CHIP_NUM; i++) {
         res = (MTexRes *)MPACK_AT(gUbzSel->chips, i + 1);
         Res_RelocateOffsets(&res, res, res);

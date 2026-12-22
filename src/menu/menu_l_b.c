@@ -220,10 +220,12 @@ void SoloSel_Init(s32 section) {
     gSoloSel->nameText = MPACK_AT(gSoloSel->res, 28);
     gSoloSel->formText = MPACK_AT(gSoloSel->res, 29);
     gSoloSel->chips = (u32 *)MPACK_AT(gSoloSel->res, 27);
+    MPACK_SWAP_PACK(gSoloSel->chips);
     for (i = 0; i < LCHR_CELL_MAX; i++) {
         res = (MTexRes *)MPACK_AT(gSoloSel->chips, i + 1);
         Res_RelocateOffsets(&res, res, res);
     }
+    MPACK_SWAP(gSoloSel->res, 30, "4");
     gSoloSel->grid = ((LChrGridList *)MPACK_AT(gSoloSel->res, 30))->cell;
     gSoloSel->gridCount = gSoloSel->res[gSoloSel->res[30] >> 2];
     ChrGrid_Build(&gSoloSel->gridOutCount, gSoloSel->gridBuf, &gSoloSel->gridCount, gSoloSel->grid, NULL, NULL);

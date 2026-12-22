@@ -95,6 +95,9 @@ void SurvSel_Init(s32 section) {
     memset(gSurvSel, 0, sizeof(SurvSel));
     gSurvSel->pack = (u32 *)MPACK_AT(gMenuArc3, section);
     gSurvSel->res = Sprite_Unpack(gSurvSel->pack, NULL, NULL);
+    MPACK_SWAP(gSurvSel->res, 12, "4");
+    MPACK_SWAP(gSurvSel->res, 13, "4");
+    MPACK_SWAP(gSurvSel->res, 14, "4");
     gSurvSel->courses = (SurvCourse *)MPACK_AT(gSurvSel->res, 12);
     gSurvSel->randomChara = (s32 *)MPACK_AT(gSurvSel->res, 14);
     gSurvSel->opps = (SurvOpp *)MPACK_AT(gSurvSel->res, 13);

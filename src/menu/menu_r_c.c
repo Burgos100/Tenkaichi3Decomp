@@ -120,6 +120,7 @@ void SimResult_Init(s32 section) {
     TextBox_Init(&gSimResult->itemBox, gSimResult->itemText, 0);
     TextBox_SetUnk50(&gSimResult->itemBox, 0);
     TextBox_SetLineOffsets(&gSimResult->itemBox, 12, 0, 0, 0, 0);
+    MPACK_SWAP(gSimResult->res, 13, "4");
     gSimResult->bonusTbl = MPACK_AT(gSimResult->res, 13);
 
     gSimResult->voiceLine = -1;

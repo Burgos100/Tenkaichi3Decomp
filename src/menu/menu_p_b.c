@@ -143,6 +143,7 @@ void MisResult_Init(s32 section) {
     TextBox_SetLineOffsets(&MR->itemBox, 0xC, 0, 0, 0, 0);
     TextBox_SetMaxWidth(&MR->box[3], 0xEB);
     TextBox_SetLineOffsets(&MR->box[3], 0, -10, 0, 0, 0);
+    MPACK_SWAP(MR->res, 13, "4");
     MR->price = (UbScorePrice *)MPACK_AT(MR->res, 13);
     MR->voiceLine = -1;
     MR->page = 0;
