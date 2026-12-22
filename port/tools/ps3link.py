@@ -15,7 +15,7 @@ STUB_OBJ = HAL / "stubs.o"
 MAP = HAL / "bt3.map"
 LIBS = ["-Wl,--start-group", "-llv2", "-lio", "-lsysutil", "-lrt", "-lsysfs", "-lsysmodule", "-lrsx", "-lgcm_sys", "-laudio", "-lm", "-lpthread", "-Wl,--end-group"]
 
-HARD_FLOAT = {"plat_libm.o", "gs_rsx2d.o", "p_port_src_gs_gs_core.o"}  # built for the FPU (halbuild.sh, ps3port.py)
+HARD_FLOAT = {"plat_libm.o", "gs_rsx2d.o", "gs_rsx3d.o", "p_port_src_gs_gs_core.o", "p_port_src_gs_gs_vu1.o"}  # built for the FPU (halbuild.sh, ps3port.py)
 SOFT_LIBRARY = {"plat_libm.o", "ps3softint.o", "p_port_src_softfloat_ps2.o"}  # the maths soft-float code calls
 
 

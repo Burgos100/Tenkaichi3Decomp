@@ -518,6 +518,9 @@ int Port_Ps3VideoInit(void) {
        can restart the ring before the firmware callback has to wrap it. */
     sCmdFirst = sContext->begin;
     sCmdEnd = sCmdFirst + (RSX_CMD_SIZE / 4u) - (4096u / 4u);
+    /* One piece from the start, as after a restart. At the end of a 32 KB fragment the firmware moves `current`, but
+       librsx as built keeps the old one: a vertex program or a block of constants would be torn in two there. */
+    sContext->end = sCmdEnd;
     if (gcmAddressToOffset(sCmdFirst, &sCmdFirstOff) != 0) {
         sCmdFirstOff = 0x1000;
     }
@@ -580,6 +583,20 @@ int Port_Ps3VideoInit(void) {
     return -1;
 }
 
+/* The scale buffer in the RSX's address space. */
+static int video_scale_map(void) {
+    if (sScaleMapped == 0) {
+        if (gcmMapMainMemory(sScaleBuf, VIDEO_SCALE_BUF_SIZE, &sScaleOffset) != 0) {
+            sScaleMapped = -1;
+            video_logf("vid: scale blit unavailable (map failed); using the PPU scaler");
+            return 0;
+        }
+        sScaleMapped = 1;
+        video_logf("vid: scale blit on (source offset 0x%x)", (unsigned)sScaleOffset);
+    }
+    return sScaleMapped > 0;
+}
+
 /* Scales one frame into the back display buffer with the RSX's blit engine. Returns 0 when the engine or
    the main-memory mapping is unavailable, leaving the PPU loop to do the work. */
 static int video_blit_frame(const uint32_t *xrgb, uint32_t width, uint32_t height,
@@ -595,16 +612,7 @@ static int video_blit_frame(const uint32_t *xrgb, uint32_t width, uint32_t heigh
     if (!sPresentBlit) {
         return 0;
     }
-    if (sScaleMapped == 0) {
-        if (gcmMapMainMemory(sScaleBuf, VIDEO_SCALE_BUF_SIZE, &sScaleOffset) != 0) {
-            sScaleMapped = -1;
-            video_logf("vid: scale blit unavailable (map failed); using the PPU scaler");
-            return 0;
-        }
-        sScaleMapped = 1;
-        video_logf("vid: scale blit on (source offset 0x%x)", (unsigned)sScaleOffset);
-    }
-    if (sScaleMapped < 0) {
+    if (!video_scale_map()) {
         return 0;
     }
     bytes = (size_t)width * height * 4;
@@ -647,6 +655,37 @@ static int video_blit_frame(const uint32_t *xrgb, uint32_t width, uint32_t heigh
     rsxSetTransferScaleSurface(sContext, &scale, &surface);
     rsxSetWaitForIdle(sContext);
     return 1;
+}
+
+/* A picture the RSX drew in its own memory, copied by the RSX: RPCS3 shows the PPU nothing of what is drawn there. */
+void Port_Ps3VideoTestDumpRsx(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height) {
+    gcmTransferScale scale;
+    gcmTransferSurface surface;
+
+    if ((size_t)width * height * 4 > VIDEO_SCALE_BUF_SIZE || !video_scale_map()) {
+        return;
+    }
+    memset(&scale, 0, sizeof(scale));
+    scale.conversion = GCM_TRANSFER_CONVERSION_TRUNCATE;
+    scale.format = GCM_TRANSFER_SCALE_FORMAT_A8R8G8B8;
+    scale.operation = GCM_TRANSFER_OPERATION_SRCCOPY;
+    scale.clipW = scale.outW = scale.inW = (u16)width;
+    scale.clipH = scale.outH = scale.inH = (u16)height;
+    scale.ratioX = scale.ratioY = rsxGetFixedSint32(1.0f);
+    scale.pitch = (u16)pitch;
+    scale.origin = GCM_TRANSFER_ORIGIN_CORNER;
+    scale.interp = GCM_TRANSFER_INTERPOLATOR_NEAREST;
+    scale.offset = offset;
+    memset(&surface, 0, sizeof(surface));
+    surface.format = GCM_TRANSFER_SURFACE_FORMAT_A8R8G8B8;
+    surface.pitch = (u16)(width * 4);
+    surface.offset = sScaleOffset;
+    rsxSetWaitForIdle(sContext);
+    rsxSetTransferScaleMode(sContext, GCM_TRANSFER_LOCAL_TO_MAIN, GCM_TRANSFER_SURFACE);
+    rsxSetTransferScaleSurface(sContext, &scale, &surface);
+    rsxSetWaitForIdle(sContext);
+    Port_Ps3VideoFinish();
+    Port_Ps3VideoTestDump("", sScaleBuf, width, height, width);
 }
 
 /* The picture rectangle inside the display buffer: the game's 512 x 448 shape scaled to the screen's aspect.
@@ -938,6 +977,8 @@ void Port_Ps3VideoEndRsx(void) {
 /* test_exit_after / test_capture_every: the emulator harness hooks. Both present paths tick once per
    frame they put on screen, then dump whatever pictures they have. */
 int Port_Ps3VideoTestWantsFrame(void) {
+    extern int gRsx3dPair; /* gs_rsx3d.c */
+
     sPresentCount++;
     if (sExitAfter < 0) {
         extern int Port_Setting(const char *name, int def);
@@ -951,7 +992,7 @@ int Port_Ps3VideoTestWantsFrame(void) {
         extern int Port_Setting(const char *name, int def);
         sCaptureEvery = Port_Setting("test_capture_every", 0);
     }
-    if (sCaptureEvery > 0 && (sPresentCount % (uint32_t)sCaptureEvery) == 0) {
+    if (gRsx3dPair != 0 || (sCaptureEvery > 0 && (sPresentCount % (uint32_t)sCaptureEvery) == 0)) {
         sCaptureNext = 1;
     }
     if (!sCaptureNext) {

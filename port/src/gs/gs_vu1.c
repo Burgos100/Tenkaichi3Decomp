@@ -22,6 +22,7 @@
 /* Compiled for the float unit (ps3port.py, hard_float): port_libm.h's functions take a float in an integer register. */
 #undef sqrtf
 #undef fabsf
+#undef __builtin_sqrtf
 #define sqrtf __builtin_sqrtf
 #define fabsf __builtin_fabsf
 unsigned gVu1Calls; /* vertex program runs so far: gs_rsx3d.c tells a 3D frame by it */

@@ -33,6 +33,12 @@ extern long long sysGetSystemTime(void);
 #include "gs_2d.h"
 #include "sys/gfx.h"
 #include "../port_addr.h"
+#if defined(PORT_PS3)
+/* This file is compiled for the float unit; port_libm.h's functions take a float in an integer register. */
+#undef sqrtf
+#undef __builtin_sqrtf
+#define sqrtf __builtin_sqrtf
+#endif
 
 /* DMA tags carry native PPU pointers on PS3. These live in the ELF image/BSS
    window, which overlaps the synthetic PS2 GS/low-memory address windows used
@@ -5758,7 +5764,11 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
         extern int Port_Setting(const char *name, int def);
         sPerfLog = Port_Setting("test_fps_log", 0) != 0;
     }
+#if defined(PORT_PS3)
+    {   /* the RSX's frames too: there is no render thread */
+#else
     if (!sGpu) {
+#endif
 #if defined(PORT_PS3)
         {   /* the console's split: the display list (the GS emulation), the game's own blanks, and the rest
                (its menu code and the present). One chain is one presented frame here. */
@@ -5778,7 +5788,11 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
             }
             gPortSleptNs = 0;
             if (sDrawEvery <= 1 || sLists++ % (unsigned)sDrawEvery == 0) {
+                extern int gRsx3dPair; /* port/ps3/gs_rsx3d.c */
                 run_chain(tadr, tte);
+                if (gRsx3dPair == 2) {
+                    run_chain(tadr, tte);
+                }
             }
             list = now_ns() - e0;
             gap = prevStart != 0 ? e0 - prevStart : 0;

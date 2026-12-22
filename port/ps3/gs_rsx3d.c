@@ -25,7 +25,7 @@
 #define VU_VERTS 65536        /* vertices of the vertex programs, and of the GS, in one frame */
 #define GS_VERTS 32768
 #define Z_LEAD 2.0            /* gs_draw.c GS_Z_LEAD */
-#define CMD_ROOM (64u * 1024u)
+#define CMD_WORDS (900u * 1024u / 4u) /* of commands in one frame: ps3video.c starts its 4 MB over with 1 MB left */
 
 typedef struct { float x, y, z; uint8_t c[4]; float s, t, q; } GsVtx;
 typedef struct { float pos[4], nrm[4], st[4]; } VuVtx; /* as in VU memory */
@@ -72,6 +72,7 @@ static unsigned sStatDraws[PROGS], sStatSkip[SKIPS], sStatVerts, sStatCmd, sStat
 
 extern int gGsMainFbp;  /* gs_sony.c: the frame buffer the game shows */
 extern int gPortMenuMode;
+int gRsx3dPair; /* 1: the software draws the coming list; 2: the same list again, on the RSX */
 extern unsigned gVu1Calls;
 extern int Port_Setting(const char *name, int def);
 
@@ -287,7 +288,7 @@ static int state_get(int ctx, State *s) {
     if (sc->x0 >= x1 || sc->y0 >= y1) {
         return 0;
     }
-    if (sVuUsed + 1024 > VU_VERTS || sGsUsed + 12 > GS_VERTS || (uint32_t)(sCtx->end - sCtx->current) * 4u < CMD_ROOM) {
+    if (sVuUsed + 1024 > VU_VERTS || sGsUsed + 12 > GS_VERTS || (sPass && (uint32_t)(sCtx->current - sCmdStart) > CMD_WORDS)) {
         sStatSkip[SKIP_ROOM]++; /* the frame before is still being drawn: there is nothing to wait for but it */
         return 0;
     }
@@ -473,8 +474,7 @@ static void frame_end(unsigned frame) {
     gs_rect((float)x, (float)y, (float)(x + rw), (float)(y + rh), 0.0f, one, 0.0f, 0.0f, 1.0f, (float)PIC_H / PIC_ROWS);
     run_flush();
     if (Port_Ps3VideoTestWantsFrame()) {
-        Port_Ps3VideoFinish();
-        Port_Ps3VideoTestDump("", sPic, PIC_W, PIC_H, PIC_W);
+        Port_Ps3VideoTestDumpRsx(sPicOff, PIC_PITCH, PIC_W, PIC_H);
     }
     Port_Ps3VideoEndRsx();
     gGs2dPresented = 1;
@@ -505,9 +505,9 @@ static void measure_depth(void) {
     State s = plain_state(PIC_W, PIC_H);
     uint32_t got[3], i;
 
+    s.zwrite = 1;
     sFresh = 1;
     pass_picture();
-    s.zwrite = 1;
     gs_state(&s, PIC_W, PIC_H);
     for (i = 0; i < 3; i++) {
         gs_rect(32.0f * i, 0.0f, 32.0f * i + 32.0f, 32.0f, (float)(((double)n[i] + 0.75) / 16777215.0), c, 0.0f, 0.0f, 0.0f, 0.0f);
@@ -515,7 +515,7 @@ static void measure_depth(void) {
     run_flush();
     Port_Ps3VideoFinish();
     for (i = 0; i < 3; i++) {
-        got[i] = sDepth[16 * PIC_W + 32 * i + 16];
+        got[i] = sDepth[16 * PIC_W + 32 * i + 16]; /* 0 in RPCS3, which keeps it to itself unless told to write it */
     }
     sBias = got[0] >> 8 == n[0] + 1 ? -0.5f : 0.0f;
     fprintf(stderr, "bt3: rsx3d: depth %x.75 %x.75 %x.75 stored as %08x %08x %08x, picture %08x: bias %d/2\n",
@@ -562,9 +562,20 @@ int Gs_Rsx3dNext(void) {
     static Gs2dBackend ours = {"rsx3d", NULL, NULL, NULL, frame_end, NULL, NULL, NULL, NULL};
     static Gs2dBackend *menus;
     static unsigned seen;
+    static int every = -1; /* test_rsx3d_pair=N: one frame in N is drawn twice and kept, by the software and then here */
+    static unsigned frames;
     int on = sReady && !gPortMenuMode && gVu1Calls != seen;
 
     seen = gVu1Calls;
+    if (every < 0) {
+        every = Port_Setting("test_rsx3d_pair", 0);
+    }
+    if (gRsx3dPair != 0) {
+        gRsx3dPair = (gRsx3dPair + 1) % 3;
+    } else if (on && every > 0 && ++frames % (unsigned)every == 0) {
+        gRsx3dPair = 1;
+    }
+    on = gRsx3dPair == 0 ? on : gRsx3dPair == 2;
     if (on && !sOn) {
         menus = gGs2d;
         gGs2d = &ours;
