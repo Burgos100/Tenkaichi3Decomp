@@ -25,6 +25,40 @@ static u32 Common_ReadLe32(const u8 *p) {
 static void Common_StoreBe32(u8 *p, u32 v) {
     p[0] = (u8)(v >> 24); p[1] = (u8)(v >> 16); p[2] = (u8)(v >> 8); p[3] = (u8)v;
 }
+static void Common_SwapLe(u8 *p, u32 width, u32 count) {
+    u32 i, k;
+    for (i = 0; i < count; i++, p += width) {
+        for (k = 0; k < width / 2; k++) {
+            u8 t = p[k];
+            p[k] = p[width - 1 - k];
+            p[width - 1 - k] = t;
+        }
+    }
+}
+/* Common file 4: [2][characters][items][end], then the two tables (ChrTblEntry and ItemTblEntry in
+   battle/view_b.h). Every reader takes the fields as native numbers, so swap them once per load; the byte
+   fields stay. */
+static void Common_ConvertTables(void *data, s32 size) {
+    u8 *p = data;
+    u32 chara, item, end, o;
+    if (p == NULL || size < 16 || Common_ReadLe32(p) != 2) return;
+    chara = Common_ReadLe32(p + 4);
+    item = Common_ReadLe32(p + 8);
+    end = Common_ReadLe32(p + 12);
+    if (chara < 16 || chara > item || item > end || end > (u32)size) return;
+    Common_SwapLe(p, 4, 4);
+    for (o = chara; o + 0x3C <= item; o += 0x3C) {
+        Common_SwapLe(p + o, 4, 2);          /* aiType, unk4 */
+        Common_SwapLe(p + o + 0x08, 2, 4);   /* flags, costumes, cost, baseLevel */
+        Common_SwapLe(p + o + 0x10, 4, 7);   /* exp */
+        Common_SwapLe(p + o + 0x30, 4, 2);   /* targetY, dist */
+    }
+    for (o = item; o + 0x28 <= end; o += 0x28) {
+        Common_SwapLe(p + o + 0x04, 4, 2);   /* price, stockLevel */
+        Common_SwapLe(p + o + 0x0C, 2, 4);   /* stat */
+        Common_SwapLe(p + o + 0x14, 4, 5);   /* flags, ability */
+    }
+}
 static void Common_ConvertBootFonts(void *data, s32 size) {
     u8 *p = data;
     u32 count, i, fontOffsets[2] = {0, 0};
@@ -123,6 +157,9 @@ void Common_Reload(void) {
     while (!File_UpdateRequests()) {
     }
     File_CancelRequests();
+#if defined(PORT_PS3)
+    Common_ConvertTables(res->data[2], res->size[2]);
+#endif
 #if defined(PORT_PS3)
     {
         extern void Port_StageTrace(const char *what);

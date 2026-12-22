@@ -5943,6 +5943,22 @@ static void walk_chain(uint32_t tadr, int tte, void (*block)(const uint32_t *tag
 
     for (guard = 0; guard < 100000; guard++) {
         const uint32_t *tag = (const uint32_t *)gs_dma_ptr(tadr);
+#if defined(PORT_PS3)
+        /* a broken list: name the tags that led here instead of dying on the read */
+        static uint32_t hist[16][5];
+        if ((tadr & 15) != 0 || (uint32_t)(uintptr_t)tag >= 0x40000000u) {
+            int h;
+            for (h = guard > 16 ? guard - 16 : 0; h < guard; h++) {
+                const uint32_t *t = hist[h & 15];
+                fprintf(stderr, "bt3: broken chain: tag[%d] at %08x: %08x %08x %08x %08x\n", h, t[0], t[1], t[2], t[3], t[4]);
+            }
+            fprintf(stderr, "bt3: broken chain: next tag at %08x, frame %u\n", tadr, sFrame);
+            fflush(stderr);
+            break;
+        }
+        hist[guard & 15][0] = tadr;
+        memcpy(&hist[guard & 15][1], tag, 16);
+#endif
         uint32_t qwc = tag[0] & 0xFFFF, id = (tag[0] >> 28) & 7, addr = tag[1]; /* a game address: all 32 bits */
         const uint32_t *data;
         int end = 0;

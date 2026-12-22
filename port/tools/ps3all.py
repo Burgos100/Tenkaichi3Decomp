@@ -2,6 +2,7 @@
 """Compile the decompiled game's sources for the PS3 PPU target."""
 import pathlib
 import sys
+from concurrent.futures import ProcessPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "port/tools"))
@@ -9,10 +10,12 @@ import ps3
 import portsrc
 
 def main():
+    ps3.OBJ.mkdir(parents=True, exist_ok=True)
     files = portsrc.sources()
     errors = []
-    for source in files:
-        _, error = ps3.compile_one(source)
+    with ProcessPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(ps3.compile_one, files))
+    for source, (_, error) in zip(files, results):
         if error:
             errors.append((source.name, error))
         else:

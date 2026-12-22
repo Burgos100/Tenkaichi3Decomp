@@ -94,7 +94,7 @@ s32 ChrView_GetModelFile(s32 chara, s32 costume, s32 damaged) {
 
 /* The character's entry in the table of common file 4, NULL for an id that is not a character. */
 ChrViewInfo *ChrView_GetCharaInfo(u32 chara) {
-    ChrViewInfo *table = PACK_AT(gCommonRes->data[2], 1);
+    ChrViewInfo *table = PACK_AT_BE(gCommonRes->data[2], 1);
     if (chara >= CHRVIEW_CHARA_COUNT) {
         return NULL;
     }

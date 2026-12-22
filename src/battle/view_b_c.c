@@ -118,7 +118,7 @@ s32 ChrTbl_IsRelated(s32 a, s32 b) {
         return 0;
     }
     file = (ChrTblFile *)gCommonRes->data[2];
-    table = (ChrTblEntry *)((u8 *)file + ((Port_ReadLe32(&file->charaOffset) >> 2) << 2));
+    table = (ChrTblEntry *)((u8 *)file + ((file->charaOffset >> 2) << 2));
     if (a == b) {
         return 1;
     }
