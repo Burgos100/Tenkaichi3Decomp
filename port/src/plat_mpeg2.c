@@ -551,6 +551,7 @@ Mpeg2 *Mpeg2_Open(const char *path) {
     if (fp == NULL) {
         return NULL;
     }
+    setvbuf(fp, NULL, _IOFBF, 128 * 1024); /* (the console's own 1 KB a read is slow from a USB drive) */
     if (!sVlcReady) {
         vlc_init();
     }
