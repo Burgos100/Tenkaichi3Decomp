@@ -1,0 +1,281 @@
+/*
+ * The console test's log (test_console_log=1, which the folder and the package for a console come with). Nobody can
+ * look into a console after a run, so a small file of its own for every run, BT3_REGISTRO/registro_001.txt, 002...
+ * on the USB drive (Port_LogPath), says how far the program got and how it ran:
+ *   - a line for each stage and scene, closed on the drive before the game goes on, so that it outlives a hang;
+ *   - a line a minute: the picture's time and its parts, what the sound and the reading took, the memory;
+ *   - if the game stands still for STALL_S: the last file it read and the last it printed.
+ * It is written with LV2's own calls: the C library's locks are the game thread's.
+ */
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/reent.h>
+#include <sys/file.h>
+#include <sys/systime.h>
+#include <sys/thread.h>
+#include <ppu-lv2.h>
+#include "ps3_config.h"
+#include "ps3diag.h"
+
+#define STALL_S 8
+
+extern int Port_Setting(const char *name, int def); /* plat_settings.c */
+extern unsigned Port_HeapUsedKb(void);              /* ps3memory.c */
+extern void Port_AudioStats(unsigned *late, unsigned *worstUs); /* ps3audio.c */
+extern unsigned gPortVBlanks;     /* plat_stub.c */
+extern unsigned gPortSkipped;     /* ps3compat.c */
+extern unsigned gPortOversleepUs; /* ps3time.c */
+extern int gPortMenuMode;
+extern uint32_t gBtlSeq; /* the game's */
+extern int BtlSeq_GetState(void);
+
+const char *volatile gPortLastFile = "-"; /* plat_fcache.c */
+
+static int sOn, sLock;
+static char sPath[256];
+static uint64_t sStart;
+static char sTail[1024]; /* the last the game printed, a ring */
+static unsigned sTailAt;
+
+/* Totals since the start, each written by one thread and only read by the log's. */
+static volatile uint64_t sFrames, sListNs, sSleptNs, sRestNs, sReads, sReadBytes, sReadUs;
+static unsigned sWorstFrameNs, sWorstReadUs; /* of the minute */
+
+static unsigned free_kb(void) {
+    struct { u32 total, available; } memory = {0, 0};
+    lv2syscall1(352, (u64)&memory); /* sys_memory_get_user_memory_size */
+    return memory.available / 1024;
+}
+
+static void put(const char *format, ...) {
+    char text[1400];
+    unsigned ms = (unsigned)((sysGetSystemTime() - sStart) / 1000);
+    int n;
+    s32 fd;
+    u64 done;
+    va_list ap;
+
+    if (!sOn) {
+        return;
+    }
+    n = snprintf(text, sizeof(text), "%5u.%03u  ", ms / 1000, ms % 1000);
+    va_start(ap, format);
+    n += vsnprintf(text + n, sizeof(text) - 2 - (size_t)n, format, ap);
+    va_end(ap);
+    if (n > (int)sizeof(text) - 3) {
+        n = (int)sizeof(text) - 3;
+    }
+    text[n++] = '\r';
+    text[n++] = '\n';
+    while (__sync_lock_test_and_set(&sLock, 1)) {
+        sysUsleep(500);
+    }
+    if (sysLv2FsOpen(sPath, SYS_O_WRONLY | SYS_O_CREAT | SYS_O_APPEND, &fd, 0666, NULL, 0) == 0) {
+        sysLv2FsWrite(fd, text, (u64)n, &done);
+        sysLv2FsFsync(fd);
+        sysLv2FsClose(fd);
+    }
+    __sync_lock_release(&sLock);
+}
+
+static _READ_WRITE_RETURN_TYPE tail_write(struct _reent *reent, void *cookie, const char *text, int size) {
+    int i;
+    (void)reent;
+    (void)cookie;
+    for (i = 0; i < size; i++) {
+        sTail[sTailAt++ % sizeof(sTail)] = text[i];
+    }
+    return size;
+}
+
+static void put_tail(void) {
+    char text[sizeof(sTail) + 1];
+    unsigned at = sTailAt, n = at < sizeof(sTail) ? at : (unsigned)sizeof(sTail), i;
+
+    for (i = 0; i < n; i++) {
+        char c = sTail[(at - n + i) % sizeof(sTail)];
+        text[i] = c == '\n' ? '|' : c >= ' ' && c <= '~' ? c : '?';
+    }
+    text[n] = '\0';
+    put("ultimos mensajes: %s", text);
+}
+
+static void minute(unsigned number, unsigned bestSecond) {
+    static uint64_t frames, list, slept, rest, reads, bytes, us;
+    static unsigned skipped, lateBefore;
+    uint64_t n = sFrames - frames, d = n != 0 ? n * 100000u : 1;
+    unsigned l = (unsigned)((sListNs - list) / d), s = (unsigned)((sSleptNs - slept) / d), r = (unsigned)((sRestNs - rest) / d);
+    unsigned worst = __atomic_exchange_n(&sWorstFrameNs, 0, __ATOMIC_RELAXED) / 100000u;
+    unsigned worstRead = __atomic_exchange_n(&sWorstReadUs, 0, __ATOMIC_RELAXED);
+    unsigned kb = (unsigned)((sReadBytes - bytes) / 1024), ms = (unsigned)((sReadUs - us) / 1000);
+    unsigned late = 0, mixUs = 0;
+
+    Port_AudioStats(&late, &mixUs);
+    put("minuto %u: %u imagenes, %u saltadas; ms por imagen %u.%u = logica %u.%u + dibujo %u.%u + espera %u.%u, peor %u.%u; "
+        "sonido: %u atrasos, mezcla peor %u us; lectura: %u KB en %u ms y %u veces, mejor segundo %u KB, vez peor %u us; "
+        "espera pasada de largo %u us; memoria libre %u KB, monton C %u KB; ultimo archivo %s",
+        number, (unsigned)n, gPortSkipped - skipped, (l + s + r) / 10, (l + s + r) % 10, r / 10, r % 10, l / 10, l % 10, s / 10, s % 10,
+        worst / 10, worst % 10, late - lateBefore, mixUs, kb, ms, (unsigned)(sReads - reads), bestSecond / 1024, worstRead,
+        gPortOversleepUs, free_kb(), Port_HeapUsedKb(), gPortLastFile);
+    frames += n;
+    list = sListNs;
+    slept = sSleptNs;
+    rest = sRestNs;
+    reads = sReads;
+    bytes = sReadBytes;
+    us = sReadUs;
+    skipped = gPortSkipped;
+    lateBefore = late;
+}
+
+static void watch(void *arg) {
+    unsigned blank = 0, still = 0, second = 0, best = 0;
+    uint64_t bytes = 0;
+
+    (void)arg;
+    for (;;) {
+        sysUsleep(1000000);
+        if (sReadBytes - bytes > best) {
+            best = (unsigned)(sReadBytes - bytes);
+        }
+        bytes = sReadBytes;
+        if (gPortVBlanks != blank) {
+            if (still >= STALL_S) {
+                put("sigue, tras %u s parado", still);
+            }
+            blank = gPortVBlanks;
+            still = 0;
+        } else if (++still == STALL_S) {
+            put("PARADO desde hace %u s (refresco %u); ultimo archivo %s, memoria libre %u KB", still, blank, gPortLastFile, free_kb());
+            put_tail();
+        }
+        if (++second % 60 == 0) {
+            minute(second / 60, best);
+            best = 0;
+        }
+    }
+}
+
+/* What the disc has, by size: a copy of 2.8 GB that stopped half way is the likeliest thing to go wrong. */
+static void check_data(void) {
+    static const struct { const char *name; u32 size; } files[] = {
+        {"bt3-usa/SLUS_216.78", 2115684}, {"bt3-usa/BIN/DBZP.BIN", 563996}, {"bt3-usa/DATA/PZS3US0.AFS", 14336},
+        {"bt3-usa/DATA/PZS3US1.AFS", 1462016000}, {"bt3-usa/DATA/PZS3US2.AFS", 1220337664},
+        {"bt3-usa/DATA/ZS3USOP.PSS", 120569860}, {"bt3-usa/DATA/ZS3USOP.ADX", 5058058},
+        {"bt3-usa/DATA/ZS3USED.PSS", 180191236}, {"bt3-usa/DATA/ZS3USED.ADX", 7560058}};
+    unsigned i, bad = 0;
+    sysFSStat st;
+
+    for (i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        if (sysLv2FsStat(Port_GamePath(files[i].name), &st) != 0) {
+            put("DATOS: falta %s", files[i].name);
+            bad++;
+        } else if (st.st_size != files[i].size) {
+            put("DATOS: %s mide %llu, deberia medir %u", files[i].name, (unsigned long long)st.st_size, files[i].size);
+            bad++;
+        }
+    }
+    put("datos del disco: %u de %u archivos bien", i - bad, i);
+}
+
+static void closing(void) {
+    static int times;
+    if (times++ == 0) {
+        put("el juego termina");
+        put_tail();
+    } else {
+        put("todo cerrado");
+    }
+}
+
+void Port_DiagStart(const char *program) {
+    sys_ppu_thread_t tid;
+    sysFSStat st;
+    char name[32];
+    int i;
+
+    if (Port_Setting("test_console_log", 0) == 0) {
+        return;
+    }
+    for (i = 1; i < 1000; i++) {
+        snprintf(name, sizeof(name), "registro_%03d.txt", i);
+        snprintf(sPath, sizeof(sPath), "%s", Port_LogPath(name));
+        if (sPath[0] == '\0') {
+            return; /* nowhere to write */
+        }
+        if (sysLv2FsStat(sPath, &st) != 0) {
+            break;
+        }
+    }
+    sStart = sysGetSystemTime();
+    sOn = 1;
+    put("BT3 para PS3, compilado " __DATE__ " " __TIME__);
+    put("programa %s; se escribe en %s", program != NULL ? program : "?", Port_WritePath(""));
+    check_data();
+    if (Port_Setting("test_stderr_log", 0) == 0) {
+        stderr->_write = tail_write;
+    }
+    atexit(closing); /* the last one to run; Port_DiagGame's is the first */
+    if (sysThreadCreate(&tid, watch, NULL, 900, 0x4000, 0, "bt3_registro") != 0) {
+        put("sin hilo de vigilancia");
+    }
+}
+
+/* Every other exit handler is in place: this one runs first, before the screen and the sound are closed. */
+void Port_DiagGame(void) {
+    if (sOn) {
+        atexit(closing);
+    }
+}
+
+/* 1: written, and nothing else needs to be. */
+int Port_DiagStage(const char *what) {
+    put("%s; memoria libre %u KB, monton C %u KB", what, free_kb(), Port_HeapUsedKb());
+    return sOn && !Port_Installed();
+}
+
+/* Once a blank, on the game's thread. */
+void Port_DiagBlank(void) {
+    static int menu = -1, battle = -2;
+    int m = gPortMenuMode, b = gBtlSeq != 0 ? BtlSeq_GetState() : -1;
+
+    if (sOn && (m != menu || b != battle)) {
+        menu = m;
+        battle = b;
+        put("escena: %s, combate en fase %d; memoria libre %u KB, monton C %u KB, ultimo archivo %s", m ? "menus" : "juego", b, free_kb(),
+            Port_HeapUsedKb(), gPortLastFile);
+    }
+}
+
+void Port_DiagFrame(unsigned long long listNs, unsigned long long sleptNs, unsigned long long restNs) {
+    unsigned long long all = listNs + sleptNs + restNs;
+
+    sListNs += listNs;
+    sSleptNs += sleptNs;
+    sRestNs += restNs;
+    sFrames++;
+    if (all > sWorstFrameNs) {
+        sWorstFrameNs = all < 4000000000ull ? (unsigned)all : 4000000000u;
+    }
+}
+
+void Port_DiagRead(uint64_t bytes, uint64_t us) {
+    __sync_fetch_and_add(&sReads, 1); /* (the game's thread and the loader) */
+    __sync_fetch_and_add(&sReadBytes, bytes);
+    __sync_fetch_and_add(&sReadUs, us);
+    if (us > sWorstReadUs) {
+        sWorstReadUs = (unsigned)us;
+    }
+}
+
+/* Everything the C library reads goes through here (ps3link.py wraps it). */
+extern _ssize_t __real___librt_read_r(struct _reent *reent, int fd, void *buffer, size_t size);
+_ssize_t __wrap___librt_read_r(struct _reent *reent, int fd, void *buffer, size_t size) {
+    uint64_t t = sysGetSystemTime();
+    _ssize_t got = __real___librt_read_r(reent, fd, buffer, size);
+    Port_DiagRead(got > 0 ? (uint64_t)got : 0, sysGetSystemTime() - t);
+    return got;
+}

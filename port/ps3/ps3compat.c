@@ -5,8 +5,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include "ps3_config.h"
+#include "ps3diag.h"
 
-/* Early start-up diagnostics: a line appended to USRDIR/bootlog.txt. Unlike the stage trace this does not need
+/* Early start-up diagnostics: a line appended to bootlog.txt (Port_WritePath). Unlike the stage trace this does not need
    bt3_settings.txt to exist, so it can show where a console launch stops before the game's settings are read.
    Low-level I/O on purpose: the first call is a constructor, before stdio has been used, and a console run has
    to leave its reason on the disc even when the C library is not ready yet. The first line of a run truncates
@@ -14,7 +15,7 @@
 void Port_BootLog(const char *msg) {
     static int sStarted;
     int flags = O_WRONLY | O_CREAT | (sStarted ? O_APPEND : O_TRUNC);
-    int fd = open(PS3_APP_ROOT "/bootlog.txt", flags, 0666);
+    int fd = Port_DiagStage(msg != NULL ? msg : "(null)") ? -1 : open(Port_WritePath("bootlog.txt"), flags, 0666);
     if (fd >= 0) {
         const char *p = msg != NULL ? msg : "(null)";
         size_t left = strlen(p);
@@ -34,7 +35,6 @@ void Port_BootLog(const char *msg) {
 
 /* A synchronous copy of every stage trace: RPCS3's TTY log loses its buffered tail when the emulator
    crashes, so the last stage is only reliable if each line reaches the disc before the next call. */
-#define PORT_STAGE_TRACE_FILE "/dev_hdd0/game/BT3P00001/USRDIR/bt3trace.txt"
 static int sStageTraceFileStarted = 0;
 static int sStageTraceFileEnabled = -1;
 static void Port_StageTraceFile(const char *line) {
@@ -45,7 +45,7 @@ static void Port_StageTraceFile(const char *line) {
     }
     if (!sStageTraceFileEnabled) return;
     flags = O_WRONLY | O_CREAT | (sStageTraceFileStarted ? O_APPEND : O_TRUNC);
-    int fd = open(PORT_STAGE_TRACE_FILE, flags, 0666);
+    int fd = open(Port_WritePath("bt3trace.txt"), flags, 0666);
     if (fd >= 0) {
         write(fd, line, strlen(line));
         write(fd, "\n", 1);
@@ -58,6 +58,9 @@ static void Port_StageTraceFile(const char *line) {
 void Port_StageTrace(const char *what) {
     char line[256];
     snprintf(line, sizeof(line), "bt3: %s", what != NULL ? what : "(null)");
+    if (what != NULL && (strncmp(what, "movie: ", 7) == 0 || strncmp(what, "file not found", 14) == 0)) {
+        Port_DiagStage(what); /* (src/sys/movie.c: the pictures left out; plat_fcache.c) */
+    }
     fprintf(stderr, "%s\n", line);
     fflush(stderr);
     Port_StageTraceFile(line);
@@ -105,6 +108,7 @@ int setenv(const char *name, const char *value, int overwrite) {
 void Port_Trace(unsigned vblanks) {
     extern void Port_StateTraceBlank(void); /* port/src/state_trace.c */
     (void)vblanks;
+    Port_DiagBlank();
     Port_StateTraceBlank();
 }
 /*
@@ -192,6 +196,7 @@ int GsGpu_Snapshot(uint32_t fbp) { (void)fbp; return 0; }
  * out. At most four in a row, so something is shown at least every fifth tick. The "frame_skip" setting turns it
  * off (the PC's "Skip frames instead of slowing down"); on by default as there. */
 int gsSkipFrame;
+unsigned gPortSkipped; /* pictures left out since the start */
 static int sSkipOn = -1, sSkipRun;
 
 int GsDraw_FrameSkip(void) {
@@ -216,4 +221,5 @@ void GsDraw_FrameSkipTick(void) {
 
     sSkipRun = skip ? sSkipRun + 1 : 0;
     gsSkipFrame = skip;
+    gPortSkipped += (unsigned)skip;
 }

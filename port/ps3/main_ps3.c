@@ -5,8 +5,8 @@
  *  - hand control to the game: Port_GameEnter moves onto the game's own 16 MB stack at 0x02000000
  *    (lv2_bt3.x placed the whole memory map) and runs game_main → main().
  *
- * The pads and the clock start lazily (ps3pad.c, ps3time.c). Gamedata lives under
- * /dev_hdd0/game/BT3P00001/USRDIR/gamedata; saves will use the title's native SaveData area.
+ * The pads and the clock start lazily (ps3pad.c, ps3time.c). Where the game is and where it writes: ps3paths.c;
+ * the saves use the title's native SaveData area (plat_mc.c).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +14,7 @@
 #include <sys/process.h>
 #include "ps3_config.h"
 #include "ps3video.h"
+#include "ps3diag.h"
 #include "gs/gs_2d.h"
 
 /* Standard PSL1GHT process metadata; BT3 switches to its own 16 MB game stack later. */
@@ -40,25 +41,24 @@ static int file_readable(const char *path) {
 
 int __wrap_main(int argc, char **argv) { /* the link runs crt's call to main through here (--wrap=main) */
     const char *root = getenv("BT3_DATA");
-    char probe[512];
+    char data[320], probe[512];
     char line[640];
 
+    Port_PathsInit(argc > 0 ? argv[0] : NULL);
     /* A retail console has no terminal. test_stderr_log=1 keeps what the game prints to stderr (the
-       frame-time and PROF lines, the stage traces) in USRDIR/bt3log.txt so a bench run can be read
-       afterwards. Off by default: every line is a synchronous HDD write, which used to cost frames.
-       Port_Setting only reads the small text file, so it is safe this early. */
-    /* A retail console has no terminal. test_stderr_log=1 keeps what the game prints to stderr (the
-       frame-time and PROF lines, the stage traces) in USRDIR/bt3log.txt so a bench run can be read
+       frame-time and PROF lines, the stage traces) in bt3log.txt (Port_WritePath) so a bench run can be read
        afterwards. Off by default: every line is a synchronous HDD write, which used to cost frames.
        Port_Setting only reads the small text file, so it is safe this early. */
     if (Port_Setting("test_stderr_log", 0) != 0 &&
-        freopen("/dev_hdd0/game/BT3P00001/USRDIR/bt3log.txt", "w", stderr) != NULL) {
+        freopen(Port_WritePath("bt3log.txt"), "w", stderr) != NULL) {
         setvbuf(stderr, NULL, _IONBF, 0);
     }
     gGameStderr = stderr;
+    Port_DiagStart(argc > 0 ? argv[0] : NULL);
     Port_BootLog("main: enter");
     if (root == NULL || root[0] == '\0') {
-        root = PS3_DATA_ROOT;
+        snprintf(data, sizeof(data), "%s", PS3_DATA_ROOT);
+        root = data;
     }
     snprintf(line, sizeof(line), "main: root=%s", root);
     Port_BootLog(line);
@@ -104,6 +104,7 @@ int __wrap_main(int argc, char **argv) { /* the link runs crt's call to main thr
     Gs_Rsx2dInit(); /* test_rsx2d: install the accelerated 2D backend for bring-up */
     fprintf(stderr, "bt3-ps3: video is ready, starting the game\n");
     Port_BootLog("main: entering game");
+    Port_DiagGame();
     {
         int result = Port_GameEnter(argc, argv);
         snprintf(line, sizeof(line), "main: game returned %d", result);

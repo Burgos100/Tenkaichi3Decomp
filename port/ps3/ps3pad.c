@@ -53,7 +53,7 @@ static int sScripted;
 
 static int pads_scripted(void) {
     if (sSteps < 0) {
-        FILE *f = Port_Setting("test_pads", 0) ? fopen(PS3_APP_ROOT "/test_pads.txt", "r") : NULL;
+        FILE *f = Port_Setting("test_pads", 0) ? fopen(Port_GamePath("test_pads.txt"), "r") : NULL;
         sSteps = 0;
         if (f != NULL) {
             sScripted = 1;

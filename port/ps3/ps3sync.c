@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <sys/lock.h>
+#include <ppu-lv2.h>
 
 static uint64_t current_thread_token(void) {
     uint64_t token;
@@ -33,12 +34,15 @@ static int lock_try(__libc_lock_t *lock, int recursive) {
 
 static int lock_acquire(__libc_lock_t *lock, int recursive) {
     int rc;
+    unsigned tries = 0;
     if (lock == 0) return EINVAL;
     for (;;) {
         rc = lock_try(lock, recursive);
         if (rc == 0) return 0;
         if (rc != EBUSY) return rc;
-        __asm__ volatile("" ::: "memory");
+        if (++tries % 1024 == 0) { /* its owner may be a thread that this one keeps off the processor */
+            lv2syscall1(141, 30); /* sys_timer_usleep */
+        }
     }
 }
 

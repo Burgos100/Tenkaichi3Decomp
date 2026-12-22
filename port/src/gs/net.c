@@ -40,6 +40,9 @@ typedef int socklen_t;
 #define closesocket close
 #endif
 #include "gs_internal.h"
+#if defined(PORT_PS3)
+#include "ps3_config.h"
+#endif
 
 extern int Port_PadRead(int socket, unsigned char *data); /* gs_input.c: the keyboard and the controllers */
 void Port_NetLeave(void);
@@ -183,7 +186,7 @@ static uint32_t sOpts[2]; /* by player: 0 = not known */
 
 static uint32_t own_options(void) {
 #if defined(PORT_PS3)
-    const char *root = getenv("BT3_SAVES") != NULL ? getenv("BT3_SAVES") : "/dev_hdd0/game/BT3P00001/USRDIR/saves";
+    const char *root = getenv("BT3_SAVES") != NULL ? getenv("BT3_SAVES") : Port_WritePath("saves");
 #else
     const char *root = getenv("BT3_SAVES") != NULL ? getenv("BT3_SAVES") : "saves";
 #endif
@@ -2246,7 +2249,7 @@ int Port_NetActive(void);
    aside for what this copy plays (BT3_NET_VOICE=alt; snd_adx.c, snd_se.c). 1 = the second set. */
 static int own_voice_alt(void) {
 #if defined(PORT_PS3)
-    const char *root = getenv("BT3_SAVES") != NULL ? getenv("BT3_SAVES") : "/dev_hdd0/game/BT3P00001/USRDIR/saves";
+    const char *root = getenv("BT3_SAVES") != NULL ? getenv("BT3_SAVES") : Port_WritePath("saves");
 #else
     const char *root = getenv("BT3_SAVES") != NULL ? getenv("BT3_SAVES") : "saves";
 #endif
