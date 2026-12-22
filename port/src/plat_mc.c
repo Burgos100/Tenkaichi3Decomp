@@ -72,15 +72,16 @@ static int request(int cmd, int result) {
  *     /dev_hdd0/home/<user>/savedata/BASLUS21678DBZT3/
  *         PARAM.SFO      (TITLE, SUB_TITLE, CATEGORY=SD, SAVEDATA_DIRECTORY, icon list, ...)
  *         ICON0.PNG      (320x176 XMB icon, copied from the game's USRDIR)
- *         icon.sys       (the game's own PS2 save files, unchanged)
+ *         icon.sys       (the game's own PS2 save files)
  *         dbzsm.ico
  *         BASLUS-21678DBZT3
  *
- * XMB and Apollo therefore see ordinary PS3 save data; the game's big-endian PS2 data files stay exactly what
- * the game reads and writes. The hyphen is dropped from the SaveData directory name because PS3 directory names
+ * XMB and Apollo therefore see ordinary PS3 save data; the game's files are byte for byte those of a PS2 card or of
+ * the PC version (le.c), so they can be exchanged. The hyphen is dropped from the SaveData directory name because PS3 directory names
  * use the title-id style alphabet.
  */
 #include "ps3_config.h"
+#include "../ps3/le/le.h"
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
@@ -107,6 +108,7 @@ static int ps3_file_exists(const char *path) {
 
 /* "/dev_hdd0/home/<user>/savedata", preferring a user that already has this game's save. */
 static void ps3_sd_init(void) {
+    extern void Port_SettingText(const char *name, const char *def, char *out, int size);
     DIR *d;
     struct dirent *e;
     char first[256] = "";
@@ -116,6 +118,12 @@ static void ps3_sd_init(void) {
         return;
     }
     sSdRootReady = 1;
+    /* test_save_root: a folder for the saves of a test, so that it cannot touch the player's */
+    Port_SettingText("test_save_root", "", sSdRoot, sizeof(sSdRoot));
+    if (sSdRoot[0] != '\0') {
+        mkdir(sSdRoot, 0755);
+        return;
+    }
     d = opendir(PS3_SD_HOME);
     while (d != NULL && (e = readdir(d)) != NULL) {
         char base[256], probe[400];
@@ -316,6 +324,58 @@ static void ps3_sd_ensure(const char *gameDir) {
     }
 }
 
+/* A save's data file ("BASLUS-21678DBZT3", "BASLUS-21678DBZT3R01"), not its icons or the metadata. */
+static int ps3_is_data(const char *path) {
+    const char *name = strrchr(path, '/');
+    return name != NULL && strncmp(name + 1, PS3_SD_PREFIX, strlen(PS3_SD_PREFIX)) == 0;
+}
+
+/* Writes a whole data file beside the old one, which is only given up once the new one is complete. An old file that
+   cannot be read (damaged, or not of this game) is never given up: it stays as "<name>.bad0" ... */
+static int ps3_replace(const char *path, const u8 *data, size_t size) {
+    char tmp[620], bad[620];
+    FILE *f;
+    u8 *old;
+    size_t n = 0;
+    int i, ok;
+
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    f = fopen(tmp, "wb");
+    ok = f != NULL && fwrite(data, 1, size, f) == size;
+    if (f != NULL && fclose(f) != 0) {
+        ok = 0;
+    }
+    old = malloc(size + 1);
+    if (!ok || old == NULL) {
+        free(old);
+        remove(tmp);
+        return 0;
+    }
+    f = fopen(path, "rb");
+    if (f != NULL) {
+        n = fread(old, 1, size + 1, f);
+        fclose(f);
+    }
+    ok = n == 0 || (n == size && Le_SaveToNative(old, (u32)size));
+    free(old);
+    if (ok) {
+        remove(path);
+    } else {
+        for (i = 0; i < 100; i++) {
+            snprintf(bad, sizeof(bad), "%s.bad%d", path, i);
+            if (!ps3_file_exists(bad)) {
+                break;
+            }
+        }
+        if (i == 100 || rename(path, bad) != 0) {
+            remove(tmp);
+            return 0;
+        }
+        fprintf(stderr, "bt3: save %s could not be read: kept as %s\n", path, bad);
+    }
+    return rename(tmp, path) == 0;
+}
+
 /* Card root ("*" / the empty name) or a mapped file path. Does not create anything. */
 static int host_path(int port, const char *name, char *out, size_t size) {
     char game[64], ps3Dir[40];
@@ -410,6 +470,14 @@ int func_002A1E58(int port, int slot, char *name, int mode) {
     if (fd == MC_FILES) {
         return request(2, -7); /* too many open files */
     }
+#if defined(PORT_PS3)
+    if (ps3_is_data(path) && !ps3_file_exists(path)) {
+        /* switched off between the two last steps of ps3_replace: the new file is complete */
+        char tmp[620];
+        snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+        rename(tmp, path);
+    }
+#endif
     f = fopen(path, (mode & 2) ? "r+b" : "rb");
     if (f == NULL && (mode & 0x200)) {
         f = fopen(path, "w+b");
@@ -489,6 +557,12 @@ int func_002A2208(int fd, void *buf, int size) {
     fseek(f, sMc[fd].pos, SEEK_SET);
     Port_StateTouch(buf, (size_t)size); /* (gs/state.c: file data straight into watched memory) */
     n = (int)fread(buf, 1, (size_t)size, f);
+#if defined(PORT_PS3)
+    if (n == size && size >= 0x38 && ps3_is_data(sMc[fd].path) && !Le_SaveToNative(buf, (u32)size)) {
+        fprintf(stderr, "bt3: save %s: wrong sum\n", sMc[fd].path);
+        memset(buf, 0xFF, 0x10); /* the game compares only half of the sum: no value it accepts */
+    }
+#endif
     sMc[fd].pos += n;
     return request(5, n);
 }
@@ -501,6 +575,28 @@ int func_002A2320(int fd, void *buf, int size) {
     if (fd < 0 || fd >= MC_FILES || !sMc[fd].open || (f = host_file(fd)) == NULL) {
         return request(6, -4);
     }
+#if defined(PORT_PS3)
+    {
+        u8 *disk = malloc((size_t)size);
+        if (disk == NULL) {
+            return request(6, -8);
+        }
+        memcpy(disk, buf, (size_t)size);
+        if (Le_SaveToDisk(disk, (u32)size)) {
+            if (ps3_is_data(sMc[fd].path)) {
+                fclose(f);
+                sHost[fd] = NULL;
+                n = ps3_replace(sMc[fd].path, disk, (size_t)size) ? size : -8;
+            } else {
+                fseek(f, sMc[fd].pos, SEEK_SET);
+                n = (int)fwrite(disk, 1, (size_t)size, f);
+            }
+            free(disk);
+            return request(6, n);
+        }
+        free(disk);
+    }
+#endif
     fseek(f, sMc[fd].pos, SEEK_SET);
     n = (int)fwrite(buf, 1, (size_t)size, f);
     fflush(f);

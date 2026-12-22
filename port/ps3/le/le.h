@@ -37,6 +37,11 @@ int Le_ConvertCamAnim(uint8_t *anim, uint32_t size, int apply);
 
 int Le_ConvertStage(int id, uint8_t *file, uint32_t size);     /* le_stage.c: stages and stage transitions */
 
+/* Memory card files (le.c), told apart by their size. ToNative also takes the native files of earlier builds; 0 = not
+   a sound save (its sums are wrong), left as it was. ToDisk makes the sums too; 0 = another kind of file. */
+int Le_SaveToNative(uint8_t *file, uint32_t size);
+int Le_SaveToDisk(uint8_t *file, uint32_t size);
+
 /* Converts file id (File_OpenById's numbering), just read into file. Files of other kinds are left alone. */
 void Port_FileToNative(int id, void *file, int size);
 
