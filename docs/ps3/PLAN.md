@@ -54,7 +54,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | 0.2 | Punto único de conversión y `le_check` | principal | — | Enlazado; el juego llama a `Port_FileToNative` | hecha |
 | 0.3 | **PC de referencia** sin ventana en Docker: misma pelea de demostración, volcado de estado por tick | `ps3-referencia` | — | Dos ejecuciones dan el mismo volcado en los ticks 1, 60 y 300 | hecha |
 | 0.5 | Reparar el build de PC de la rama actual (7 archivos no compilan desde el fork) | `ps3-referencia` | 0.3 | `BT3_REF=HEAD` da el mismo estado que `48d66c1` en los ticks 1, 60 y 300 | hecha |
-| 0.4 | Volcado equivalente en PS3 y comparador que tenga en cuenta el orden de bytes | `ps3-referencia` | 0.3, 1.7 | Lista las variables distintas por nombre | en curso |
+| 0.4 | Volcado equivalente en PS3 y comparador que tenga en cuenta el orden de bytes | `ps3-referencia` | 0.3, 1.7 | Lista las variables distintas por nombre | hecha |
 
 ### Fase 1 — Cargar una pelea (sin exigir imagen)
 
@@ -67,7 +67,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | 1.5 | Escenarios: geometría, colisión, rutas y animación (0x171-0x1C0) | `le_stage.c`, `stg*`, `col_*` | `ps3-datos` | 0.2 | `le_check` acepta todos los escenarios | hecha |
 | 1.6 | Conversiones numéricas de 64 bits a float | `ps3softint.c`, `plat_libm.c` | `ps3-runtime` | — | Coinciden bit a bit con el PC en casos límite y al azar | hecha |
 | 1.7 | **Integración:** la pelea carga y avanza | los anteriores | principal | 1.1-1.6 | 600 ticks de pelea en RPCS3 sin cerrarse | hecha (1.300 fotogramas a velocidad completa, casi sin dibujo) |
-| 1.8 | Corregir diferencias de estado con el PC | según el hallazgo | `ps3-datos` | 0.4, 1.7 | Vida, posición y acción iguales en los ticks 1, 60 y 300 | bloqueada |
+| 1.8 | Corregir diferencias de estado con el PC | según el hallazgo | `ps3-datos` | 0.4, 1.7 | Vida, posición y acción iguales en los ticks 1, 60 y 300 | hecha (iguales hasta el tick 1.335); falta explicar el rand de C desde el 527 |
 
 ### Fase 2 — Velocidad de la lógica
 
@@ -107,7 +107,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | 5.2 | Clasificar los 245 rellenos: implementar, dejar inofensivo o quitar | `ps3-runtime` | 1.7 | Ninguno se invoca en una sesión normal | en curso |
 | 5.3 | Guardado y carga; compatibilidad con partidas de PS2/PC | `ps3-datos` | 5.1 | Guardar, reiniciar y cargar sin pérdida | en curso |
 | 5.4 | Dos mandos, vibración y sticks | `ps3-runtime` | 1.7 | 1P vs 2P completo | lista, después de 5.2 |
-| 5.5 | Peleas de resistencia: todos los personajes, escenarios y transformaciones | `ps3-pruebas` | 3.5, 4.3 | 161 personajes y todos los escenarios sin cierres | bloqueada |
+| 5.5 | Peleas de resistencia: todos los personajes, escenarios y transformaciones | `ps3-pruebas` | 3.5, 4.3 | 161 personajes y todos los escenarios sin cierres | en curso (solo la lógica) |
 
 ### Fase 6 — PS3 real y publicación
 
