@@ -13,7 +13,7 @@
 
 /* Local view of the 0x7FC-byte progress block: only the control configuration is used. */
 typedef struct BtlTextProgress {
-#if defined(PORT)
+#if defined(PORT_PS3)
     /* The host's ViewProgress has three 8-byte pointers before the tail (see battle/view_a.h): 0x800, not 0x7F4. */
     /* 0x000 */ u8 unk0[0x800];
     /* 0x800 */ s32 controlType;

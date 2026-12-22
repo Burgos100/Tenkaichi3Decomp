@@ -74,6 +74,9 @@ static int by_ticks(void) {
     return on || Port_NetSession();
 }
 
+extern uint8_t *Port_FileLoad(const char *path, long *size);                        /* plat_file.c */
+extern int Port_FileExists(const char *path);                                       /* plat_file.c */
+
 /* The length of an ADX file in vertical blanks (59.94 a second), -1 if it loops, 0 if it cannot be read. */
 static int adx_blanks(const char *path) {
     uint8_t h[0x40];
@@ -167,8 +170,6 @@ static int sMono, sTried;
 static unsigned sFeedCalls; /* callbacks from SDL so far (BT3_SND_VERBOSE prints it at a stop) */
 
 extern int Port_FilePath(int ptid, int flid, const char *fname, char *out, int size); /* plat_file.c */
-extern uint8_t *Port_FileLoad(const char *path, long *size);                        /* plat_file.c */
-extern int Port_FileExists(const char *path);                                       /* plat_file.c */
 
 /* gs/snd_ma.c: a song or sound mod from outside the disc in mp3/wav/flac, played as it is by miniaudio. */
 extern int PortMa_Format(const char *path);

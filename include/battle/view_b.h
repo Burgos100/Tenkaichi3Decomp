@@ -192,7 +192,7 @@ typedef struct ProgressTeam {
 
 /* gProgress as this file uses it (ViewProgress in battle/view_a.h has the other fields). Local view. */
 typedef struct MenuUtilProgress {
-#if defined(PORT)
+#if defined(PORT_PS3)
     /* The host's ViewProgress has three 8-byte pointers after fileBase: every field from flags on is 12 bytes
        further into the block than on the PS2 (flags 0x20, demoPick 0x30, team 0x6A8). */
     /* 0x000 */ u8 unk0[0x20];

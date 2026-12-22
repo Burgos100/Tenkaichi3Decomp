@@ -172,7 +172,7 @@ typedef struct BtlScriptCmdReward {
 
 /* The part of the progress struct (gProgress) the handlers touch; local view. */
 typedef struct BtlScriptCmdProgress {
-#if defined(PORT)
+#if defined(PORT_PS3)
     /* The host's ViewProgress has three 8-byte pointers before difficulty (see battle/view_a.h): 0x48, not 0x3C. */
     /* 0x00 */ s32 unk0;       /* 0 / 1: picks the text file set (language) */
     /* 0x04 */ u8 unk4[0x44];
