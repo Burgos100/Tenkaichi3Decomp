@@ -22,7 +22,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | Matemática | Todo por software salvo `gs_core.c`; `__floatdisf` está mal hecha |
 | Gráficos | 2D por software y un backend RSX 2D. 3D: `GsGpu_DrawVu0/4/6` vacías, `GsVu1_Unpack` sin orden de bytes |
 | Sonido | Un pitido de prueba. Sin efectos, música ni voces |
-| Funciones ausentes | 226 rellenos que devuelven 0 y 19 objetos a cero (ver `port/build/ps3/stubs.c`) |
+| Funciones ausentes | Ninguna; las del PC que no tienen sentido en PS3 están en `port/ps3/ps3absent.c`, con el motivo |
 | PS3 real | Nada comprobado por nosotros |
 
 ## 2. Decisiones de arquitectura
@@ -104,9 +104,9 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | Id | Tarea | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|
 | 5.1 | Recorrer los demás menús: Dragon History, torneos, tienda, evolución, opciones, repeticiones | `ps3-datos` | 1.7 | Cada pantalla abre, funciona y sale | en curso |
-| 5.2 | Clasificar los 245 rellenos: implementar, dejar inofensivo o quitar | `ps3-runtime` | 1.7 | Ninguno se invoca en una sesión normal | en curso |
+| 5.2 | Clasificar los 245 rellenos: implementar, dejar inofensivo o quitar | `ps3-runtime` | 1.7 | Ninguno se invoca en una sesión normal | hecha (0 rellenos) |
 | 5.3 | Guardado y carga; compatibilidad con partidas de PS2/PC | `ps3-datos` | 5.1 | Guardar, reiniciar y cargar sin pérdida | en curso |
-| 5.4 | Dos mandos, vibración y sticks | `ps3-runtime` | 1.7 | 1P vs 2P completo | lista, después de 5.2 |
+| 5.4 | Dos mandos, vibración y sticks | `ps3-runtime` | 1.7 | 1P vs 2P completo | hecha con mandos simulados; falta probar mandos reales |
 | 5.5 | Peleas de resistencia: todos los personajes, escenarios y transformaciones | `ps3-pruebas` | 3.5, 4.3 | 161 personajes y todos los escenarios sin cierres | en curso (solo la lógica) |
 
 ### Fase 6 — PS3 real y publicación
