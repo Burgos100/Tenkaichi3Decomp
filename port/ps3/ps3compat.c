@@ -85,6 +85,12 @@ static int Port_IsBt3DataName(const char *name) {
 }
 char *getenv(const char *name) {
     if (Port_IsBt3DataName(name)) return sBt3DataEnv;
+    /* test_demo=1: voices and music end by the game's blanks, not the sound's clock (snd_adx.c, by_ticks), as in
+       the PC run it is compared with */
+    if (strcmp(name, "BT3_SOUND_TICKS") == 0) {
+        extern int Port_Setting(const char *name, int def);
+        return Port_Setting("test_demo", 0) != 0 ? "1" : NULL;
+    }
     return NULL;
 }
 int setenv(const char *name, const char *value, int overwrite) {
