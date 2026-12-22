@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include "port_libm.h" /* sinf: the console's own takes its argument in the FPU */
 #include <unistd.h>
 #include <audio/audio.h>
 #include <sys/thread.h>

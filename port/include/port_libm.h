@@ -34,6 +34,19 @@ double Port_pow(double, double); /* the one double function the game calls (the 
 #define expf Port_expf
 #define logf Port_logf
 #define pow Port_pow
+#ifdef PORT_PS3 /* also out of the console's libm, which works in the FPU's registers (port/tools/ps3link.py checks) */
+float Port_fminf(float, float);
+float Port_fmaxf(float, float);
+double Port_sqrt(double);
+double Port_floor(double);
+double Port_ceil(double);
+#define fminf Port_fminf
+#define fmaxf Port_fmaxf
+#define sqrt Port_sqrt
+#define floor Port_floor
+#define ceil Port_ceil
+#define __builtin_sqrtf Port_sqrtf
+#endif
 #define Ref_atan2f Port_atan2f /* the vector library's hook for the game's atan2f */
 /* The PS2 C library's generator (port/src/plat_sys.c), not the host's. */
 #define rand Port_Rand

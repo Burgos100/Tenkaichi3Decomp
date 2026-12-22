@@ -94,7 +94,7 @@ Dos trampas que la prueba destapó, ambas silenciosas:
 | Riesgo | Respuesta |
 |---|---|
 | Un objeto olvidado en la ABI vieja: argumentos basura, sin error al enlazar | Un solo cambio para todos; comparar firmas `define`/`declare` del IR tras compilar |
-| Declaraciones que no casan. 7.566 funciones revisadas, 4 usos malos: `EftBodyFx_Start` y tres de `newlib_libm` | Corregirlos antes; **ya fallan hoy** (abajo). Las llamadas por puntero no están revisadas |
+| Declaraciones que no casan. 7.566 funciones revisadas, 4 usos malos: `EftBodyFx_Start` y tres de `newlib_libm` | Corregidos (abajo). Las llamadas por puntero no están revisadas |
 | NaN o infinito en bucles del juego | Proteger el divisor en toda división |
 | Los `double` truncarían (en la PS2 redondean al más cercano) | Solo los usan `menu_za_d.c` y `vu0_b.c`; dejar ahí las rutinas actuales |
 | Se da por malo un build bueno por mirar RPCS3 | Conservar el build por software, elegible con una opción |
@@ -109,10 +109,10 @@ Dos trampas que la prueba destapó, ambas silenciosas:
 5. Medir ms por tick: software, exacta y rápida. Pasar a la rápida solo si la exacta no llega al presupuesto.
 6. VU0 en línea escalar; después decidir 2.4 entre SPU y AltiVec según la medida.
 
-## Fallos de hoy que aparecieron al estudiar **[medido]**
+## Fallos que aparecieron al estudiar, ya corregidos **[medido]**
 
-- `sinf`/`cosf`/`tanf` dan **0** con |x| grande (201 bien, 250 mal): `newlib_shim.h` renombra `scalbnf` y `copysignf` pero
-  no los declara, y se llaman con `double` y resultado `int`. El objeto del PC se compila con la misma llamada errónea.
-- `EftBodyFx_Start`: `FxArg3` mide 16 bytes y `EftBodyFxArg` 12. En big-endian la escala llega sin inicializar, no 1,0.
-- `__builtin_sqrtf` (`btl_cam.c:429`) y `floorf`, `ceilf`, `fminf`, `fmaxf`, `sqrtf` de `menu_text.c` (y `sinf` en
-  `ps3audio.c`) van a la libm de la consola, que lee f1 mientras el llamador usa r3. El paso a hard-float lo arregla.
+- `sinf`/`cosf`/`tanf` daban 0, 1 y 0 con |x| > 201,06, en PS3 y en el PC: `newlib_shim.h` no declaraba `scalbnf` ni
+  `copysignf`. Ahora el error no pasa de 2e-7 en todo el rango, y PS3 y PC dan los mismos bits.
+- `EftBodyFx_Start`: `FxArg3` medía 16 bytes y `EftBodyFxArg` 12; en big-endian la escala llegaba sin inicializar.
+- `btl_cam.c`, `menu_text.c` y `ps3audio.c` llamaban a la libm de la consola, que lee f1 y no r3. `port_libm.h` ya cubre
+  esas funciones y `ps3link.py` para el enlace si vuelve a pasar. Al cambiar a hard-float hay que ajustar su `HARD_FLOAT`.

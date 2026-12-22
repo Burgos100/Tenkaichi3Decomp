@@ -15,6 +15,9 @@ STUB_OBJ = HAL / "stubs.o"
 MAP = HAL / "bt3.map"
 LIBS = ["-Wl,--start-group", "-llv2", "-lio", "-lsysutil", "-lrt", "-lsysfs", "-lsysmodule", "-lrsx", "-lgcm_sys", "-laudio", "-lm", "-lpthread", "-Wl,--end-group"]
 
+HARD_FLOAT = {"plat_libm.o", "gs_rsx2d.o", "p_port_src_gs_gs_core.o"}  # built for the FPU (halbuild.sh, ps3port.py)
+SOFT_LIBRARY = {"plat_libm.o", "ps3softint.o", "p_port_src_softfloat_ps2.o"}  # the maths soft-float code calls
+
 
 def objects(include_stubs=False):
     keep = {"ps3time.o", "ps3pad.o", "main_ps3.o", "plat_stub.o", "plat_libm.o", "ps3softint.o", "ps3video.o", "ps3memory.o", "ps3sync.o", "ps3compat.o", "ps3audio.o", "gs_rsx2d.o",
@@ -72,8 +75,33 @@ def missing(result):
     return sorted(set(re.findall(r"undefined reference to \x60([A-Za-z_][A-Za-z0-9_]*)'", result.stderr)))
 
 
+def symbols(flag, files):
+    out = subprocess.run(["ppu-nm", "-A", flag] + [str(f) for f in files], capture_output=True, text=True).stdout
+    return {(line.split(":")[0], line.split()[-1]) for line in out.splitlines()}
+
+
+def wrong_abi():
+    """Floating-point routines on the wrong side. The console's libraries (and HARD_FLOAT) pass floats in the
+    FPU's registers, the rest of the program in integer ones: nothing fails, the values are just wrong."""
+    files = objects()
+    own = {name for _, name in symbols("--defined-only", files)}
+    libm, libgcc = [subprocess.run(["ppu-gcc", option], capture_output=True, text=True).stdout.strip()
+                    for option in ("-print-file-name=libm.a", "-print-libgcc-file-name")]
+    console = {name for _, name in symbols("--defined-only", [libm])} | {"atof", "strtod", "strtof", "strtold"}
+    console |= {name for _, name in symbols("--defined-only", [libgcc]) if re.match(r"__\w*[sdt][fc]", name)}
+    assert {"sinf", "__fixunssfdi"} <= console, "the console's libm.a or libgcc.a was not found"
+    soft = {name for _, name in symbols("--defined-only", [f for f in files if f.name in SOFT_LIBRARY or "newlib_libm" in f.name])}
+    return sorted(f"{pathlib.Path(obj).name} calls {name}" for obj, name in symbols("-u", files)
+                  if name in (soft if pathlib.Path(obj).name in HARD_FLOAT else console - own))
+
+
 def main():
     HAL.mkdir(parents=True, exist_ok=True)
+    wrong = wrong_abi()
+    if wrong:
+        print("LINK FAILED: floats would be passed in the wrong registers (see port/include/port_libm.h):")
+        print("\n".join("  " + line for line in wrong))
+        return 1
     print("link layout: standard PSL1GHT")
     result = link(["-msoft-float"])
     count = 0

@@ -20,6 +20,11 @@ static uint64_t q(double x) { uint64_t v; __builtin_memcpy(&v, &x, 8); return v;
    port/third_party/newlib_libm, compiled with software float). What is left here is not called by the simulation. */
 F1(ceilf) F1(expf) F1(logf)
 F2(fmodf)
+#ifdef __PPU__ /* PORT_PS3: port_libm.h renames these there only */
+F2(fminf) F2(fmaxf)
+#define D1(name) uint64_t Port_##name(uint64_t a) { return q(name(d(a))); }
+D1(sqrt) D1(floor) D1(ceil)
+#endif
 
 /* pow: called once by the game, by the replay list for its slot number (src/menu/menu_za_d.c). It went to the host's
    own, which takes its arguments in the float unit: the list divided by whatever came back, often 0, and the game
