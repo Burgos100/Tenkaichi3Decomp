@@ -166,6 +166,23 @@ void CharRef_Init(s32 section) {
     gCharRef->imageAlpha = 1.0f;
     gCharRef->commentBase = 9;
     gCharRef->voiceLine = -1;
+#if defined(PORT_PS3)
+    {
+        /* shortcut: lower271 leaves constant indices into a global pointer table 8 bytes apart, so the table is
+           filled through a pointer; drop this when lower271 lowers them. */
+        void (**state)(void) = gCharRefState;
+
+        state[CHARREF_ST_INTRO] = CharRef_StateIntro;
+        state[CHARREF_ST_LIST] = CharRef_StateList;
+        state[CHARREF_ST_DETAILS] = CharRef_StateDetails;
+        state[CHARREF_ST_PROFILE] = CharRef_StateProfile;
+        state[CHARREF_ST_VOICE] = CharRef_StateVoice;
+        state[CHARREF_ST_COMMENT] = CharRef_StateComment;
+        state[CHARREF_ST_COSTUME] = CharRef_StateCostume;
+        state[CHARREF_ST_VIEW] = CharRef_StateView;
+        state[CHARREF_ST_VIEW_WAIT] = CharRef_StateViewWait;
+    }
+#else
     gCharRefState[CHARREF_ST_INTRO] = CharRef_StateIntro;
     gCharRefState[CHARREF_ST_LIST] = CharRef_StateList;
     gCharRefState[CHARREF_ST_DETAILS] = CharRef_StateDetails;
@@ -175,6 +192,7 @@ void CharRef_Init(s32 section) {
     gCharRefState[CHARREF_ST_COSTUME] = CharRef_StateCostume;
     gCharRefState[CHARREF_ST_VIEW] = CharRef_StateView;
     gCharRefState[CHARREF_ST_VIEW_WAIT] = CharRef_StateViewWait;
+#endif
     CharRef_BuildList();
 }
 
