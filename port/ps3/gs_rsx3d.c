@@ -951,7 +951,10 @@ static void keep_inside(const GsVertex *v, int n, float st[3][3], const float si
         step = pmax > pmin ? (cmax - cmin) / (pmax - pmin) : 0.0f; /* texels in a GS pixel */
         lo = floorf((cAtMax >= cAtMin ? cmin : cmin + step) + 1.0f / 64.0f) + 0.5f;
         hi = floorf(cAtMax >= cAtMin ? cmax - step + 1.0f / 64.0f : cmax - 1.0f / 64.0f) + 0.5f;
-        if (hi < lo) {
+        if (hi <= lo) {
+            if (cmax - cmin > 1.5f) {
+                continue; /* a slice of a picture (gfxm_c.c Port_FeatherQuad): held, all of it would be one colour */
+            }
             hi = lo;
         }
         for (k = 0; k < n; k++) {
@@ -1252,15 +1255,17 @@ static int out_begin(void) {
     return 1;
 }
 
-/* The picture's size from the next frame on: the GS's, or what of the display it fills (scene_height), up to BIG_W x
-   BIG_H. What was in it is lost, so not while a cut fades. */
+/* The picture's size from the next frame on: the GS's, or as many lines as scene_height says, up to the display's and to
+   BIG_W x BIG_H, in the shape it is shown in. What was in it is lost, so not while a cut fades. */
 static void scene_size(void) {
     uint32_t r[4], big = gRsx3dHeight > PIC_H && sSizeOff[1][0] != 0, tw = PIC_W, th = PIC_ROWS, i;
 
     if (big) {
         Port_Ps3VideoPictureRect(&r[0], &r[1], &r[2], &r[3]);
-        tw = (r[2] < BIG_W ? r[2] : BIG_W) & ~15u; /* a pitch the RSX takes */
-        th = r[3] < BIG_H ? r[3] : BIG_H;
+        th = (uint32_t)gRsx3dHeight < BIG_H ? (uint32_t)gRsx3dHeight : BIG_H;
+        th = r[3] < th ? r[3] : th;
+        tw = r[2] * th / r[3];
+        tw = (tw < BIG_W ? tw : BIG_W) & ~15u; /* a pitch the RSX takes */
     }
     if (sFade || (tw == sSurf[AT_PIC].tw && th == sSurf[AT_PIC].th)) {
         return;
