@@ -22,13 +22,22 @@ contenedor de `referencia/`: `BT3_DEMO=1 BT3_GS=1 BT3_GS_FROM=<fotograma> BT3_SH
 
 | Destino | Formato | Tamaño | Uso |
 |---|---|---|---|
-| Imagen | A8R8G8B8 + Z24S8 | 512×448 en 512×512 | 1 MB + 1 MB; sustituye al destino del 2D y su Z16 |
+| Imagen | A8R8G8B8 + Z24S8 | 512×448 en 512×512, o 1280×720 (abajo) | 1 MB + 1 MB, o 3,5 + 3,5; sustituye al destino del 2D y su Z16 |
 | Página 0x150 | A8R8G8B8 | 256×256 | Sombra de luchadores (programa 6) y primer paso del brillo |
 | 0x170, 0x1F6, 0x1F8 | A8R8G8B8 | 128², 64², 64² | Cadena del brillo |
-| Dos copias de la imagen | A8R8G8B8 | 512×448 | Número de objeto de cada píxel (su alfa); fotograma del que parte un fundido |
+| Dos copias de la imagen | A8R8G8B8 | El de la imagen | Número de objeto de cada píxel (su alfa); fotograma del que parte un fundido |
 | Búfer de pantalla | A8R8G8B8 + Z24S8 propio | 1280×720 | La imagen ampliada y, encima, el HUD a su tamaño (abajo) |
 
-- Resolución de PS2 primero: comparable con el software. Subirla es la tarea 3.7.
+- **Tamaño de la imagen: `scene_height`.** 448 (por defecto) es el del GS, píxel a píxel, comparable con el software. Más
+  (hasta 720) la dibuja con esas líneas y la forma de la pantalla: 1280×720 en 16:9, 960×720 en 4:3. Solo cambian el visor y el
+  recorte; las coordenadas siguen siendo las del GS. Entonces:
+  - nada se desplaza 7/16 de píxel (`large`), y el 2D se queda dentro de su recorte, como en el HUD;
+  - las páginas de trabajo siguen al tamaño de la PS2 y no leen la imagen grande, sino una reducida a 512×448 (`AT_SMALL`) en la que
+    cada píxel es la media de los que cubre: es la regla del PC (`GLOW_NATIVE`), sin la cual el brillo parpadea;
+  - el contorno mide un píxel de PS2 (1,9 × 1,6), estrechado en 16:9 como en el PC;
+  - cuesta 14 MB de vídeo y cuatro veces los píxeles. **[consola]** el tiempo.
+- `test_scene_ab=1` con `test_console_log=1` alterna 448 y 720 en cada tramo del registro, que dice el tamaño de cada uno. El cambio
+  espera al final de un fundido, cuya imagen de partida se perdería.
 - **HUD nítido.** Con la marca 0x70 (`BtlGame_Draw`) la imagen se amplía ya al búfer de pantalla y lo que falta del
   fotograma (HUD, pausa, textos, fundidos) se dibuja allí: los mismos dibujos, con otro destino. Vale porque nada de eso lee la
   imagen ni la profundidad: solo el color y el alfa que escribe él mismo, y la máscara de las barras va en la plantilla propia.
@@ -80,7 +89,7 @@ contenedor de `referencia/`: `BT3_DEMO=1 BT3_GS=1 BT3_GS_FROM=<fotograma> BT3_SH
 | `gs` (vértices) | 7 | 0 | 32 | 3 |
 | `gs` (fragmentos) | 10, una lectura de textura | 3 | 0 | 3 interpoladores |
 | `table` (fragmentos) | 5, dos lecturas | 2 | 0 | 2 interpoladores |
-| `edge` (fragmentos) | 33, diez lecturas | 5 | 0 | 3 interpoladores |
+| `edge` (fragmentos) | 34, diez lecturas | 5 | 0 | 3 interpoladores |
 
 - Constantes 0..23 = primeros 24 cuádruples de la memoria de VU1, tal cual: una llamada a
   `rsxLoadVertexProgramParameterBlock` por tira, solo si cambian. 24..30 = estado del dibujo (`scene.cgh`).
@@ -130,6 +139,7 @@ El PC descarta los que dependen de la memoria de la PS2 (`draw_state`) y los sus
 | Contorno | `edge.fp`: compara el número con los cuatro vecinos y resta 0x64 a la imagen |
 | Brillo y desenfoque | Cadena 0x150 → 0x170 → 0x1F6 ↔ 0x1F8 con sprites normales; bordes con `CLAMP_TO_EDGE` |
 | Sombra en el suelo | Silueta en 0x150, leída como textura por `vu6` con DATE + FBA |
+| Luchador pegado a la cámara (`GfxAlphaKey`) | Solo escribe su número, 0xF4 a 0xFE, y el tinte lo colorea. Por encima de 0x80 no cabe: se escribe un byte impar, que ningún otro número usa, y `table_get` lo deshace |
 | Fundido entre planos | `GsGpu_Snapshot` copia la imagen; el juego recibe negro y su sprite dibuja la copia |
 
 Son del juego, no fallos: el filo recto de explosiones y polvo contra el suelo (el PC lo dibuja igual en el mismo
@@ -145,9 +155,9 @@ No se portan: paquetes de texturas, luz de borde de los mods, muestreo por bloqu
 
 ## 10. Memoria de vídeo (256 MB)
 
-Pantalla 2 × 3,5 MB (720p) y su plantilla 8 MB (cabe 1080p), imagen y profundidad 2 MB, destinos de trabajo 2,4 MB, anillos
-9 MB, texturas 64 MB: unos 92 MB.
-Queda margen para la geometría del escenario y más texturas.
+Pantalla 2 × 3,5 MB (720p) y su plantilla 8 MB (cabe 1080p), imagen y profundidad 2 MB, copias y páginas de trabajo 2,4 MB, vértices
+38 MB (24 de ellos, las mallas que se quedan), texturas 64 MB, y las del 2D por software, 69 MB: unos 191 de los 249 que da el sistema.
+Quedan 58 MB; con `scene_height=720`, 44 MB.
 
 ## 11. Riesgos
 
