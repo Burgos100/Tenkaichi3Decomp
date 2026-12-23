@@ -40,10 +40,9 @@ líneas «medidas» de la próxima prueba en la consola dirán los de verdad.
 | | Cuesta hoy | Por qué se ganaría | Esfuerzo | Riesgo |
 |---|---|---|---|---|
 | 1. Medir otra vez en la consola | | lo de arriba cambia el reparto entero | nada | nada |
-| 2. Imagen intermedia para 60 | una imagen más por paso | la lógica sigue a 30 y va en su hilo: en 33,3 ms caben dos imágenes si cada una baja de 16; el PC lo hace (`GsGpu_Interp*`) | alto | medio, y un refresco más de retraso |
-| 3. Juntar en memoria las funciones del dibujo | 0,6-0,9 ms de 5-7 (modelo) son fallos de la caché de instrucciones | hoy caen según el orden de los objetos | bajo | bajo |
-| 4. Resumir menos veces los mismos bloques | `blk_id` y `Gs_PageHash`, 0,7-1 ms (modelo) | lo más caro que queda | medio | medio |
-| 5. Reiniciar el anillo de órdenes sin esperar al chip | hasta 6,5 ms una de cada muchas imágenes (calculado) | lo siguiente cabe delante de lo que el chip lee | bajo | medio |
+| 2. Imagen intermedia para 60 | una imagen más por paso | abajo, «Diseño» | alto | medio |
+| 3. Resumir menos veces los mismos bloques | `blk_id` y `Gs_PageHash`, 0,7-1 ms (modelo) | lo más caro que queda | medio | medio |
+| 4. Reiniciar el anillo de órdenes sin esperar al chip | hasta 6,5 ms una de cada muchas imágenes (calculado) | lo siguiente cabe delante de lo que el chip lee | bajo | medio |
 
 ## Lo que no merece la pena
 
@@ -55,6 +54,85 @@ líneas «medidas» de la próxima prueba en la consola dirán los de verdad.
   funciones llenas de decisiones, que es lo que peor hace un SPU. Volver a mirarlo si la consola dice otra cosa.
 - **Juntar dibujos con el mismo estado**: el de Vita no ganó; aquí casi todos cambian de textura.
 - **El chip gráfico**: no es el límite.
+- **Juntar en memoria las funciones del dibujo**: el código que toca una lista ocupa 70 KB y la caché de instrucciones, 32.
+  Puestas en el mejor orden, de 5,29 a 5,18 ms (modelo), y en la consola la comparte además el hilo del juego.
+
+## Diseño: imagen intermedia para 60 (`fps60`, 0 por defecto)
+
+**Estado.** Hecho: la mezcla (`gs_interp3d.c`, `port/tests/ps3interp`), el paso de dos imágenes por paso a la pantalla
+(`ps3video.c`, `port/tests/ps3video`) y las órdenes que lo unen (`between` en `gs_rsx3d.c`). Corre en RPCS3 en combates enteros y
+divididos, menús, pausa y K.O. Con `fps60=0` las órdenes del RSX y las imágenes son las mismas que sin ella. **Nada de esto
+ha corrido en una consola.**
+
+**Qué es.** El juego sigue calculando 30 pasos por segundo. Entre las imágenes n-1 y n se enseña otra con los modelos y la
+cámara a medio camino. No se inventa el futuro: hay que tener n antes de enseñar la intermedia.
+
+**Cómo lo hace el PC** (`gs_draw.c`, `interp_*`). Guarda la lista de dibujos, empareja cada bloque de constantes de n con el de
+n-1 que dibuja la misma malla (firma de sus primeros vértices; entre iguales, los huesos más parecidos), mezcla las matrices
+y vuelve a dibujar todo dos veces. La cámara va por la raíz cuadrada de su cambio, no por la media de las matrices, que
+encoge el escenario en los giros. Los efectos, que el juego ya transforma él mismo, se emparejan pieza a pieza.
+
+**Aquí, lo más barato.** No hay lista de dibujos que repetir: están las órdenes del RSX, ya hechas. Mientras se recorre la
+lista se anota dónde cae cada bloque de constantes y de qué malla es. Al acabar:
+1. n se dibuja como hoy, pero en un búfer que espera;
+2. sus órdenes (menos las de la pantalla, que quedan entre la escena y el HUD) se copian a un búfer aparte, se cambian en la
+   copia las constantes por las mezcladas y el destino, y el RSX las ejecuta con una llamada (`rsxSetCallCommand`). Ni lista,
+   ni estados, ni texturas, ni vértices otra vez. Basta un búfer: el paso siguiente no empieza a dibujar hasta que el RSX
+   ha acabado este;
+3. el RSX enseña la intermedia y, un refresco después, n. Las esperas van en sus órdenes (`gcmSetWaitFlip` antes de cada
+   `gcmSetFlip`), no en el PPU, que solo espera a que el paso anterior esté dibujado. `gcmSetFlipImmediate` no sirve: la
+   libgcm del sistema lo rechaza (visto en RPCS3, que la ejecuta tal cual).
+
+**Emparejar.** Una malla que se queda en memoria de vídeo tiene ahí un lugar fijo: ese es su nombre. Lo que se hace nuevo en
+cada imagen (programas 94, 104 y la sombra), por la firma del PC. Cada mitad de la pantalla dividida, con su cámara.
+
+| Caso | Qué hace |
+|---|---|
+| Corte de cámara | sin intermedia: n sale en su lugar. Se sabe por el cambio de la cámara (más de 300 píxeles) o, sin escenario, por los luchadores |
+| Teletransporte | la pieza que salta más de media pantalla se queda en n: aparece ya en su destino. Si solo cambia de distancia se ve un paso a tamaño intermedio, como en el PC |
+| Malla que no estaba en n-1 | del escenario, con la cámara; de un luchador, en n |
+| HUD y textos | los de n en las dos: a 30, como hoy |
+| Efectos (polvo, auras, rayos, agua) | primera versión: los de n. **Se verán temblar respecto a lo que rodean** al mover la cámara; la segunda los empareja por piezas, como el PC |
+| Cámara que cruza el suelo entre n-1 y n | el PC lo mira triángulo a triángulo; aquí esos vértices están en memoria de vídeo, lentísima de leer. No se mira |
+
+**Retraso del mando: lo decide el usuario.** Desde que se lee el mando hasta que se ve la imagen que responde (calculado con 7 ms
+de lógica, 7 de dibujo y 7 de chip; nada de esto está medido en la consola):
+
+| | `late_input=0` (hoy) | `late_input=1` |
+|---|---|---|
+| `fps60=0` | 50 ms | 33 ms o menos |
+| `fps60=1`, la intermedia (medio movimiento) | 50 ms | 33 ms |
+| `fps60=1`, la imagen completa | **67 ms** | **50 ms** |
+
+Es decir, un refresco más, contando refrescos enteros. **De media son 24 ms** (`port/tests/ps3video`, pantalla y chip
+simulados, los mismos 7 ms: de 22,4 a 46,4 ms desde que empieza el dibujo), porque la intermedia también se dibuja antes.
+`late_input` («Low input lag» del PC: el mando se lee al final de la espera y no al principio) lo compensa: las dos cosas
+juntas quedan como hoy. En PS3 da la misma pelea y quita los 33 ms de espera entre el mando y la lista
+(`port/tests/ps3fight/late.sh`); en la consola está sin probar. Si dibujo y chip no caben en un refresco, con
+`late_input=0` son 83 ms.
+
+**Coste por paso.** Los mismos combates en RPCS3 con `fps60` a 0 y a 1; el chip es la suma de las dos imágenes:
+
+| | PPU, la intermedia | Chip, 448 líneas | Chip, 720 líneas | Órdenes copiadas |
+|---|---|---|---|---|
+| Entera | 0,44-0,48 ms | de 4,2 a 6,6 ms | de 3,5 a 6,4 | 280 KB |
+| Dividida | 0,85-0,88 | de 6,7 a 11,5 | de 5,9 a 11,2 | 500 KB |
+
+- PPU: 2,4 ms en el modelo para una lista de pelea entera (de 7,7 a 10,0), de 33,3. En el hilo de dibujo.
+- Chip: el doble en la consola, calculado: 13-16 ms de 33,3 a 448 líneas (6,2-7,8 por imagen). Con `scene_height=720`,
+  cuatro veces los píxeles: solo cabe si una imagen baja de unos 14 ms, y eso está sin medir. RPCS3 dibuja con la tarjeta del PC.
+- Memoria: ninguna de la principal que quede libre (el sitio de la copia es 1 MB del búfer de órdenes, que ya estaba), 0,5 MB del
+  montón de C y dos búferes de pantalla más, 7 MB de vídeo a 720p (calculado; con `scene_height=720` quedan unos 37).
+
+**Cuándo no la hay.** En los pasos que duran un refresco (menús); en un corte de cámara; tras un paso saltado, un cambio de
+`scene_height`, una pantalla dibujada por programa, un reinicio de las mallas o una captura para un fundido; y durante cuatro
+segundos cuando los pasos salen a más de 37 ms de media con ella: así vuelve a los 30 de hoy sea cual sea el motivo. Un paso suelto
+que llega tarde atrasa a los siguientes un refresco: el primero que iría sobrado sale sin intermedia y los adelanta. En RPCS3
+pasa más de la cuenta cuando sus refrescos no son regulares (vistos a 15 y 47 ms): hasta una de cada cinco.
+
+**Mirarla.** `test_capture_every=N` guarda en cada captura tres imágenes: la del paso anterior, la intermedia y la de este paso. El
+registro cuenta las intermedias y su tiempo de PPU («intermedia»). `port/tests/ps3fight` con `fps60=1` comprueba, orden por orden,
+que en la copia solo cambian constantes y el búfer de destino.
 
 ## Cómo medir
 

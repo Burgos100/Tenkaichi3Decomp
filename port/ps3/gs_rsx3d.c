@@ -13,10 +13,12 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <rsx/rsx.h>
 #include "gs/gs_internal.h"
 #include "gs/gs_2d.h"
+#include "gs_interp3d.h"
 #include "ps3video.h"
 #include "ps3parts.h"
 #include "shaders/scene_shaders.h"
@@ -126,6 +128,17 @@ static u32 *sCmdStart; /* the ring where ps3video.c last looked for the room of 
 static unsigned sStatNew, sStatTexels, sStatEvicted;
 static unsigned sStatDraws[PROGS], sStatSkip[SKIPS], sStatVerts, sStatCmd, sStatFrames;
 
+/* fps60: after a step's picture the RSX is called to a copy of its commands, with the constants of gs_interp3d.c and
+   into another of the display's buffers: the picture between that step and the last one. The commands are in two
+   stretches, the scene and what goes over it; those of the display's queue, between the two, must not come twice. */
+static uint32_t *sCopy; /* NULL: there is no fps60 */
+static uint32_t sCopyOff;
+static u32 *sStretch[2][2];      /* where each begins and ends */
+static u32 *sOutAt[4];           /* in the second, the offset of the display's buffer, each time it is made the target */
+static uint32_t sOuts;
+static uint64_t sPicOffset;      /* the scene's XYOFFSET */
+static uint32_t sLastOut;        /* the display's buffer with the last step's picture */
+
 extern int gGsMainFbp;  /* gs_sony.c: the frame buffer the game shows */
 int gRsx3dPair; /* 1: the software draws the coming list; 2: the same list again, on the RSX */
 extern int Port_Setting(const char *name, int def);
@@ -165,6 +178,9 @@ static void set_consts(uint32_t base, uint32_t count, const float *v) {
         if ((sConstKnown & bits) != bits || differ(sConst[base + i], v + i * 4, n)) {
             memcpy(sConst[base + i], v + i * 4, n * 16);
             sConstKnown |= bits;
+            if (sCopy != NULL && base + i < INTERP_GROUPS * 8) { /* after the command's first word and `base` */
+                Interp_Load((int)(base + i) / 8, sCtx->current + 2);
+            }
             rsxLoadVertexProgramParameterBlock(sCtx, base + i, n, sConst[base + i]);
         }
     }
@@ -230,6 +246,9 @@ static void pass_begin(uint32_t at) {
     sf.antiAlias = GCM_SURFACE_CENTER_1;
     sf.width = (u16)w;
     sf.height = (u16)h;
+    if (out) {
+        sOutAt[sOuts++ & 3] = sCtx->current + 12; /* the word where rsxSetSurface puts colorOffset[0] */
+    }
     rsxSetSurface(sCtx, &sf);
     rsxSetViewport(sCtx, 0, 0, (u16)w, (u16)(out ? h : lines(at)), 0.0f, 1.0f, scale, offset);
     rsxSetZMinMaxControl(sCtx, GCM_FALSE, GCM_TRUE, GCM_FALSE); /* the GS has no near or far plane */
@@ -258,6 +277,12 @@ static void pass_picture(void) {
     sAt = AT_PIC;
     if (sFresh || sCmdStart > sCtx->current) { /* the software's frames, or the ring started over in between */
         sCmdStart = sCtx->current;
+    }
+    if (sCopy != NULL) {
+        static unsigned began;
+        Interp_Begin(!sFresh && gGsFrame - began == 1); /* (a step whose picture was left out counts) */
+        began = gGsFrame;
+        sStretch[0][0] = sCtx->current;
     }
     pass_begin(AT_PIC);
     if (sFresh) { /* the software drew the frame before */
@@ -693,6 +718,9 @@ int GsGpu_Snapshot(uint32_t fbp) {
     }
     sFade = 1;
     picture_copy(AT_SNAP);
+    if (sCopy != NULL) { /* made of the last picture, which is there only once */
+        Interp_Begin(0);
+    }
     return sSurf[AT_SNAP].ok;
 }
 
@@ -1113,6 +1141,16 @@ static uint32_t vu_draw(int prog, int ctx, const State *s, const float *v, uint3
     return first + 1;
 }
 
+/* fps60: which model the draw just made was of, and in which of the screen's halves (or in the page of a shadow). */
+static void between_draw(int kind, int ctx, const State *s, uint32_t name, const float *corner) {
+    if (sCopy != NULL) {
+        Interp_Draw(kind, name, s->sx * 73856093u ^ s->sy * 19349663u ^ s->sw * 83492791u ^ s->sh * 2971215073u ^ s->at, corner);
+        if (s->at == AT_PIC) {
+            sPicOffset = gGs.xyoffset[ctx];
+        }
+    }
+}
+
 void GsGpu_DrawVu4(int ctx, const float *vertices, uint32_t count, const float *consts) {
     float k[7][4] = {{0}};
     State s;
@@ -1123,6 +1161,7 @@ void GsGpu_DrawVu4(int ctx, const float *vertices, uint32_t count, const float *
             k[4][i] = 1.0f / 128.0f;
         }
         vu_draw(PROG_VU4, ctx, &s, vertices, count, 0, consts, 4, k, 0);
+        between_draw(INTERP_STAGE, ctx, &s, sCopy != NULL ? Interp_Name(vertices, count) : 0, vertices);
     }
     ListPart(part);
 }
@@ -1155,6 +1194,7 @@ void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, co
     if (state_get(ctx, &s)) {
         vu0_layer(layer, consts, k);
         before = vu_draw(PROG_VU0, ctx, &s, vertices, count, layer == 4, consts, 24, k, again);
+        between_draw(layer, ctx, &s, sCopy != NULL ? Interp_Name(vertices, count) : 0, vertices);
     }
     ListPart(part);
 }
@@ -1175,6 +1215,7 @@ void GsGpu_DrawMesh(int layer, int ctx, uint32_t first, uint32_t count, const fl
         }
         vu_state(prog, ctx, &s, consts, layer < 0 ? 4 : 24, k);
         rsxDrawVertexArray(sCtx, GCM_TYPE_TRIANGLE_STRIP, 2 * VU_VERTS + first, count);
+        between_draw(layer < 0 ? INTERP_STAGE : layer, ctx, &s, first, NULL);
         sStatDraws[prog]++;
         gListCount[COUNT_DRAWS]++;
     }
@@ -1194,6 +1235,9 @@ void GsGpu_MeshReset(void) {
     Port_Ps3VideoFinish(); /* the RSX may still be reading them */
     rsxInvalidateVertexCache(sCtx); /* and has the last ones in its cache */
     sMeshUsed = 0;
+    if (sCopy != NULL) { /* their places were their names */
+        Interp_Begin(0);
+    }
 }
 
 /* A fighter's shadow on the stage: the page with its silhouette as a texture. */
@@ -1216,6 +1260,7 @@ void GsGpu_DrawVu6(int ctx, const float *vertices, uint32_t count, const float *
         k[4][i] = 1.0f / 128.0f;
     }
     vu_draw(PROG_VU6, ctx, &s, v[0], count, 1, consts, 17, k, 0);
+    between_draw(INTERP_SHADOW, ctx, &s, sCopy != NULL ? Interp_Name(v[0], count) : 0, NULL);
     ListPart(part);
 }
 
@@ -1232,6 +1277,9 @@ static int out_begin(void) {
         sStatCmd = (uint32_t)(sCtx->current - sCmdStart);
     }
     gListCount[COUNT_WORDS] += (uint32_t)(sCtx->current - sCmdStart);
+    sStretch[0][1] = sCtx->current;
+    sLastOut = sSurf[AT_OUT].off;
+    sOuts = 0;
     rsxFlushBuffer(sCtx); /* the RSX draws the picture while this waits for the display */
     ListPart(PART_WAIT);
     none = Port_Ps3VideoBeginRsx(&sSurf[AT_OUT].off, &pitch, &sOut[0], &sOut[1], NULL) != 0;
@@ -1239,7 +1287,7 @@ static int out_begin(void) {
     if (none) {
         return 0;
     }
-    sCmdStart = sCtx->current;
+    sCmdStart = sStretch[1][0] = sCtx->current;
     Port_Ps3VideoPictureRect(&sOut[2], &sOut[3], &sOut[4], &sOut[5]);
     surface(AT_OUT); /* (the picture is written before it is read) */
     rsxSetScissor(sCtx, 0, 0, (u16)sOut[0], (u16)sOut[1]);
@@ -1301,16 +1349,52 @@ void GsGpu_HudBegins(void) {
     ListPart(part);
 }
 
+/* The picture between this step and the last one, where there can be one. Its buffer; 0: none. */
+static uint32_t between(void) {
+    uint32_t scene = (uint32_t)(sStretch[0][1] - sStretch[0][0]), over = (uint32_t)(sStretch[1][1] - sStretch[1][0]), off, i;
+    const float offset[2] = {(float)(sPicOffset & 0xFFFF) / 16.0f, (float)((sPicOffset >> 32) & 0xFFFF) / 16.0f};
+
+    if ((scene + over + 1) * 4 > VIDEO_SPARE_SIZE || sOuts > 4 || !Port_Ps3VideoBetween(&off)) {
+        return 0;
+    }
+    memcpy(sCopy, sStretch[0][0], scene * 4);
+    if (!Interp_Blend(sStretch[0][0], sCopy, offset)) {
+        Port_Ps3VideoBetween(NULL);
+        return 0;
+    }
+    memcpy(sCopy + scene, sStretch[1][0], over * 4);
+    for (i = 0; i < sOuts; i++) {
+        sCopy[scene + (uint32_t)(sOutAt[i] - sStretch[1][0])] = off;
+    }
+    sCopy[scene + over] = 0x20000; /* rsxSetReturnCommand's */
+    rsxSetWaitForIdle(sCtx); /* the picture was read for the display's buffer, and is drawn into again */
+    rsxSetCallCommand(sCtx, sCopyOff);
+    gListCount[COUNT_BETWEEN]++;
+    return off;
+}
+
 /* A frame's last list has been walked. */
 static void frame_end(unsigned frame) {
-    int part = ListPart(PART_RSX);
+    uint32_t mid = 0;
+    int part = ListPart(PART_RSX), wanted;
 
     if (!sHud && !out_begin()) {
         ListPart(part);
         return;
     }
     run_flush();
-    if (Port_Ps3VideoTestWantsFrame()) {
+    sStretch[1][1] = sCtx->current;
+    wanted = Port_Ps3VideoTestWantsFrame();
+    if (sCopy != NULL) {
+        ListPart(PART_BETWEEN);
+        mid = between();
+        ListPart(PART_RSX);
+    }
+    if (wanted && mid != 0) { /* the last step's picture, the one between, and this one */
+        Port_Ps3VideoTestDumpRsx(sLastOut, sOut[0] * 4, sOut[0], sOut[1]);
+        Port_Ps3VideoTestDumpRsx(mid, sOut[0] * 4, sOut[0], sOut[1]);
+        Port_Ps3VideoTestDumpRsx(sSurf[AT_OUT].off, sOut[0] * 4, sOut[0], sOut[1]);
+    } else if (wanted) {
         if (sHud) {
             Port_Ps3VideoTestDumpRsx(sSurf[AT_OUT].off, sOut[0] * 4, sOut[0], sOut[1]);
         } else {
@@ -1377,6 +1461,7 @@ static void measure_depth(void) {
 }
 
 int GsGpu_Init(void) {
+    InterpMemory *interp;
     uint32_t size, i;
     void *code, *fp, *work, *outDepth, *big;
     uint32_t *white, off;
@@ -1428,6 +1513,12 @@ int GsGpu_Init(void) {
     }
     measure_depth();
     scene_size();
+    sCopy = Port_Ps3VideoSpare(&sCopyOff);
+    if (sCopy != NULL && (interp = malloc(Interp_MemorySize())) != NULL) {
+        Interp_Init(interp);
+    } else {
+        sCopy = NULL;
+    }
     sReady = 1;
     return 1;
 }

@@ -24,21 +24,42 @@
 #include <sysutil/video.h>
 #include "ps3_config.h"
 #include "ps3draw.h"
+#include "ps3video.h"
 
 /* The RSX sees main memory through the LV2 page tables, and it needs the buffer's pages mapped by
    sys_mmapper with 1 MB pages and ANY access rights. That is what PSL1GHT's own newlib heap uses, but
    this port replaced newlib's sbrk with a BSS arena (ps3memory.c), so the buffers that the RSX reads
    are mapped here directly instead of sitting in the ELF's .bss (64 KB pages, PPU access only). */
 #define RSX_IO_SIZE (8u * 1024u * 1024u)
-#define RSX_CMD_SIZE (7u * 1024u * 1024u) /* nothing else is kept in the IO buffer */
+#define RSX_CMD_SIZE (RSX_IO_SIZE - VIDEO_SPARE_SIZE) /* the rest: Port_Ps3VideoSpare */
 
 static gcmContextData *sContext;
 static void *sIoBuffer;
-static uint32_t *sDisplay[2];
-static uint32_t sDisplayOffset[2];
+static uint32_t *sDisplay[4]; /* (two, four with fps60) */
+static uint32_t sDisplayOffset[4];
 static uint32_t sWidth, sHeight, sPitch;
 static uint8_t sFront;
 static uint8_t sFlipPending;
+
+/* fps60: a step of the game can have two pictures, the one between it and the last (gs_interp3d.c) and, a blank later,
+   its own. It is the RSX that waits for the display, among its commands, and the PPU goes on: what is on the screen and
+   what comes next are the last two flipped, and there are two buffers more to draw in. */
+static int sFps60;
+static int sSteady;        /* the game's steps last two blanks: there is room for a picture between */
+static uint8_t sBefore;    /* flipped before sFront */
+static int sBetween = -1;  /* the buffer of the picture between, if this step has one */
+static int sHadBetween;    /* the last step had */
+static uint32_t sPicture;  /* the steps handed to the RSX */
+static uint32_t sFlips;    /* the flips among its commands */
+static int64_t sRestUs;    /* what the RSX takes for the last part of a step with two pictures */
+static uint64_t sSentAt;   /* when the last step was handed to the RSX, */
+static int64_t sStepUs;    /* and how long one takes of late: with two pictures it must still be two blanks, */
+static uint64_t sAloneTo;  /* or there is none between until then */
+#define LABEL(i) (*(vu32 *)gcmGetLabelAddress(i))
+#define LABEL_FLIP 1       /* the system's own: not 0 from a flip's command until it is on the screen */
+#define LABEL_DRAWN 64     /* sPicture, once the RSX has drawn it */
+#define LABEL_FLIPPED 65   /* sFlips, once the RSX has come to it */
+#define STAMP_REST 4       /* the RSX begins what it is given at a step's end (after the two pairs) */
 
 /* The command ring's geometry. The firmware's fragment callback wraps the ring with a
    jump, and that wrap leaves the RSX waiting in this stack, so the frame boundary
@@ -440,12 +461,13 @@ static int video_try_mode(uint8_t id, uint32_t width, uint32_t height, int confi
         }
         video_logf("vid: mode %u state=%u after %u ms", (unsigned)id, (unsigned)check.state, i * 10u);
     }
-    for (i = 0; i < 2; i++) {
+    for (i = 0; i < (sFps60 ? 4u : 2u); i++) {
         sDisplay[i] = (uint32_t *)rsxMemalign(64, (size_t)pitch * height);
         if (sDisplay[i] == NULL || rsxAddressToOffset(sDisplay[i], &offset) != 0 ||
             gcmSetDisplayBuffer((uint8_t)i, offset, pitch, width, height) != 0) {
             video_logf("vid: display buffer %u setup failed", i);
-            ok = 0;
+            ok = i >= 2; /* (without fps60, then) */
+            sFps60 = sFps60 && !ok;
             break;
         }
         sDisplayOffset[i] = offset;
@@ -542,6 +564,8 @@ int Port_Ps3VideoInit(void) {
         /* Read the bench flag here, once the settings file is definitely available: a lazy
            -1 sentinel in a static has proven unreliable in the console's data layout. */
         sFpsLog = Port_Setting("test_fps_log", 0);
+        sFps60 = Port_Setting("fps60", 0) != 0 && Port_Setting("fps_unlock", 0) == 0;
+        LABEL(LABEL_DRAWN) = LABEL(LABEL_FLIPPED) = 0;
     }
 
     /* The official PSL1GHT sample brings RSX up first and reads the video state afterwards. Doing it in
@@ -824,6 +848,28 @@ static void video_maintain_command_buffer(void) {
     sRingPrevFrame = sCmdFirst;
 }
 
+/* fps60: the flips that the display has still to make. */
+static uint32_t video_flips_left(void) {
+    uint32_t left = sFlips - LABEL(LABEL_FLIPPED);
+
+    return left + (LABEL(LABEL_FLIP) != 0);
+}
+
+/* fps60: the last step's pictures are not drawn yet or, where a step is one blank and has nothing between, not shown. */
+static int video_queued(void) {
+    return LABEL(LABEL_DRAWN) != sPicture || (!sSteady && video_flips_left() != 0);
+}
+
+/* fps60: a buffer that is neither on the screen nor next, nor `taken`. */
+static uint8_t video_free(uint8_t taken) {
+    uint8_t i = 0;
+
+    while (i == sFront || i == sBefore || i == taken) {
+        i++;
+    }
+    return i;
+}
+
 /* Waits for the flip queued by the previous present; see the prototype above. */
 void Port_Ps3VideoWaitFlip(void) {
     if (sFlipPending) {
@@ -841,7 +887,7 @@ void Port_Ps3VideoWaitFlip(void) {
             limit = (uint64_t)sWaitTimeoutMs * sysGetTimebaseFrequency() / 1000u;
         }
         video_trace("flip wait enter");
-        while (gcmGetFlipStatus() != 0) {
+        while (sFps60 ? video_queued() : gcmGetFlipStatus() != 0) {
             if (limit != 0 && video_timebase() - fw0 >= limit) {
                 video_logf("vid: flip wait timeout after %d ms (status %u)", sWaitTimeoutMs,
                            (unsigned)gcmGetFlipStatus());
@@ -858,7 +904,9 @@ void Port_Ps3VideoWaitFlip(void) {
             uint64_t ns = gcmGetTimeStamp(done + 1) - gcmGetTimeStamp(done);
             sRsxNs += ns < 1000000000u ? ns : 0;
         }
-        gcmResetFlipStatus();
+        if (!sFps60) {
+            gcmResetFlipStatus();
+        }
         sFlipPending = 0;
         video_maintain_command_buffer();
     }
@@ -884,7 +932,7 @@ static void video_choose_back(uint8_t *back) {
         /* Wait on the PPU for the previous flip before touching the buffers again, so a slow frame cannot
            overwrite a picture the RSX is still putting on screen. */
         Port_Ps3VideoWaitFlip();
-        *back = (uint8_t)(sFront ^ 1);
+        *back = sFps60 ? video_free(sFront) : (uint8_t)(sFront ^ 1);
     }
 }
 
@@ -900,9 +948,49 @@ static void video_stamp(uint32_t index) {
     }
 }
 
+/* fps60: a flip that waits for the one before to be on the screen, and the RSX with it. */
+static void video_queue_flip(uint8_t buffer) {
+    gcmSetWaitFlip(sContext);
+    if (gcmSetFlip(sContext, buffer) != 0) {
+        video_trace("gcmSetFlip failed");
+    } else {
+        sBefore = sFront;
+        sFront = buffer;
+    }
+    rsxSetWriteCommandLabel(sContext, LABEL_FLIPPED, ++sFlips);
+}
+
 /* Submits the chosen buffer and, unless fps_unlock is on, waits for the display's blank. */
 static int video_flip(uint8_t back) {
-    if (!sFpsUnlock) {
+    if (sFps60) {
+        extern unsigned gPortVBlanks; /* plat_stub.c */
+        static unsigned blank[3];
+        uint64_t now = sysGetSystemTime();
+        int64_t took = (int64_t)(now - sSentAt);
+
+        sSentAt = now;
+        sStepUs = sSteady ? (sStepUs * 7 + (took < 50000 ? took : 50000)) / 8 : 33367;
+        if (sHadBetween && sStepUs > 37000) {
+            sAloneTo = now + 4000000;
+            sStepUs = 33367;
+        }
+        video_stamp(sStampPair * 2 + 1);
+        rsxSetWriteBackendLabel(sContext, LABEL_DRAWN, ++sPicture);
+        if (sBetween >= 0) {
+            video_queue_flip((uint8_t)sBetween);
+        }
+        video_queue_flip(back);
+        rsxFlushBuffer(sContext);
+        sHadBetween = sBetween >= 0;
+        sBetween = -1;
+        sFlipPending = 1;
+        sStampPair ^= 1;
+        video_stamp(sStampPair * 2);
+        blank[0] = blank[1];
+        blank[1] = blank[2];
+        blank[2] = gPortVBlanks; /* the game's thread counts them, a little sooner or later: two steps together */
+        sSteady = blank[2] - blank[0] > 2;
+    } else if (!sFpsUnlock) {
         video_trace("gcmSetFlip enter");
         video_stamp(sStampPair * 2 + 1);
         if (gcmSetFlip(sContext, back) != 0) {
@@ -948,6 +1036,12 @@ int Port_Ps3VideoBeginRsx(uint32_t *offset, uint32_t *pitch, uint32_t *width, ui
     video_trace("rsx present enter");
     Port_Ps3VideoPoll();
     video_choose_back(&back);
+    if (sFps60) {
+        if (sHadBetween) { /* (that step is drawn) */
+            sRestUs = (int64_t)(gcmGetTimeStamp((sStampPair ^ 1) * 2 + 1) - gcmGetTimeStamp(STAMP_REST)) / 1000;
+        }
+        video_stamp(STAMP_REST);
+    }
     sRsxBack = back;
     if (offset != NULL) *offset = sDisplayOffset[back];
     if (pitch != NULL) *pitch = sPitch;
@@ -956,6 +1050,40 @@ int Port_Ps3VideoBeginRsx(uint32_t *offset, uint32_t *pitch, uint32_t *width, ui
     if (pixels != NULL) *pixels = sDisplay[back];
     video_trace("rsx present buffer ready");
     return 0;
+}
+
+/* fps60: VIDEO_SPARE_SIZE bytes that the RSX reaches, for commands it is called to. NULL: there is no fps60. */
+uint32_t *Port_Ps3VideoSpare(uint32_t *offset) {
+    uint32_t *at = (uint32_t *)((uint8_t *)sIoBuffer + RSX_CMD_SIZE);
+
+    return sFps60 && gcmAddressToOffset(at, offset) == 0 ? at : NULL;
+}
+
+/* fps60: a buffer for the picture between the last step and this one, which is shown before the one that
+   Port_Ps3VideoBeginRsx gave; it has to be drawn, or given back (NULL). 0: there is none this time. */
+int Port_Ps3VideoBetween(uint32_t *offset) {
+    uint32_t left;
+
+    if (offset == NULL) {
+        sBetween = -1;
+        return 0;
+    }
+    if (!sFps60 || !sSteady || sSentAt < sAloneTo) {
+        return 0;
+    }
+    /* A step that comes late moves all that follow by a blank. If this picture would be ready even before the last one
+       of those that go before it is shown, with some time to spare, this step goes without and all are a blank earlier. */
+    left = video_flips_left();
+    if (left != 0) {
+        int64_t blank = 16683, since = (int64_t)(sysGetSystemTime() - gcmGetLastFlipTime()) % blank;
+
+        if (sRestUs + 4000 < left * blank - since) {
+            return 0;
+        }
+    }
+    sBetween = video_free(sRsxBack);
+    *offset = sDisplayOffset[sBetween];
+    return 1;
 }
 
 /* test_fps_log: the rate the RSX present path puts pictures on screen at, averaged over 60 flips. */

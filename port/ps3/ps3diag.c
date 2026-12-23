@@ -133,7 +133,7 @@ static void put_tail(void) {
 
 /* A step's drawing in microseconds and its parts, since the last call. */
 static void put_parts(int skipped, char *text, size_t size) {
-    static const char *const kName[PART_WAIT] = {"VIF", "programas VU", "GIF", "subidas", "resumen", "texturas", "estado", "constantes", "vertices", "RSX"};
+    static const char *const kName[PART_WAIT] = {"VIF", "programas VU", "GIF", "subidas", "resumen", "texturas", "estado", "constantes", "vertices", "RSX", "intermedia"};
     static uint64_t before[2][PARTS], lists[2];
     uint64_t n = sLists[skipped] - lists[skipped], d = (n != 0 ? n : 1) * sysGetTimebaseFrequency();
     unsigned us[PART_WAIT], all = 0, i, at;
@@ -159,12 +159,12 @@ static void put_counts(void) {
 
     lists += d;
     for (i = 0; i < COUNTS; i++) {
-        n[i] = (gListCount[i] - before[i]) / (d != 0 && i != COUNT_MADE && i != COUNT_MOVED ? d : 1);
+        n[i] = (gListCount[i] - before[i]) / (d != 0 && i != COUNT_MADE && i != COUNT_MOVED && i != COUNT_BETWEEN ? d : 1);
         before[i] = gListCount[i];
     }
     put("  por paso dibujado: %u dibujos, %u vertices nuevos, %u KB de ordenes, %u estados calculados; modelos: %u ya en video, "
-        "%u KB comprobados, %u tiras sueltas; %u puestos en video y %u cambiados sin carga en todo el tramo",
-        n[COUNT_DRAWS], n[COUNT_VERTS], n[COUNT_WORDS] / 256, n[COUNT_STATES], n[COUNT_MESHES], n[COUNT_SUMMED] / 1024, n[COUNT_STRIPS], n[COUNT_MADE], n[COUNT_MOVED]);
+        "%u KB comprobados, %u tiras sueltas; %u puestos en video y %u cambiados sin carga en todo el tramo; %u imagenes intermedias en %u pasos",
+        n[COUNT_DRAWS], n[COUNT_VERTS], n[COUNT_WORDS] / 256, n[COUNT_STATES], n[COUNT_MESHES], n[COUNT_SUMMED] / 1024, n[COUNT_STRIPS], n[COUNT_MADE], n[COUNT_MOVED], n[COUNT_BETWEEN], d);
 }
 
 static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {

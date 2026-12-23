@@ -34,7 +34,7 @@ REG = re.compile(r"\b(?:r\d+|f\d+|v\d+|cr\d)\b")
 MEM = re.compile(r"(-?\d+)\((r\d+)\)")
 
 
-DRAWS = re.compile(r"gs_core|gs_vu1|gs_rsx3d|gs_rsx2d|librsx|lib_a-mem|ps3copy|lists\.o|mem(cpy|set|cmp|move)|softint")
+DRAWS = re.compile(r"gs_core|gs_vu1|gs_rsx3d|gs_rsx2d|gs_interp3d|librsx|lib_a-mem|ps3copy|lists\.o|mem(cpy|set|cmp|move)|softint")
 ONCE = re.compile(r"Gs_VramRead|vram_rw|Gs_Expand|selftest|tables_init|le_\w+")  # the textures' making, in the first drawing
 
 
