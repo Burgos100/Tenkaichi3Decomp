@@ -105,11 +105,12 @@ static int pads_on(void) {
 }
 
 /* Whether the port has a controller (scePad2GetState): without one the game says so, stops the fight it was in and
-   does not offer "1P vs 2P". A run that presses the buttons itself (test_autopilot) needs none in the first port. */
+   does not offer "1P vs 2P". A run that presses the buttons itself (test_autopilot) needs none in the first port, and
+   the fights that compare builds (test_bench) none at all. */
 int Port_PadConnected(int socket) {
     padInfo2 info;
 
-    if (pads_scripted() || (socket == 0 && Port_Setting("test_autopilot", 0))) {
+    if (pads_scripted() || (socket == 0 && Port_Setting("test_autopilot", 0)) || Port_Setting("test_bench", 0)) {
         return 1;
     }
     if (!pads_on() || socket < 0 || socket >= PD_PORTS) {
