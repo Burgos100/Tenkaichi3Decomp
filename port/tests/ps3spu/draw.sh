@@ -9,7 +9,7 @@ export MSYS_NO_PATHCONV=1
 volume="bt3-ps3-build-$(printf %s "$root" | md5sum | cut -c1-8)"
 run() { docker run --rm -v "$root:/repo:ro" -v "$disc:/disc:ro" -v "$work:/w" -v "$volume:/src/port/build:ro" "$@"; }
 mkdir -p "$work/draw"
-printf '%s\n' fps_unlock=1 rsx3d=1 frame_skip=0 > "$work/draw/bt3_settings.txt"
+printf '%s\n' fps_unlock=1 rsx3d=1 frame_skip=0 draw_thread=0 > "$work/draw/bt3_settings.txt"
 run bt3-ps3 bash -c 'cd /w/draw && cp /usr/local/ps3dev/ppu/lib/librsx.a . &&
     ppu-ar x /usr/local/ps3dev/ppu/powerpc64-ps3-elf/lib/libc.a lib_a-mem{cpy,set,cmp,move}.o' # the console's own, to be counted
 run bt3-test-be bash -e -c '
