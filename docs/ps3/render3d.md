@@ -2,18 +2,15 @@
 
 La pelea entera y los menús se dibujan en el RSX (`port/ps3/gs_rsx3d.c`). **[medido]**: visto en RPCS3. **[consola]**: RPCS3
 no puede decirlo. La referencia de imagen es el rasterizador por software, salvo en `TEST.DATE` y `FBA`, que no tiene: allí la barra de ki sale siempre llena y el cielo, más claro.
-
-Comparar: `test_rsx3d_pair=N` dibuja una lista de cada N dos veces, por software y en el RSX, y guarda las dos capturas (la
-segunda parte de la imagen que dejó la primera, sin el borrado que va antes de la lista). `rsx3d=0` vuelve al software.
-El PC dibuja la misma demostración en el contenedor de `referencia/`: `BT3_DEMO=1 BT3_GS=1 BT3_GS_FROM=<fotograma> BT3_SHOT=<cada cuántos>`.
+Comparar: `test_rsx3d_pair=N` dibuja una lista de cada N dos veces, por software y en el RSX, y guarda las dos. `rsx3d=0`: software.
+El PC, en el contenedor de `referencia/`: `BT3_DEMO=1 BT3_GS=1 BT3_GS_FROM=<fotograma> BT3_SHOT=<cada cuántos>`.
 
 ## 1. Dónde se engancha
 
 - Con `sGpu` a 1, `gs_core.c` envía cada primitiva a `GsGpu_Draw` y `gs_vu1.c` cambia los programas de VU1 por `GsGpu_DrawVu0/4/6`.
 - Pelea y menús van por aquí; al software solo los fotogramas con una imagen subida directa a la pantalla (vídeo de
   fondo) y los 8 siguientes. Se decide al acabar cada fotograma (`Gs_Rsx3dNext`): su borrado llega antes que su lista.
-- Los menús difieren del software en 4 a 7 niveles de media: este promedia dos filas de textura; el RSX filtra como el GS.
-- Se dibuja en el orden de llegada, sin guardar la lista. Lo no soportado se omite y se cuenta (`skipped pass / work / room / later`).
+- Se dibuja en el orden de llegada. Lo no soportado se omite y se cuenta (`skipped pass / work / room / later / alpha`).
 
 ## 2. Destinos
 
@@ -28,10 +25,8 @@ El PC dibuja la misma demostración en el contenedor de `referencia/`: `BT3_DEMO
 - **Tamaño de la imagen: `scene_height`.** 448 (por defecto) es el del GS, comparable con el software. Más (hasta 720) la dibuja con
   esas líneas y la forma de la pantalla (1280×720 en 16:9, 960×720 en 4:3). Solo cambian el visor y el recorte: nada se desplaza
   7/16 de píxel (`large`) y el 2D se queda dentro de su recorte, como en el HUD. Las páginas de trabajo siguen al tamaño de la PS2 y
-  leen una imagen reducida a 512×448 (`AT_SMALL`), media de los píxeles: la regla del PC (`GLOW_NATIVE`), sin la cual el brillo
-  parpadea. El contorno mide un píxel de PS2. Cuesta 14 MB de vídeo y cuatro veces los píxeles. **[consola]** el tiempo.
-- `test_scene_ab=1` con `test_console_log=1` alterna 448 y 720 en cada tramo del registro (20 s como máximo), que dice el tamaño. El
-  cambio espera al final de un fundido, cuya imagen de partida se perdería.
+  leen una imagen reducida a 512×448 (`AT_SMALL`): la regla del PC (`GLOW_NATIVE`), sin la cual el brillo parpadea. El contorno mide
+  un píxel de PS2. 14 MB de vídeo y cuatro veces los píxeles. `test_scene_ab=1` alterna 448 y 720 en cada tramo del registro.
 - **HUD nítido.** Con la marca 0x70 (`BtlGame_Draw`) la imagen se amplía ya al búfer de pantalla y lo que falta del
   fotograma (HUD, pausa, textos, fundidos) se dibuja allí: los mismos dibujos, con otro destino. Vale porque nada de eso lee la
   imagen ni la profundidad: solo el color y el alfa que escribe él mismo, y la máscara de las barras va en la plantilla propia.
@@ -49,16 +44,14 @@ El PC dibuja la misma demostración en el contenedor de `referencia/`: `BT3_DEMO
 - **Sesgo.** Si el RSX trunca al guardar, `bias = 0` da el entero del GS; si redondea, `bias = -0,5`. Es la constante
   `offset.z`. Al arrancar se dibuja un cuadro a z = n + 0,75, se lee el búfer y se elige; sale en el registro como
   `rsx3d: depth …`. **[consola]**: RPCS3 guarda la profundidad en coma flotante y no la escribe en memoria (lee 0).
-- **Precisión.** Error medido con `port/tests/ps3shaders/check.py`: hasta 2,9 pasos de 2^24 (hasta 2 vienen de la matriz en 32 bits).
-  Las capas de un luchador empatan porque comparten programa y constantes de posición: no separarlas en dos programas. Las
-  primitivas del GS llevan 2 pasos de ventaja, como en el PC (`Z_LEAD`): **[medido]** con 2 no parpadea nada.
+- **Precisión.** Error medido con `check.py`: hasta 2,9 pasos de 2^24. Las capas de un luchador empatan porque comparten programa y
+  constantes de posición: no separarlas. Las primitivas del GS llevan 2 pasos de ventaja, como en el PC (`Z_LEAD`).
 
 ## 4. Vértices
 
 - Los tres programas comparten disposición: posición en ATTR0, normal o color en ATTR2, ST en ATTR8. Programas 0 y 4: 48
   bytes (0, 16, 32). Programa 6: 64 bytes, color en 32. `vu.mem` ya está en palabras nativas: `memcpy` directo al anillo.
-- **Tiras directas**, sin índices: el GS no descarta caras. Con marcas de "no dibujar" (programas 6 y 7) la tira se parte en trozos.
-- Anillo en memoria de vídeo, dos mitades (una por fotograma) de 65 536 vértices, para lo que se hace nuevo en cada imagen.
+- **Tiras directas**, sin índices. Con marcas de "no dibujar" (programas 6 y 7) la tira se parte. Anillo de dos mitades para lo nuevo.
 
 ### Modelos que se quedan (`gs_vu1.c`, `GsVu1_Mesh`)
 
@@ -70,23 +63,19 @@ triángulos sin superficie y de las cabeceras se guardan los registros. Van así
 **Cuándo deja de valer.** Nada en el juego escribe en un modelo, pero su memoria se reutiliza. Un bloque se suma entero si
 la lista anterior no lo tenía o si se cargó un archivo desde entonces (`gLeLoads`); los demás, por turnos, todos en 16 listas.
 Uno que cambie en su turno (escrito en uso) deja de ser modelo, y el registro lo cuenta («cambiados sin carga»: debe ser 0; no ve uno
-que dure menos de 16 listas). `meshes=0` los quita. **[medido]** 81 peleas con todos los personajes y escenarios: 9,8 GB de bloques,
-5 % sumado, 48 memorias reutilizadas, ningún cambio sin ver. Las dos capas de un luchador van por tramos, no tira a tira: donde dos
-tiras empatan en profundidad cambia algún píxel (5 de 726 imágenes, 15 píxeles como mucho; tira a tira, ninguna).
-
-**[medido, RPCS3]** por imagen, fase 3 de una pelea, antes y ahora: 5 200 y 1 230 dibujos; 46 000 y 3 600 vértices de VU como
-máximo; 816 y 280 KB de órdenes. A pantalla dividida: 7 450 y 2 210 dibujos, 1 489 y 475 KB.
+que dure menos de 16 listas). `meshes=0` los quita. **[medido]** 81 peleas con todos los personajes y escenarios: ningún cambio sin
+ver. Las dos capas de un luchador van por tramos: donde dos tiras empatan en profundidad cambia algún píxel (5 de 726 imágenes).
 
 **Estado recordado** (`state_get`): los registros del GS se convierten en estado del RSX una vez; valen los 128 últimos
 mientras no se suba nada (`gGsUploads`), ni se dibuje en otra página, ni empiecen el HUD u otro fotograma (`sStateGen`).
-**Subidas aplazadas** (`gs_core.c`, `sBlkNew`): una subida solo se anota; los bytes se colocan cuando algo los lee o al acabar
-la lista, si no son los que ya estaban.
+**Subidas aplazadas** (`gs_core.c`, `sBlkNew`): los bytes se colocan cuando algo los lee o al acabar la lista.
 
 ## 5. Shaders (hechos en 3.2)
 
 `port/ps3/shaders/scene_shaders.h`. Medidos en el binario que produce `cgcomp`: instrucciones / registros
 (límite de vértices: 512 / 48, y 468 constantes, de las que usan 32): `vu0` 51 / 4, `vu4` 15 / 2, `vu6` 20 / 2, `gs` 7 / 0.
-De fragmentos: `gs` 10 / 3 con una lectura de textura, `table` 5 / 2 con dos, `edge` 34 / 5 con diez.
+De fragmentos: `gs` 10 / 3 con una lectura de textura, `table` 5 / 2 con dos, `edge` 34 / 5 con diez; `short` y `solid`, 4 / 2, dan lo
+mismo que `gs` bit a bit (`check.py`) cuando la textura modula o no tiene alfa y nada se suma: casi siempre.
 
 - Constantes 0..23 = primeros 24 cuádruples de la memoria de VU1, solo si cambian. 24..30 = estado del dibujo (`scene.cgh`).
 - **Ninguna constante de fragmentos**: en el RSX viven dentro del código. La función de textura (TFX/TCC) llega por
@@ -109,8 +98,7 @@ texturas distintas en una pelea de 1 200 fotogramas, 0 expulsiones. Ninguna se s
 | `FRAME.FBMSK` | `rsxSetColorMask` por canal completo. Máscaras parciales: contar y omitir |
 | `TEST.DATE`, `FBA` | **Bit 0 de la plantilla** = bit 7 del alfa, como en Vita. **[medido]** |
 
-Plantilla y no un segundo destino de color como el PC, que doblaría la escritura de cada píxel. Resuelve también la sombra plana: DATE +
-FBA con `EQUAL 0` y `REPLACE 1` oscurece cada píxel una vez. Límite: el bit es por dibujo cuando el alfa varía dentro del triángulo.
+Resuelve también la sombra plana: DATE + FBA oscurece cada píxel una vez. Límite: el bit es por dibujo cuando el alfa varía dentro del triángulo.
 
 ## 8. Pases con versión propia
 
@@ -126,15 +114,27 @@ El PC descarta los que dependen de la memoria de la PS2 (`draw_state`) y los sus
 | Luchador pegado a la cámara (`GfxAlphaKey`) | Solo escribe su número, 0xF4 a 0xFE, y el tinte lo colorea. Por encima de 0x80 no cabe: se escribe un byte impar, que ningún otro número usa, y `table_get` lo deshace |
 | Fundido entre planos | `GsGpu_Snapshot` copia la imagen; el juego recibe negro y su sprite dibuja la copia |
 
-Son del juego, no fallos: el filo recto de explosiones y polvo contra el suelo (el PC lo dibuja igual) y los triángulos verdes a
-un lado, que son el muro del borde del escenario (`EftBound_*`, `eft_g.c`).
+Son del juego: el filo recto de explosiones y polvo contra el suelo y los triángulos verdes, el muro del escenario (`EftBound_*`).
 
-## 9. Medir
+## 9. Medir, y el tiempo del chip
 
-`test_console_log=1` escribe por tramo de pelea las partes del dibujo y «por paso dibujado»: dibujos, vértices, órdenes,
-estados y modelos. `test_demo=1,test_bench=N`: dos peleas de N pasos, iguales en todas las compilaciones, entera y dividida.
-`test_skip=N` salta pasos a propósito. Instrucciones por función de una lista: `port/tests/ps3spu/draw.sh`. Por hacer:
-`gcmSetTileInfo` y `gcmBindZcull` para la imagen, registros de media precisión.
+`test_console_log=1` escribe por tramo de pelea las partes del dibujo. `test_demo=1,test_bench=N`: dos peleas de N pasos, siempre iguales.
+**«chip por imagen»**: µs del RSX y miles de píxeles que pasan la prueba de profundidad, por tramo de las órdenes, en una imagen de cada
+cuatro; no con `fps60`. «Sin ordenes»: espera al PPU. En RPCS3 valen los píxeles, no los tiempos: **[medido]** una pelea pintaba 12-13
+millones por imagen. De ellos, 4,1 no se veían: nueve capas negras a pantalla completa que solo fijan el alfa (tres bajo el HUD, a
+1280×720); y unos 0,7 eran de humo sin alfa. RPCS3 cuenta también los borrados.
+
+| Ajuste | Qué hace | Por defecto | Respaldo |
+|---|---|---|---|
+| `rsx_clear` | Esas capas y el borrado, con la orden de borrar (`flat`); lo que no tiene alfa no se dibuja | 1 | menos píxeles |
+| `rsx_short` | Los programas `short` y `solid` | 1 | 4 instrucciones en vez de 10 |
+| `rsx_swizzle` | Texturas en el orden del RSX (`rsx_swizzle.h`), todas potencia de dos | 1 | NVIDIA, Mesa (nv40) |
+| `rsx_tile` | Imagen, profundidad y pantalla en `gcmBindTile`; 2: profundidad comprimida | 0 | sin cifras públicas |
+| `rsx_zcull` | `gcmBindZcull` en la profundidad de la escena | 0 | la guía de NVIDIA, no para el GS |
+
+`test_rsx_ab=1`: cada 10 s una de ellas sola, ninguna o todas; el registro dice cuál y si el sistema la rechazó (se sigue sin ella).
+`test_rsx_ab=2`: sin texturas, sin mezcla o con un píxel por dibujo (se ve mal): qué frena al chip. **[consola]** los dos. Con `rsx_tile=2`,
+mirar niebla y brillo, que leen la profundidad. Si algo lee el alfa que no se escribió, 300 imágenes se dibujan con todo («alpha»).
 
 ## 10. Memoria de vídeo (256 MB)
 
@@ -145,6 +145,6 @@ Pantalla 2 × 3,5 MB (720p) y su plantilla 8 MB (cabe 1080p), imagen y profundid
 
 - **RPCS3 pierde franjas finas** junto a los bordes del escenario, porque junta y reordena dibujos. **[medido]** Con el mismo EBOOT
   difieren 131 de 361 capturas; con `Disable FIFO Reordering: true` (en una copia de su configuración, `run.ps1 -Config`), ninguna.
-- La primera vez que corre un EBOOT nuevo, RPCS3 omite dibujos mientras compila sus shaders: comparar desde la segunda.
+- La primera vez que corre un EBOOT, RPCS3 omite dibujos: comparar desde la segunda.
 - `cgcomp` quita la corrección de perspectiva a un `MUL` que lee un interpolador (sale dividido por w): `check.py` lo busca.
 - librsx escribe en la posición vieja al acabarse un fragmento de 32 KB de órdenes: `ps3video.c` usa el búfer en una pieza.

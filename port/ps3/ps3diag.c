@@ -41,7 +41,7 @@ extern int gPortMenuMode;
 extern uint32_t gBtlSeq; /* the game's */
 extern int BtlSeq_GetState(void);
 extern int Battle_IsSplitScreen(void);
-extern void Port_Ps3VideoTimes(uint64_t *waitNs, uint64_t *rsxNs); /* ps3video.c */
+extern void Port_Ps3VideoTimes(uint64_t *waitNs, uint64_t *rsxNs, uint32_t *pictures); /* ps3video.c */
 
 const char *volatile gPortLastFile = "-"; /* plat_fcache.c */
 
@@ -167,25 +167,64 @@ static void put_counts(void) {
         n[COUNT_DRAWS], n[COUNT_VERTS], n[COUNT_WORDS] / 256, n[COUNT_STATES], n[COUNT_MESHES], n[COUNT_SUMMED] / 1024, n[COUNT_STRIPS], n[COUNT_MADE], n[COUNT_MOVED], n[COUNT_BETWEEN], d);
 }
 
+/* Where the RSX's time for a picture went, and the pixels that passed the depth test, since the last call. */
+static void put_sections(void) {
+    static const char *const kName[SECS] = {"escenario", "luchadores", "sombras y paginas", "copias", "niebla", "contorno", "efectos y 2D", "ampliacion", "HUD", "sin ordenes"};
+    static uint64_t ns[SECS], pixels[SECS];
+    static uint32_t before;
+    uint32_t now = gRsxSecPictures, n = now - before, i, at = 0;
+    char text[600];
+
+    if (n == 0) {
+        return;
+    }
+    for (i = 0; i < SECS; i++) {
+        uint64_t t = gRsxSecNs[i], p = gRsxSecPixels[i];
+        unsigned us = (unsigned)((t - ns[i]) / 1000u / n), kp = (unsigned)((p - pixels[i]) / 1000u / n);
+
+        ns[i] = t;
+        pixels[i] = p;
+        at += at < sizeof(text) ? (uint32_t)snprintf(text + at, sizeof(text) - at, "%s %s %u us %u Kpx", i == 0 ? "" : " +", kName[i], us, kp) : 0;
+    }
+    before = now;
+    put("  chip por imagen (%u medidas):%s", n, text);
+}
+
+/* The names of RSX_* in `on`. */
+static const char *options(int on, char *text, size_t size) {
+    static const char *const kName[9] = {"tile", "zcomp", "zcull", "swizzle", "clear", "short", "SIN TEXTURAS", "SIN MEZCLA", "UN PIXEL"};
+    size_t at = 0;
+    int i;
+
+    snprintf(text, size, "nada");
+    for (i = 0; i < 9; i++) {
+        if ((on & (1 << i)) && at < size) {
+            at += (size_t)snprintf(text + at, size - at, "%s%s", at != 0 ? "+" : "", kName[i]);
+        }
+    }
+    return text;
+}
+
 static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
     static uint64_t frames, list, held, slept, rest, reads, bytes, us, waited, rsx;
-    static unsigned skipped, lateBefore, slowBefore;
+    static unsigned skipped, lateBefore, slowBefore, picturesBefore;
     uint64_t n = sFrames - frames, d = n != 0 ? n * 100000u : ~0ull;
     uint64_t waitNs, rsxNs;
+    uint32_t pictures;
     unsigned l = (unsigned)((sListNs - list) / d), h = (unsigned)((sHeldNs - held) / d), s = (unsigned)((sSleptNs - slept) / d), r = (unsigned)((sRestNs - rest) / d);
     unsigned worst = __atomic_exchange_n(&sWorstFrameNs, 0, __ATOMIC_RELAXED) / 100000u;
     unsigned worstRead = __atomic_exchange_n(&sWorstReadUs, 0, __ATOMIC_RELAXED);
     unsigned kb = (unsigned)((sReadBytes - bytes) / 1024), ms = (unsigned)((sReadUs - us) / 1000);
     unsigned late = 0, mixUs = 0, slow = sLate, w, g;
-    char drawn[260], skippedOnes[260];
+    char drawn[260], skippedOnes[260], on[80], no[80];
 
     Port_AudioStats(&late, &mixUs);
-    Port_Ps3VideoTimes(&waitNs, &rsxNs);
+    Port_Ps3VideoTimes(&waitNs, &rsxNs, &pictures);
     w = (unsigned)((waitNs - waited) / d); /* (part of the list's time: the flip is waited for at its end) */
-    g = (unsigned)((rsxNs - rsx) / d);
+    g = (unsigned)((rsxNs - rsx) / 100000u / (pictures != picturesBefore ? pictures - picturesBefore : 1)); /* (the skipped have none) */
     w = w < l ? w : l;
     put("tramo de %s a %ux%u, %u s: %u imagenes, %u saltadas, %u de mas de 36 ms; ms por imagen %u.%u = logica %u.%u + espera al dibujo %u.%u + "
-        "espera %u.%u, peor %u.%u; dibujo %u.%u + pantalla %u.%u; chip grafico %u.%u; "
+        "espera %u.%u, peor %u.%u; dibujo %u.%u + pantalla %u.%u; chip grafico %u.%u por imagen dibujada; "
         "sonido: %u atrasos, mezcla peor %u us; lectura: %u KB en %u ms y %u veces, mejor segundo %u KB, vez peor %u us; "
         "espera pasada de largo %u us; memoria libre %u KB, monton C %u KB; ultimo archivo %s",
         scene, gRsx3dSize[0], gRsx3dSize[1], seconds, (unsigned)n, gPortSkipped - skipped, slow - slowBefore, (h + s + r) / 10, (h + s + r) % 10, r / 10, r % 10,
@@ -195,6 +234,8 @@ static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
     put_parts(1, skippedOnes, sizeof(skippedOnes));
     put("  dibujo por paso: dibujados %s; saltados %s", drawn, skippedOnes);
     put_counts();
+    put_sections();
+    put("  opciones del chip: %s; rechazadas por el sistema: %s", options(gRsxOptions, on, sizeof(on)), options(gRsxRefused, no, sizeof(no)));
     frames += n;
     list = sListNs;
     held = sHeldNs;
@@ -208,6 +249,7 @@ static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
     slowBefore = slow;
     waited = waitNs;
     rsx = rsxNs;
+    picturesBefore = pictures;
 }
 
 static void put_slow(void) {
@@ -231,8 +273,12 @@ static void put_slow(void) {
 
 static void watch(void *arg) {
     unsigned blank = 0, still = 0, second = 0, best = 0, scenes = 0;
+    static const int kTurns[2][9] = { /* test_rsx_ab: 1, each option alone and all; 2, what the time goes with (the picture is wrong) */
+        {0, RSX_TILE, RSX_TILE | RSX_ZCOMP, RSX_ZCULL, RSX_SWIZZLE, RSX_CLEAR, RSX_SHORT, RSX_TILE | RSX_ZCOMP | RSX_ZCULL | RSX_SWIZZLE | RSX_CLEAR | RSX_SHORT, -1},
+        {0, RSX_NO_TEXTURE, RSX_NO_BLEND, RSX_ONE_PIXEL, -1}};
+    int turns = Port_Setting("test_rsx_ab", 0), turn = 0;
     int ab = Port_Setting("test_scene_ab", 0); /* the scene at 448 and at 720 lines, a stretch each (gs_rsx3d.c scene_size) */
-    unsigned longest = !ab && Port_Setting("test_bench", 0) > 0 ? 3600 : STRETCH_S; /* (its fights are compared whole) */
+    unsigned longest = !ab && Port_Setting("test_bench", 0) > 0 ? 3600 : turns ? 10 : STRETCH_S; /* (its fights are compared whole) */
     uint64_t bytes = 0;
     char scene[48] = "arranque";
 
@@ -259,6 +305,10 @@ static void watch(void *arg) {
             stretch(scene, second, best);
             if (ab) {
                 gRsx3dHeight = gRsx3dHeight > 448 ? 448 : 720;
+            }
+            if (turns) {
+                turn = kTurns[turns > 1][turn + 1] < 0 ? 0 : turn + 1;
+                gRsxOptions = kTurns[turns > 1][turn];
             }
             best = second = 0;
             scenes = sScenes;

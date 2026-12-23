@@ -16,6 +16,17 @@ enum { COUNT_DRAWS, COUNT_VERTS, COUNT_WORDS, COUNT_STATES, COUNT_MESHES, COUNT_
 extern uint32_t gListCount[COUNTS]; /* ps3diag.c */
 extern void Port_DiagList(int skipped); /* the list has ended: its parts go into the totals */
 
+/* Where the RSX's time for a picture goes: the sections of its commands (gs_rsx3d.c section). IDLE: between the scene, which it
+   is given at once, and the rest, which the PPU may not have written yet. */
+enum { SEC_STAGE, SEC_FIGHTERS, SEC_PAGES, SEC_COPIES, SEC_FOG, SEC_EDGE, SEC_EFFECTS, SEC_SCALE, SEC_HUD, SEC_IDLE, SECS };
+extern volatile uint64_t gRsxSecNs[SECS], gRsxSecPixels[SECS]; /* ps3video.c, of */
+extern volatile uint32_t gRsxSecPictures;                      /* so many pictures */
+
+/* What makes the RSX faster (gs_rsx3d.c options), and with test_rsx_ab=2 three that only say what holds it back. */
+enum { RSX_TILE = 1, RSX_ZCOMP = 2, RSX_ZCULL = 4, RSX_SWIZZLE = 8, RSX_CLEAR = 16, RSX_SHORT = 32, RSX_NO_TEXTURE = 64, RSX_NO_BLEND = 128, RSX_ONE_PIXEL = 256 };
+extern int gRsxOptions; /* wanted: from the next picture on */
+extern int gRsxRefused; /* of them, what the system did not take */
+
 static inline int ListPart(int p) {
     uint64_t t;
     int was = gListPartNow;

@@ -188,6 +188,13 @@ void *rsxMemalign(u32 align, u32 size) { (void)align, (void)size; return sRing +
 s32 gcmAddressToOffset(const void *a, u32 *o) { (void)a; *o = 64; return 0; }
 s32 gcmSetDisplayBuffer(const u8 i, const u32 o, const u32 p, const u32 w, const u32 h) { (void)i, (void)o, (void)p, (void)w, (void)h; return 0; }
 void rsxSetWaitForIdle(gcmContextData *c) { (void)c; }
+u32 gcmGetReport(const u32 type, const u32 i) { (void)type, (void)i; return 0; } /* (these are of the console's log and of rsx_tile, both off) */
+gcmReportData *gcmGetReportDataAddress(const u32 i) { static gcmReportData none; (void)i; return &none; }
+void rsxSetZPixelCountEnable(gcmContextData *c, u32 on) { (void)c, (void)on; }
+u32 gcmGetTiledPitchSize(const u32 size) { return size; }
+s32 gcmSetTileInfo(const u8 i, const u8 l, const u32 o, const u32 s, const u32 p, const u8 c, const u16 b, const u8 k) { (void)i, (void)l, (void)o, (void)s, (void)p, (void)c, (void)b, (void)k; return 0; }
+s32 gcmBindTile(const u8 i) { (void)i; return 0; }
+s32 gcmUnbindTile(const u8 i) { (void)i; return 0; }
 s32 videoConfigure(s32 v, videoConfiguration *c, void *o, s32 b) { (void)v, (void)c, (void)o, (void)b; return 0; }
 s32 videoGetState(s32 v, s32 d, videoState *s) {
     (void)v, (void)d;
