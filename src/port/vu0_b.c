@@ -105,6 +105,11 @@ static float f_from(uint32_t u) {
 /* Shared build: the first half's primitives decide the number model. */
 #ifdef REF_VU0_EXTERN_ARITH /* the port: the arithmetic of port/src/softfloat_ps2.c, in place */
 #include "softfloat_ps2_inl.h"
+#ifdef PORT_PS3_FPU /* PS3: the same results from the processor's float unit (port/ps3/ps2float.h) */
+#define RefVu0_Div(a, b) f_from(Sf_DivBits(f_bits(a), f_bits(b)))
+#define RefVu0_SqrtBits Sf_SqrtBits
+#define RefVu0_LtBits Sf_LtBits
+#endif
 static float f_add(float a, float b) { return f_from(Sf_AddBits(f_bits(a), f_bits(b))); }
 static float f_sub(float a, float b) { return f_from(Sf_AddBits(f_bits(a), f_bits(b) ^ 0x80000000u)); }
 static float f_mul(float a, float b) { return f_from(Sf_MulBits(f_bits(a), f_bits(b))); }

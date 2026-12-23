@@ -330,6 +330,14 @@ int RefVu0_LtBits(uint32_t a, uint32_t b) {
     return x < y;
 }
 
+#ifdef PORT_PS3_FPU /* PS3: the same results from the processor's float unit (port/ps3/ps2float.h) */
+#define RefVu0_SubBits Sf_SubBits
+#define RefVu0_DivBits Sf_DivBits
+#define RefVu0_SqrtBits Sf_SqrtBits
+#define RefVu0_ItofBits Sf_ItofBits
+#define RefVu0_LtBits Sf_LtBits
+#endif
+
 float RefVu0_Add(float a, float b) {
     return u2f(RefVu0_AddBits(f2u(a), f2u(b)));
 }
@@ -385,6 +393,10 @@ static void setFlags(const uint32_t r[4], int m) {
     }
     gRefVu0.status = (gRefVu0.status & 0xFC0) | cur | (cur << 6);
 }
+#ifdef PORT_PS3_FPU /* PS3: only the vsub into vf0 of the screen tests has its flags read; the others would send every
+                       result through the integer registers */
+#define setFlags(r, m) ((void)0)
+#endif
 
 static void put(int fd, const uint32_t r[4], int m) {
     int i;
@@ -439,6 +451,11 @@ static void op_vsub(int m, int fd, int fs, int ft) {
     for (i = 0; i < 4; i++) {
         r[i] = RefVu0_SubBits(VF(fs).u[i], VF(ft).u[i]);
     }
+#ifdef PORT_PS3_FPU
+    if (fd == 0) {
+        (setFlags)(r, m);
+    }
+#endif
     setFlags(r, m);
     put(fd, r, m);
 }

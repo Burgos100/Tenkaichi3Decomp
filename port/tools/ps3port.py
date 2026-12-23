@@ -34,9 +34,11 @@ def prune():
     for f in SKIP:
         for stub in (OBJ / f"p_port_src_{f[:-2]}.o", OBJ / f"p_port_src_{f[:-2]}.i", OBJ / f"p_port_src_{f[:-2]}.ll"):
             stub.unlink(missing_ok=True)
+    if ps3.FPU:
+        (OBJ / "p_port_third_party_newlib_libm_ef_sqrt.o").unlink(missing_ok=True)
 
 def files():
-    up = sorted((ROOT / "port/third_party/newlib_libm").glob("*.c"))
+    up = [f for f in sorted((ROOT / "port/third_party/newlib_libm").glob("*.c")) if not (ps3.FPU and f.name == "ef_sqrt.c")] # (plat_libm.c)
     vu0 = [ROOT / "src/port/vu0_a.c", ROOT / "src/port/vu0_b.c"]
     # Files of port/src and port/src/gs the PS3 v1 build can take as they are (compiled through the
     # pipeline). The SDL/users-window back ends (gs_gl, gs_gpu, gs_draw, snd_*, ui*.cpp, net*, mods*,
@@ -64,7 +66,7 @@ def main(argv):
             extra = ["-include", "vu0_names.h", "-DREF_VU0_EXTERN_ARITH", "-include", "port_libm.h"]
         o, err = ps3.compile_one(f, route="newlib" if f.parent.name == "newlib_libm" else "port", extra_cpp=extra,
                                  hard_float=(f.name in ("gs_core.c", "gs_vu1.c")),
-                                 altivec=(f.name in ("gs_core.c",)))
+                                 altivec=(f.name in ("gs_core.c",)), vu0=(f.name in ("vu0_a.c", "vu0_b.c")))
         if err:
             print("FAILED", f.name, err[:400])
             failed.append(f.name)

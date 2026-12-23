@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 
-FLOAT = re.compile(r"__\w+[sd][fi]\d?$|RefVu0_\w+Bits|fpu_add|mul_core|divide|cmp$")  # the arithmetic, not who asks for it
+FLOAT = re.compile(r"__\w+[sd][fi]\d?$|(RefVu0|Sf)_\w+Bits|fpu_add|(add|mul)_core|round_pack|f_(add|sub|mul|div)$|divide$|cmp$")  # the arithmetic, not who asks for it
 
 
 def main():

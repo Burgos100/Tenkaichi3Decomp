@@ -3,6 +3,9 @@
    multiplies in place instead of through three calls each. One definition, so one number model. */
 #ifndef PORT_SOFTFLOAT_PS2_INL_H
 #define PORT_SOFTFLOAT_PS2_INL_H
+#if defined(PORT_PS3_FPU) && defined(REF_VU0_EXTERN_ARITH) /* the PS3's vector library: the processor does it */
+#include "../ps3/ps2float.h"
+#else
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -181,4 +184,5 @@ static inline uint32_t fpu_add(uint32_t a, uint32_t b) {
 static inline uint32_t Sf_AddBits(uint32_t a, uint32_t b) { return mode(2) ? fpu_add(a, b) : add_core(a, b, mode(0)); }
 static inline uint32_t Sf_MulBits(uint32_t a, uint32_t b) { return mul_core(a, b, mode(0)); }
 
+#endif
 #endif

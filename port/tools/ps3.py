@@ -12,11 +12,15 @@ Compiles one game file through the PS3 pipeline and links its object:
 
 Usage: python3 port/tools/ps3.py src/main.c ...
 """
-import pathlib, re, subprocess, sys
+import os, pathlib, re, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "port/tools"))
-import portsrc, eeconst, ptr32, irfix
+import portsrc, eeconst, ptr32, irfix, ps2float
+
+FLOAT = os.environ["BT3_FLOAT"] # how the game's floats are done and passed: soft or exact (port/ps3/env.sh)
+assert FLOAT in ("soft", "exact"), f"BT3_FLOAT={FLOAT}?"
+FPU = FLOAT != "soft"
 
 OBJ = ROOT / "port/build/obj_ps3"
 OUT = ROOT / "port/build/ps3"
@@ -36,13 +40,14 @@ PPC_TARGET = ["--target=powerpc64-unknown-linux-gnu"]
 PPC_DATALAYOUT = "E-m:e-Fi64-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
 LOWER271 = ROOT / "port/tools/lower271"
 
-def compile_one(f, route="game", extra_cpp=(), hard_float=False, altivec=False):
+def compile_one(f, route="game", extra_cpp=(), hard_float=False, altivec=False, vu0=False):
     """route "game": the game's sources (compat header, port_libm forced in).
        route "port": the port's own sources (no compat header; PORT_PS3 defined; flags of undefined.py's
        port rules minus SF_FAST_CALLS, which stays off for PS3 v1: all soft float).
        hard_float: use the PPU's own floating-point unit. Only for code whose outside functions take
        integers (the renderer: Vertex fields are read from memory, so no float ABI crosses an object).
-       altivec: let the file use the PPU's vector unit (the renderer's blend loops)."""
+       altivec: let the file use the PPU's vector unit (the renderer's blend loops).
+       vu0: the vector library, whose arithmetic (the VU0's) is in its source: port/ps3/ps2float.h."""
     if route == "port":
         # LP64, like the PPU target: with -m32 the target's <stdint.h> picks "unsigned long" for
         # uint32_t, and clang (powerpc64) then makes those fields 64 bits wide.
@@ -64,6 +69,8 @@ def compile_one(f, route="game", extra_cpp=(), hard_float=False, altivec=False):
         cpp = ["gcc", "-m32", "-std=gnu89", "-D_POSIX_THREADS=1", "-D_POSIX_MONOTONIC_CLOCK=1", "-DPORT_PS3=1", "-E", "-O2", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-fno-strict-aliasing", "-ffp-contract=off", "-fcommon", "-w",
                "-fno-pic", "-fno-builtin", "-msoft-float", "-mno-sse", "-mno-mmx", "-malign-double", "-include", "port_libm.h",
                "-Iinclude", "-Iport/include", "-include", "port_compat.h"]
+    if FPU:
+        cpp.append("-DPORT_PS3_FPU=1")
     try:
         rel = f.relative_to(ROOT / "src")
         name = str(rel)[:-2].replace("/", "_")
@@ -97,6 +104,8 @@ def compile_one(f, route="game", extra_cpp=(), hard_float=False, altivec=False):
                                 "-Wno-error=implicit-function-declaration", "-Wno-error=implicit-int",
                                 "-Wno-error=incompatible-function-pointer-types", "-Wno-error=incompatible-pointer-types",
                                 "-x", "cpp-output", "-o", str(ll)]
+    if FPU and not hard_float:
+        cmd.append("-ffp-contract=off") # (a * b + c in one rounding)
     # strip -D flags: the input is preprocessed already
     c2 = [a for a in cmd]
     r = subprocess.run(c2 + [str(i)], cwd=ROOT, capture_output=True, text=True)
@@ -128,13 +137,25 @@ def compile_one(f, route="game", extra_cpp=(), hard_float=False, altivec=False):
         text = re.sub(r' "target-features"="[^"]*"', "", text)
         ll.write_text(text)
     opt_ll = ll.with_suffix(".opt.ll")
-    r = subprocess.run(["opt", "-O2", "-S", str(ll), "-o", str(opt_ll)], cwd=ROOT, capture_output=True, text=True)
+    scalar = ["-vectorize-loops=false", "-vectorize-slp=false", "-disable-vector-combine"] if FPU and not hard_float else []
+    r = subprocess.run(["opt", "-O2", "-S", str(ll), "-o", str(opt_ll)] + scalar, cwd=ROOT, capture_output=True, text=True)
     if r.returncode:
         return None, "opt: " + (r.stderr or r.stdout)[-600:]
+    if FPU and not hard_float and not vu0:
+        try:
+            opt_ll.write_text(ps2float.convert(opt_ll.read_text()))
+        except ValueError as e:
+            return None, f"ps2float: {e}"
+        r = subprocess.run(["opt", "-passes=always-inline,function(instsimplify,simplifycfg),globaldce", "-S", str(opt_ll), "-o", str(opt_ll)],
+                           cwd=ROOT, capture_output=True, text=True)
+        if r.returncode:
+            return None, "opt: " + (r.stderr or r.stdout)[-600:]
     # PPC64 BE object
-    features = "+hard-float" if hard_float else "-hard-float"
+    features = "+hard-float" if hard_float or FPU else "-hard-float"
     if altivec:
         features += ",+altivec"
+    elif FPU and not hard_float:
+        features += ",-altivec" # (it rounds to nearest)
     r = subprocess.run(["llc", "-O2", "-filetype=obj", "-relocation-model=static", "--mtriple=powerpc64-unknown-linux-gnu",
                         "-mattr=" + features, str(opt_ll), "-o", str(o)], cwd=ROOT, capture_output=True, text=True)
     if r.returncode:

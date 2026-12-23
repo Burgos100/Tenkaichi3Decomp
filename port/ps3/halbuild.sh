@@ -5,22 +5,23 @@ cd "$ROOT"
 source port/ps3/env.sh
 mkdir -p port/build/ps3
 FLAGS="-O2 -c -I$PS3DEV/ppu/include -Iinclude -Iport/include -Iport/src -std=gnu11"
+[ "$BT3_FLOAT" = soft ] && FLOATS=-msoft-float || FLOATS=-DPORT_PS3_FPU=1
 echo "== ps3time"
-ppu-gcc $FLAGS -msoft-float port/ps3/ps3time.c -o port/build/ps3/ps3time.o
+ppu-gcc $FLAGS $FLOATS port/ps3/ps3time.c -o port/build/ps3/ps3time.o
 echo "== ps3pad"
-ppu-gcc $FLAGS -msoft-float port/ps3/ps3pad.c -o port/build/ps3/ps3pad.o
+ppu-gcc $FLAGS $FLOATS port/ps3/ps3pad.c -o port/build/ps3/ps3pad.o
 echo "== main_ps3"
-ppu-gcc $FLAGS -msoft-float port/ps3/main_ps3.c -o port/build/ps3/main_ps3.o
+ppu-gcc $FLAGS $FLOATS port/ps3/main_ps3.c -o port/build/ps3/main_ps3.o
 echo "== plat_stub"
-ppu-gcc $FLAGS -msoft-float -DPORT_PS3 -DCLOCK_MONOTONIC=1 port/src/plat_stub.c -o port/build/ps3/plat_stub.o
+ppu-gcc $FLAGS $FLOATS -DPORT_PS3 -DCLOCK_MONOTONIC=1 port/src/plat_stub.c -o port/build/ps3/plat_stub.o
 echo "== plat_libm (hardware float)"
-ppu-gcc $FLAGS -fno-builtin port/src/plat_libm.c -o port/build/ps3/plat_libm.o
+ppu-gcc $FLAGS ${FLOATS#-msoft-float} -fno-builtin port/src/plat_libm.c -o port/build/ps3/plat_libm.o
 echo "== ps3softint"
-ppu-gcc $FLAGS -msoft-float port/ps3/ps3softint.c -o port/build/ps3/ps3softint.o
+ppu-gcc $FLAGS $FLOATS port/ps3/ps3softint.c -o port/build/ps3/ps3softint.o
 echo "== ps3video"
-ppu-gcc $FLAGS -msoft-float port/ps3/ps3video.c -o port/build/ps3/ps3video.o
+ppu-gcc $FLAGS $FLOATS port/ps3/ps3video.c -o port/build/ps3/ps3video.o
 echo "== ps3sync"
-ppu-gcc $FLAGS -msoft-float port/ps3/ps3sync.c -o port/build/ps3/ps3sync.o
+ppu-gcc $FLAGS $FLOATS port/ps3/ps3sync.c -o port/build/ps3/ps3sync.o
 echo "== ps3audio"
 # (hardware float throughout; -Iport/ps3/sdl: the few SDL functions the PC's two sound files use)
 SND="$FLAGS -DPORT_PS3 -Iport/ps3 -Iport/ps3/sdl"
@@ -29,19 +30,19 @@ ppu-gcc $SND port/ps3/ps3mix.c -o port/build/ps3/ps3mix.o
 ppu-gcc $SND port/src/gs/snd_se.c -o port/build/ps3/snd_se.o
 ppu-gcc $SND port/src/gs/snd_adx.c -o port/build/ps3/snd_adx.o
 echo "== ps3paths, ps3diag"
-ppu-gcc $FLAGS -msoft-float port/ps3/ps3paths.c -o port/build/ps3/ps3paths.o
-ppu-gcc $FLAGS -msoft-float port/ps3/ps3diag.c -o port/build/ps3/ps3diag.o
+ppu-gcc $FLAGS $FLOATS port/ps3/ps3paths.c -o port/build/ps3/ps3paths.o
+ppu-gcc $FLAGS $FLOATS port/ps3/ps3diag.c -o port/build/ps3/ps3diag.o
 echo "== ps3compat"
-ppu-gcc $FLAGS -msoft-float port/ps3/ps3compat.c -o port/build/ps3/ps3compat.o
+ppu-gcc $FLAGS $FLOATS port/ps3/ps3compat.c -o port/build/ps3/ps3compat.o
 echo "== ps3absent"
-ppu-gcc $FLAGS -msoft-float port/ps3/ps3absent.c -o port/build/ps3/ps3absent.o
+ppu-gcc $FLAGS $FLOATS port/ps3/ps3absent.c -o port/build/ps3/ps3absent.o
 echo "== gs_rsx2d, gs_rsx3d (hard float: librsx uses the hard-float ABI)"
 ppu-gcc $FLAGS -mhard-float port/ps3/gs_rsx2d.c -o port/build/ps3/gs_rsx2d.o
 ppu-gcc $FLAGS -mhard-float port/ps3/gs_rsx3d.c -o port/build/ps3/gs_rsx3d.o
 echo "== ps3memory"
-ppu-gcc $FLAGS -msoft-float -DPORT_PS3 -I. port/ps3/ps3memory.c -o port/build/ps3/ps3memory.o
+ppu-gcc $FLAGS $FLOATS -DPORT_PS3 -I. port/ps3/ps3memory.c -o port/build/ps3/ps3memory.o
 echo "== le (disc files to native order)"
 for f in le le_snd le_chara le_stage le_battle; do
-    ppu-gcc $FLAGS -msoft-float port/ps3/le/$f.c -o port/build/ps3/$f.o
+    ppu-gcc $FLAGS $FLOATS port/ps3/le/$f.c -o port/build/ps3/$f.o
 done
 ls -la port/build/ps3/*.o | grep -E 'ps3time|ps3pad|main_ps3|plat_stub|plat_libm|ps3softint|ps3audio'

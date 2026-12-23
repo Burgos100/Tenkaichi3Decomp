@@ -319,6 +319,9 @@ __asm__(
         "    blr\n");
 
 static void game_main(void) {
+#ifdef PORT_PS3_FPU
+    __asm__ volatile("mtfsb1 31"); /* the PS2's float unit rounds toward zero */
+#endif
     sResult = __real_main(sArgc, NULL);
 }
 

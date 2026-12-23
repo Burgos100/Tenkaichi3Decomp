@@ -65,7 +65,7 @@ void Port_DiagFrame(unsigned long long a, unsigned long long b, unsigned long lo
 int Port_DiagStage(const char *what) { fprintf(stderr, "stage: %s\n", what); return 1; }
 void Port_DiagRead(uint64_t bytes, uint64_t us) {}
 
-int Port_PadConnected(int port) { return 0; }
+int Port_PadConnected(int port) { return 1; } /* (a fight without its pads is paused) */
 int Port_PadRead(int port, unsigned char *data) { return 0; }
 void Port_PadVibrate(int port, int a, int b) {}
 void Port_Ps3VideoPoll(void) {}
@@ -74,11 +74,35 @@ void Port_TimelineMark(const char *what) {}
 int gRsx3dPair, gsScale = 1;
 int Gs_Rsx3dNext(void) { return 0; }
 
-int Port_AudioStart(void) { return 0; }
+/* a sound port nobody mixes for: the files are read, for the length of the voices the game waits for */
+extern int Port_AfsLookup(const char *path, char *host, int size, long *base, long *length); /* plat_file.c */
+int Port_AudioStart(void) { return 1; }
 void Port_AudioLock(void) {}
 void Port_AudioUnlock(void) {}
-PortLoad *Port_LoadStart(const char *path) { return NULL; }
-void Port_LoadDrop(PortLoad *load) {}
+PortLoad *Port_LoadStart(const char *path) {
+    char host[600];
+    long base = 0, size = 0;
+    PortLoad *l = calloc(1, sizeof(*l));
+    FILE *f = fopen(Port_AfsLookup(path, host, sizeof(host), &base, &size) ? host : path, "rb");
+    if (f == NULL) {
+        return NULL;
+    }
+    if (size == 0) {
+        fseek(f, 0, SEEK_END);
+        size = ftell(f);
+    }
+    fseek(f, base, SEEK_SET);
+    l->buf = malloc(size);
+    l->size = l->got = fread(l->buf, 1, size, f);
+    fclose(f);
+    return l;
+}
+void Port_LoadDrop(PortLoad *load) {
+    if (load != NULL) {
+        free(load->buf);
+        free(load);
+    }
+}
 
 /* ---- where the fight's time goes, sampled: address and return address, a pair a line, in the file PROFILE names */
 static const char *sProfile;
@@ -172,6 +196,7 @@ __attribute__((constructor(101))) static void start(int argc, char **argv) {
     }
     sFolder = argv[1], sDisc = argv[2];
     setenv("BT3_DATA", sDisc, 1); /* (ps3compat.c's) */
+    setenv("BT3_SOUND_TICKS", "1", 1); /* a voice lasts its blanks, as in the PC's reference runs */
     atexit(report);
     for (e = environ; *e != NULL; e++) { /* getenv is the program's own */
         if (strncmp(*e, "PROFILE=", 8) == 0) {

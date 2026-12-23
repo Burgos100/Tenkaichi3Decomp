@@ -23,7 +23,13 @@ static void Port_DmaTransfer(int channel) {
     if (channel == 1 && ((*REG(0x10009000u) >> 2) & 3) == 1) {
         uint32_t tadr = *REG(0x10009030u);
         int tte = (int)((*REG(0x10009000u) >> 6) & 1);
+#ifdef PORT_PS3_FPU /* the drawing rounds to nearest, the game toward zero (Port_GameEnter) */
+        __asm__ volatile("mtfsb0 31");
         Port_GsVif1Chain(tadr, tte);
+        __asm__ volatile("mtfsb1 31");
+#else
+        Port_GsVif1Chain(tadr, tte);
+#endif
     }
     /* Channel 2 is the GIF channel: normal mode sends QWC quadwords at MADR, chain mode a chain at TADR. */
     if (channel == 2) {

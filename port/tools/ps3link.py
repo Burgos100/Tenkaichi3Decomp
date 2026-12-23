@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Link the PS3 program and report unresolved symbols as temporary diagnostic placeholders."""
+import os
 import pathlib
 import re
 import subprocess
@@ -9,6 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 OBJ = ROOT / "port/build/obj_ps3"
 DATA_OBJ = ROOT / "port/build/obj_ps3_data"
 HAL = ROOT / "port/build/ps3"
+SOFT_FLOAT = os.environ["BT3_FLOAT"] == "soft"  # (port/ps3/env.sh)
 EXE = HAL / "bt3.elf"
 STUBS = HAL / "stubs.c"
 STUB_OBJ = HAL / "stubs.o"
@@ -86,6 +88,10 @@ def wrong_abi():
     """Floating-point routines on the wrong side. The console's libraries (and HARD_FLOAT) pass floats in the
     FPU's registers, the rest of the program in integer ones: nothing fails, the values are just wrong."""
     files = objects()
+    if not SOFT_FLOAT:  # every object passes floats as the libraries do: one that calls the software routines was left behind
+        soft = {name for _, name in symbols("--defined-only", [f for f in files if f.name in SOFT_LIBRARY]) if re.match(r"__\w*[sd][fi]", name)}
+        return sorted(f"{pathlib.Path(obj).name} calls {name}" for obj, name in symbols("-u", files)
+                      if name in soft - {"__divsf3"} and pathlib.Path(obj).name not in SOFT_LIBRARY)  # (__divsf3: ps2float.py)
     own = {name for _, name in symbols("--defined-only", files)}
     libm, libgcc = [subprocess.run(["ppu-gcc", option], capture_output=True, text=True).stdout.strip()
                     for option in ("-print-file-name=libm.a", "-print-libgcc-file-name")]
@@ -114,7 +120,7 @@ def main():
     STUBS.unlink(missing_ok=True)  # (an earlier link's list)
     tables = library_tables()
     print(f"left out: {len(tables)} functions that only the library's tables name")
-    options = ["-msoft-float"] + [f"-Wl,--defsym={name}=0" for name in tables]
+    options = ["-msoft-float"] * SOFT_FLOAT + [f"-Wl,--defsym={name}=0" for name in tables]
     result = link(options)
     count = 0
     for attempt in range(12):
@@ -123,7 +129,7 @@ def main():
             break
         print(f"link pass {attempt + 1}: {len(unresolved)} unresolved symbols")
         stub_fail(unresolved)
-        compiled = subprocess.run(["ppu-gcc", "-c", str(STUBS), "-o", str(STUB_OBJ), "-msoft-float"],
+        compiled = subprocess.run(["ppu-gcc", "-c", str(STUBS), "-o", str(STUB_OBJ)] + ["-msoft-float"] * SOFT_FLOAT,
                                   cwd=ROOT, capture_output=True, text=True)
         if compiled.returncode:
             print("diagnostic placeholders did not compile:")
