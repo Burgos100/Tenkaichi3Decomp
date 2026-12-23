@@ -6050,7 +6050,7 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
 #if defined(PORT_PS3)
         {   /* the console's split: the display list (the GS emulation), the game's own blanks, and the rest
                (its menu code and the present). One chain is one presented frame here. */
-            static uint64_t prevStart, sumList, sumSlept, sumRest, minGap = ~0ull, maxGap;
+            static uint64_t prevStart, prevList, sumList, sumSlept, sumRest, minGap = ~0ull, maxGap;
             static unsigned count;
             extern unsigned long long gPortSleptNs;
             uint64_t e0 = now_ns();
@@ -6075,7 +6075,8 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
                     run_chain(tadr, tte);
                 }
             }
-            list = now_ns() - e0;
+            list = prevList; /* what passed since the last list began has that one's time in it, not this one's */
+            prevList = now_ns() - e0;
             Port_DiagList(skipped);
             gap = prevStart != 0 ? e0 - prevStart : 0;
             prevStart = e0;
