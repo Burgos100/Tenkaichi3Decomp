@@ -348,6 +348,11 @@ static struct { uint32_t src, stride; } sBlkNew[0x4000]; /* the address of the b
                                                             the bytes from one to the next; bit 0: sBlkNewId is known */
 static v4u sBlkNewId[0x4000], sBlkId[0x4000]; /* of the bytes to come, of those in place; zero: not known */
 static uint8_t sPageNew[512];                 /* some block of the page was noted in this list */
+/* The menus send one picture several times in a list, between others at the same place. A page that one upload filled is
+   told by where its first byte came from, and summed once a list: until the list ends the bytes there stay the same. */
+static uint32_t sUpList = 1;                                 /* the number of the list */
+static struct { uint32_t src, stride, list; } sPageFrom[512]; /* (it holds while `list` is the present one) */
+static struct { uint32_t src, stride, list, hash; v4u id[32]; } sPageSum[1024];
 static int sUpInList; /* the GIF data being read is the list's own, which stays as it is until the list's end */
 
 /* The block's 64 words as they are, or will be, in GS memory. */
@@ -432,6 +437,7 @@ static void blk_fetch(uint32_t blk) {
 static void blk_change(uint32_t blk) {
     blk_fetch(blk);
     sBlkId[blk] = V4U(0, 0, 0, 0);
+    sPageFrom[blk / 32].list = 0;
 }
 
 /* The rows of the blocks to come after `blk` on their way into the cache: the PPU does not read ahead by itself. */
@@ -449,6 +455,7 @@ static inline void blk_ahead(uint32_t blk) {
 static void up_settle(void) {
     uint32_t page, blk;
 
+    sUpList++;
     for (page = 0; page < 512; page++) {
         if (sPageNew[page]) {
             sPageNew[page] = 0;
@@ -484,6 +491,30 @@ uint32_t Gs_BlocksHash(uint32_t blk, uint32_t count) {
     UP_MIX(a, c, a);
     *(v4u *)(void *)w = UP_SUM(a, c);
     return ((w[0] * 0x9E3779B1u ^ w[1]) * 0x85EBCA77u ^ w[2]) * 0xC2B2AE3Du ^ w[3];
+}
+
+static uint32_t page_sum(uint32_t page) {
+    uint32_t src = sPageFrom[page].src, stride = sPageFrom[page].stride, slot = (src * 2654435761u) >> 22, blk, i;
+
+    if (sPageFrom[page].list != sUpList) {
+        return Gs_BlocksHash(page * 32, 32);
+    }
+    if (sPageSum[slot].list == sUpList && sPageSum[slot].src == src && sPageSum[slot].stride == stride) {
+        for (i = 0; i < 32; i++) { /* (up_settle asks for them) */
+            blk = page * 32 + i;
+            sBlkNewId[blk] = sPageSum[slot].id[i];
+            sBlkNew[blk].stride |= 1;
+        }
+        return sPageSum[slot].hash;
+    }
+    sPageSum[slot].hash = Gs_BlocksHash(page * 32, 32);
+    for (i = 0; i < 32; i++) {
+        sPageSum[slot].id[i] = blk_id(page * 32 + i);
+    }
+    sPageSum[slot].src = src;
+    sPageSum[slot].stride = stride;
+    sPageSum[slot].list = sUpList;
+    return sPageSum[slot].hash;
 }
 #define BLK_USE(w, write) if (write) { blk_change((uint32_t)((w) - sVram) / 64); } else { blk_fetch((uint32_t)((w) - sVram) / 64); }
 #else
@@ -656,7 +687,7 @@ uint32_t Gs_PageHash(uint32_t page) {
 #if defined(PORT_PS3)
     {
         int part = ListPart(PART_HASH);
-        h = Gs_BlocksHash(page * 32, 32);
+        h = page_sum(page);
         ListPart(part);
     }
 #else
@@ -4848,6 +4879,17 @@ static void up_note(const uint8_t *p, uint32_t bytes, uint32_t dbp, uint32_t dbw
                 sBlkNew[blk].src = (uint32_t)(uintptr_t)p + x * 4; /* (a program's addresses have 32 bits) */
                 sBlkNew[blk].stride = gs.tw * 4;
                 sPageNew[blk / 32] = 1;
+                sPageFrom[blk / 32].list = 0;
+            }
+        }
+        p -= total * 4;
+        for (y = (gs.ty + 31) & ~31u; (dbp & 31) == 0 && y + 32 <= gs.ty + gs.th; y += 32) { /* the pages it filled */
+            for (x = (gs.tx + 63) & ~63u; x + 64 <= gs.tx + gs.tw; x += 64) {
+                uint32_t page = (dbp / 32 + (y >> 5) * bw + (x >> 6)) & 511;
+
+                sPageFrom[page].src = (uint32_t)(uintptr_t)p + ((y - gs.ty) * gs.tw + x - gs.tx) * 4;
+                sPageFrom[page].stride = gs.tw * 4;
+                sPageFrom[page].list = sUpList;
             }
         }
         gs.tpos = total;
