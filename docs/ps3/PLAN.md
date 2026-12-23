@@ -73,9 +73,9 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 
 | Id | Tarea | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|
-| 2.1 | Medir: ms por tick de lógica, por módulo | `ps3-runtime` | 1.7 | Tabla con las 20 funciones más caras | lista |
+| 2.1 | Medir: ms por tick de lógica, por módulo | `ps3-runtime` | 1.7 | Tabla con las 20 funciones más caras | en curso, con la 2.3 |
 | 2.2 | Estudio del float por hardware en el PPU: qué cambia respecto a la PS2 (truncado, sin infinitos) y qué hizo Vita | `ps3-runtime` | — | Informe con opción recomendada y prueba pequeña que compila | hecha |
-| 2.3 | Aplicarlo al juego (ABI de todos los objetos a la vez) | `ps3-runtime` | 1.8, 2.2 | Pelea completa; divergencia frente al PC medida y aceptada | bloqueada |
+| 2.3 | Aplicarlo al juego (ABI de todos los objetos a la vez) | `ps3-runtime` | 1.8, 2.2 | Pelea completa; divergencia frente al PC medida y aceptada | en curso |
 | 2.4 | VU0 (matrices y vectores) con AltiVec | `ps3-runtime` | 2.3 | Solo si hace falta: la lógica ya usa 11-15 ms de los 33 de cada imagen en RPCS3 | bloqueada |
 
 ### Fase 3 — Gráficos 3D
