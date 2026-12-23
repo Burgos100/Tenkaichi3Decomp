@@ -348,6 +348,12 @@ void Heap_Free(void *ptr) {
     if (block == NULL) {
         Heap_ReportBadFree();
     }
+#if defined(PORT_PS3)
+    {
+        extern void Port_DrawTouch(u32 addr, u32 size); /* gs_core.c: not while the list being drawn refers to it */
+        Port_DrawTouch(Port_Addr(block), block->size);
+    }
+#endif
     Heap_FreeBlock(block);
 }
 

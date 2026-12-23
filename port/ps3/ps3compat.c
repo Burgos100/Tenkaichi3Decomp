@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include "ps3_config.h"
 #include "ps3diag.h"
+#include "../src/port_addr.h"
 
 /* Early start-up diagnostics: a line appended to bootlog.txt (Port_WritePath). Unlike the stage trace this does not need
    bt3_settings.txt to exist, so it can show where a console launch stops before the game's settings are read.
@@ -123,7 +124,10 @@ void Port_Trace(unsigned vblanks) {
  */
 void PortInput_Fresh(void) {}
 void PortInput_Pump(void) {}
-void Port_StateTouch(void *p, unsigned long n) { (void)p; (void)n; }
+void Port_StateTouch(void *p, unsigned long n) { /* the port writes into the game's memory: a file's data */
+    extern void Port_DrawTouch(uint32_t addr, uint32_t size); /* gs_core.c */
+    Port_DrawTouch(Port_Addr(p), (uint32_t)n);
+}
 
 /*
  * The PC build wraps Progress_Main (headless.c) to tell the renderer that the menus are running: their 2D is a
@@ -206,13 +210,13 @@ void GsDraw_FrameSkipSet(int on) {
     Port_SettingSave("frame_skip", sSkipOn);
 }
 
-void GsDraw_FrameSkipTick(void) {
+void GsDraw_FrameSkipTick(int blanks) { /* those the coming step lasts, which are still to be waited for */
     extern int Port_PaceBehindUs(void);
     extern unsigned long long Port_BlankNs(void);
     extern int Port_Setting(const char *name, int def);
     static int test = -1; /* test_skip=N: N pictures left out for each one drawn, however fast the machine is */
     int behind = Port_PaceBehindUs();
-    int skip = GsDraw_FrameSkip() && behind > (int)(Port_BlankNs() / 1000ull) && sSkipRun < 4;
+    int skip = GsDraw_FrameSkip() && behind > blanks * (int)(Port_BlankNs() / 1000ull) && sSkipRun < 4;
 
     if (test < 0) {
         test = Port_Setting("test_skip", 0);

@@ -689,6 +689,10 @@ unsigned Port_GameBigAlloc(int size) {
 int Port_GameBigFree(unsigned addr) {
 #if PORT_LOW_REGION
     if (sLowArena != NULL && addr >= Port_Addr(sLowArena) && addr - Port_Addr(sLowArena) < LOW_ARENA_SIZE) {
+#if defined(PORT_PS3)
+        extern void Gs_RenderIdle(void); /* gs/gs_core.c: the list being drawn may refer to it */
+        Gs_RenderIdle();
+#endif
         Port_LowFree(Port_Ptr(addr));
         return 1;
     }

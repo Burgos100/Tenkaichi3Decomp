@@ -6,18 +6,23 @@
  * The end of its log says which exceptional float results came up, in how many vertical blanks each.
  */
 #define _GNU_SOURCE
+#include <fcntl.h>
 #include <malloc.h>
+#include <pthread.h>
+#include <semaphore.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
 #include "../../ps3/ps3audio.h"
+#include "../../ps3/ps3draw.h"
 
 /* ---- what the program takes from newlib: the layouts are ps3dev's (<sys/reent.h>, <sys/stat.h>, <ctype.h>) */
 static struct { int err; void *in, *out, *errfile; char rest[4096]; } sReent;
@@ -37,11 +42,12 @@ int __wrap_stat(const char *path, uint8_t *out) {
     return 0;
 }
 void *__wrap_opendir(const char *path) { return NULL; }
-int __wrap_open(const char *path, int flags, int mode) { return -1; } /* (the start's log; newlib's flags are others) */
+int __wrap_open(const char *path, int flags, int mode) { return flags == 0 ? open64(path, O_RDONLY) : -1; } /* (the start's log; newlib's flags are others) */
 int __wrap_pthread_mutex_lock(void *m) { return 0; }
 int __wrap_pthread_mutex_unlock(void *m) { return 0; }
 
 /* ---- the console */
+extern int Port_Setting(const char *name, int def); /* plat_settings.c */
 static const char *sFolder, *sDisc;
 static uint64_t sNow = 1000000000; /* ns */
 static const char *in_folder(const char *folder, const char *name) {
@@ -61,12 +67,12 @@ uint64_t sysGetTimebaseFrequency(void) { return 79800000; }
 const char *volatile gPortLastFile;
 unsigned gPortOversleepUs;
 void Port_DiagBlank(void) {}
-void Port_DiagFrame(unsigned long long a, unsigned long long b, unsigned long long c) {}
+void Port_DiagFrame(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d) {}
 uint64_t gListPart[16], gListPartAt; /* (ps3parts.h) */
 int gListPartNow;
 void Port_DiagList(int skipped) {}
 int Port_DiagStage(const char *what) { fprintf(stderr, "stage: %s\n", what); return 1; }
-void Port_DiagRead(uint64_t bytes, uint64_t us) {}
+void Port_DiagRead(uint64_t bytes, uint64_t since, int game) {}
 
 int Port_PadConnected(int port) { return 1; } /* (a fight without its pads is paused) */
 int Port_PadRead(int port, unsigned char *data) { return 0; }
@@ -76,15 +82,27 @@ void Port_Ps3VideoPresent(const uint32_t *p, uint32_t w, uint32_t h) {}
 void Port_TimelineMark(const char *what) {}
 
 /* the RSX: memory and a command buffer (PSL1GHT's gcmContextData, addresses of 32 bits), begun anew for each picture */
+static struct { uint64_t *at; uint32_t size; } sRsxMemory[32];
+void *rsxMemalign(uint32_t align, uint32_t size) { /* at the same addresses in every run: they are in the commands */
+    static int n;
+    static uint8_t *at;
+    if (at == NULL) {
+        at = mmap((void *)0x40000000, 512 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+    }
+    at += -(uintptr_t)at & (align - 1);
+    sRsxMemory[n].size = size;
+    sRsxMemory[n].at = (uint64_t *)at;
+    at += size;
+    return sRsxMemory[n++].at;
+}
 static struct { uint32_t begin, end, current, callback; } sGcm;
 void *Port_Ps3VideoContext(void) {
     if (sGcm.begin == 0) {
-        sGcm.current = sGcm.begin = (uint32_t)(uintptr_t)memalign(128, 4 << 20);
+        sGcm.current = sGcm.begin = (uint32_t)(uintptr_t)rsxMemalign(128, 4 << 20);
         sGcm.end = sGcm.begin + (4 << 20);
     }
     return &sGcm;
 }
-void *rsxMemalign(uint32_t align, uint32_t size) { return memalign(align, size); }
 int gcmAddressToOffset(const void *p, uint32_t *offset) { *offset = (uint32_t)(uintptr_t)p; return 0; }
 int rsxAddressToOffset(const void *p, uint32_t *offset) { return gcmAddressToOffset(p, offset); }
 int Port_Ps3VideoBeginRsx(uint32_t *offset, uint32_t *pitch, uint32_t *width, uint32_t *height, uint32_t **pixels) {
@@ -94,8 +112,85 @@ int Port_Ps3VideoBeginRsx(uint32_t *offset, uint32_t *pitch, uint32_t *width, ui
 void Port_Ps3VideoPictureRect(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) { *x = *y = 0, *w = 1280, *h = 720; }
 int Port_Ps3VideoTestWantsFrame(void) { return 0; }
 void Port_Ps3VideoTestDumpRsx(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height) {}
-void Port_Ps3VideoEndRsx(void) { sGcm.current = sGcm.begin; }
+static uint64_t hash(uint64_t h, const uint64_t *p, uint32_t size) {
+    for (; size >= 8; size -= 8) {
+        h = (h ^ *p++) * 1099511628211ull;
+        h ^= h >> 29;
+    }
+    return h;
+}
+/* test_pictures=N: each picture's commands to the log as a number, and every N pictures all of the RSX's memory */
+void Port_Ps3VideoEndRsx(void) {
+    static int every = -1;
+    static unsigned pictures;
+    uint64_t h = 0;
+    int i;
+    if (every < 0) {
+        every = Port_Setting("test_pictures", 0);
+    }
+    if (every > 0) {
+        fprintf(stderr, "picture %u: %u bytes of commands %016llx\n", pictures, sGcm.current - sGcm.begin,
+                (unsigned long long)hash(0, (uint64_t *)(uintptr_t)sGcm.begin, sGcm.current - sGcm.begin));
+        if (++pictures % (unsigned)every == 0) {
+            for (i = 0; sRsxMemory[i].size != 0; i++) {
+                h = hash(h, sRsxMemory[i].at, sRsxMemory[i].size);
+            }
+            fprintf(stderr, "picture %u: memory %016llx\n", pictures, (unsigned long long)h);
+        }
+    }
+    sGcm.current = sGcm.begin;
+}
 uint32_t Port_Ps3VideoFinish(void) { return 0; }
+
+/* the drawing's thread. test_draw_late=1: there is none, and a list is drawn when the game waits for it, the latest
+   there is; with draw_thread=0 it is drawn at once. What comes out the same both ways does not depend on when. */
+static void (*sList)(void);
+static sem_t sGo, sDone;
+static volatile int sBusy;
+static int sPosted, sLate;
+static __thread int sDrawing;
+static void *draw_thread(void *arg) {
+    sDrawing = 1;
+    for (;;) {
+        sem_wait(&sGo);
+        sList();
+        __atomic_store_n(&sBusy, 0, __ATOMIC_RELEASE);
+        sem_post(&sDone);
+    }
+}
+int Port_DrawStart(void (*list)(void)) {
+    pthread_t t;
+    sList = list;
+    sLate = Port_Setting("test_draw_late", 0);
+    sem_init(&sGo, 0, 0);
+    sem_init(&sDone, 0, 0);
+    return sLate || pthread_create(&t, NULL, draw_thread, NULL) == 0;
+}
+void Port_DrawPost(void) {
+    Port_DrawWait(); /* (it takes the last one's sDone, too) */
+    sBusy = sPosted = 1;
+    if (!sLate) {
+        sem_post(&sGo);
+    }
+}
+void Port_DrawWait(void) {
+    if (sPosted) {
+        sPosted = 0;
+        if (sLate) {
+            double was;
+            sDrawing = 1;
+            __asm__ volatile("mffs %0\n\tmtfsb0 31" : "=f"(was)); /* a thread rounds to nearest, the game does not */
+            sList();
+            __asm__ volatile("mtfsf 0xff,%0" : : "f"(was));
+            sBusy = sDrawing = 0;
+        } else {
+            sem_wait(&sDone);
+        }
+    }
+}
+int Port_DrawBusy(void) { return __atomic_load_n(&sBusy, __ATOMIC_ACQUIRE); }
+int Port_OnDrawThread(void) { return sDrawing; }
+void *Port_DrawReent(void) { return NULL; } /* (ps3memory.c) */
 
 /* a sound port nobody mixes for: the files are read, for the length of the voices the game waits for */
 extern int Port_AfsLookup(const char *path, char *host, int size, long *base, long *length); /* plat_file.c */
@@ -120,9 +215,20 @@ PortLoad *Port_LoadStart(const char *path) {
     fclose(f);
     return l;
 }
+PortLoad *Port_LoadInto(const char *host, uint32_t base, uint32_t size, void *buf) { /* at once: a list that has what was there shows it */
+    PortLoad *l = calloc(1, sizeof(*l));
+    FILE *f = fopen(host, "rb");
+    l->into = 1;
+    fseek(f, base, SEEK_SET);
+    fread(buf, 1, size, f);
+    fclose(f);
+    return l;
+}
+int Port_LoadDone(const PortLoad *load) { return 1; }
+void Port_LoadNap(void) {}
 void Port_LoadDrop(PortLoad *load) {
     if (load != NULL) {
-        free(load->buf);
+        free(load->buf); /* (none of one into the game's memory) */
         free(load);
     }
 }
@@ -167,9 +273,9 @@ extern uint32_t gBtlSeq; /* the game's */
 extern int BtlSeq_GetState(void);
 extern void __real_Port_StateTraceBlank(void);
 extern int gsSkipFrame; /* ps3compat.c */
-extern void __real_GsDraw_FrameSkipTick(void);
-void __wrap_GsDraw_FrameSkipTick(void) { /* only the fight's pictures: the films before it are drawn by the processor */
-    __real_GsDraw_FrameSkipTick();
+extern void __real_GsDraw_FrameSkipTick(int blanks);
+void __wrap_GsDraw_FrameSkipTick(int blanks) { /* only the fight's pictures: the films before it are drawn by the processor */
+    __real_GsDraw_FrameSkipTick(blanks);
     if (sSampled >= 60000) { /* a minute of the processor's says enough */
         exit(0);
     }
@@ -223,6 +329,7 @@ __attribute__((constructor(101))) static void start(int argc, char **argv) {
     sigaction(SIGSEGV, &bad, NULL);
     sigaction(SIGILL, &bad, NULL);
     mallopt(M_MMAP_MAX, 0); /* the game keeps addresses in 32 bits */
+    mallopt(M_ARENA_MAX, 1);
     sReent.in = stdin, sReent.out = stdout, sReent.errfile = stderr;
     for (i = 0; i < 256; i++) {
         sCtype[i + 1] = (i - 'A' < 26u ? 1 : 0) | (i - 'a' < 26u ? 2 : 0) | (i - '0' < 10u ? 4 : 0) |

@@ -1,6 +1,9 @@
 #include "common.h"
 #include "sys/bpe.h"
 #include "sys/heap.h"
+#if defined(PORT_PS3)
+#include "../../port/src/port_addr.h"
+#endif
 
 /* Expands byte-pair-encoded data (Philip Gage's "expand"); allocates the output when dst is NULL. Returns the output. */
 void *Bpe_Decode(void *src, void *dst, s32 *rawSize) {
@@ -33,6 +36,10 @@ void *Bpe_Decode(void *src, void *dst, s32 *rawSize) {
         *rawSize = size;
     }
     if (dst != NULL) {
+#if defined(PORT_PS3)
+        extern void Port_DrawTouch(u32 addr, u32 size); /* gs_core.c: not while the list being drawn refers to it */
+        Port_DrawTouch(Port_Addr(dst), (u32)size);
+#endif
         buf = dst;
     } else {
         buf = Heap_Alloc(size, 0x20, 0, HEAP_ANY);
@@ -66,6 +73,25 @@ void *Bpe_Decode(void *src, void *dst, s32 *rawSize) {
         }
         hi = *in++;
         blockSize = *in++ + (hi << 8);
+#if defined(PORT_PS3)
+        /* the same, with the next byte kept in a register: the PPU waits some 40 cycles for what it has just stored */
+        while (blockSize-- != 0) {
+            u32 k = *in++;
+            u32 n = 0;
+
+            for (;;) {
+                while (left[k] != k) {
+                    stack[n++] = right[k];
+                    k = left[k];
+                }
+                *out++ = k;
+                if (n == 0) {
+                    break;
+                }
+                k = stack[--n];
+            }
+        }
+#else
         i = 0;
         for (;;) {
             if (i != 0) {
@@ -83,6 +109,7 @@ void *Bpe_Decode(void *src, void *dst, s32 *rawSize) {
                 stack[i++] = left[c];
             }
         }
+#endif
     }
     return buf;
 }

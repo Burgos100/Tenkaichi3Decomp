@@ -6,6 +6,7 @@ void Port_DiagStart(const char *program);
 void Port_DiagGame(void);
 int Port_DiagStage(const char *what);
 void Port_DiagBlank(void);
-void Port_DiagFrame(unsigned long long listNs, unsigned long long sleptNs, unsigned long long restNs);
-void Port_DiagRead(uint64_t bytes, uint64_t us);
+void Port_DiagFrame(unsigned long long listNs, unsigned long long heldNs, unsigned long long sleptNs, unsigned long long restNs);
+void Port_DiagRead(uint64_t bytes, uint64_t since, int game);
+void Port_DiagWait(uint64_t since);
 #endif

@@ -462,11 +462,17 @@ static const Tex *tex_get(int ctx) {
     const GsTex0 *d = &gGs.tex0d[ctx];
     uint64_t t0 = gGs.tex0[ctx] & 0x1FFFFFFFFFFFFFFFull, texa = gGs.texa;
     uint32_t tw = 1u << (d->tw < 10 ? d->tw : 10), th = 1u << (d->th < 10 ? d->th : 10), bits = (uint32_t)Gs_PsmBits(d->psm);
-    uint32_t pages = ((d->tbw ? d->tbw : 1) * 64 * th * (bits == 24 ? 32 : bits) / 8 + 8191) / 8192, gen = 0, i, x, y, h, pitch, lut[256];
+    int indexed = d->psm == 0x13 || d->psm == 0x14; /* (the other formats of 8 and 4 bits lie in pages of 32) */
+    uint32_t pageW = indexed ? 128 : 64, pageH = d->psm == 0x14 ? 128 : indexed || bits == 16 ? 64 : 32, row = (d->tbw ? d->tbw : 1) >> indexed;
+    uint32_t gen = 0, i, x, y, h, pitch, lut[256];
     Tex *t;
 
-    for (i = 0; i <= pages; i++) {
-        gen = (gen ^ Gs_PageHash(d->tbp / 32 + i)) * 16777619u + i;
+    for (y = 0; y < th; y += pageH) { /* the pages that vram_rw (gs_core.c) reads it from */
+        for (x = 0; x < tw; x += pageW) {
+            for (i = d->tbp / 32 + y / pageH * row + x / pageW, h = 0; h <= ((d->tbp & 31) != 0); h++) {
+                gen = (gen ^ Gs_PageHash(i + h)) * 16777619u + 1;
+            }
+        }
     }
     if (bits <= 8) {
         gen = (gen ^ clut_hash(d->cbp, d->cpsm, bits == 8 ? 256 : 16)) * 16777619u;

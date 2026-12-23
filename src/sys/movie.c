@@ -303,6 +303,7 @@ static void Movie_PresentFrame(void) {
     u32 i, n = MOVIE_WIDTH * MOVIE_HEIGHT;
     int a = 0, fr = 0, fg = 0, fb = 0;
 
+    sceGsSyncPath(0, 0); /* a list before the film may still be being drawn */
     if (Fade_IsActive(0)) {
         a = (int)fade->color[3];
         if (a < 0) { a = 0; }

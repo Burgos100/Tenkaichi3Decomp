@@ -1,10 +1,12 @@
 /*
- * PS3: the sound's output and its files.
+ * PS3: the sound's output, and the files read while the game goes on.
  *
  * Mixer thread: keeps the audio port's ring of blocks LEAD blocks ahead of the one being played (Port_MixBlock,
  * ps3mix.c). The port plays from that ring by itself, so the few microseconds the game may hold the lock never reach
  * the output. It allocates nothing and reads no file.
- * Loader thread: reads the ADX files (up to 4.5 MB) in pieces while they already play.
+ * Loader thread: reads the ADX files (up to 4.5 MB) in pieces while they already play, and what the game asks of the
+ * archives (plat_file.c), as the PS2's drive did. A USB drive takes 3 ms for the smallest read, now and then 200: the
+ * game's thread does not touch it for either.
  *
  * Neither thread may call the C library beyond memcpy/memset: newlib runs here with one state for the whole program
  * (ps3memory.c, __getreent). Files go through the system calls; what there is to say is said by the game's thread.
@@ -17,6 +19,7 @@
 #include <audio/audio.h>
 #include <sys/file.h>
 #include <sys/mutex.h>
+#include <sys/sem.h>
 #include <sys/systime.h>
 #include <sys/thread.h>
 #include <sysmodule/sysmodule.h>
@@ -25,8 +28,9 @@
 #include "ps3diag.h"
 
 #define LEAD 3            /* blocks of 5.3 ms */
-#define LOADS 32          /* 16 players, and as many dropped while they were being read */
-#define PIECE 0x10000
+#define LOADS 32          /* 16 players and the game's file, and as many dropped while they were being read */
+#define PIECE 0x40000
+#define OPEN 6            /* files kept open: the archives, the movies' sound */
 #define DUMP_BLOCKS 64
 
 extern int Port_AfsLookup(const char *rel, char *path, size_t n, long *base, long *size); /* plat_file.c */
@@ -124,27 +128,75 @@ static void audio_stop(void) {
 
 /* ------------------------------------------------------------------------------------------ the files */
 
-enum { FREE, READING, READY, DROPPED, CLOSED }; /* the loader takes READING to READY and DROPPED to CLOSED */
+enum { FREE, READING, COPYING, READY, DROPPED, CLOSED }; /* the loader takes READING to READY, by COPYING, and DROPPED to CLOSED */
 static PortLoad sLoads[LOADS];
+static sys_sem_t sWork; /* there is something for the loader */
+
+/* The loader's own: a file by its path, left open for the next time. */
+static struct { char path[256]; s32 fd; unsigned used; } sOpen[OPEN];
+
+static int file_of(const char *path) {
+    static unsigned clock;
+    int i, old = 0;
+
+    for (i = 0; i < OPEN; i++) {
+        if (sOpen[i].used != 0 && strcmp(sOpen[i].path, path) == 0) {
+            sOpen[i].used = ++clock;
+            return i;
+        }
+        if (sOpen[i].used < sOpen[old].used) {
+            old = i;
+        }
+    }
+    if (sOpen[old].used != 0) {
+        sysLv2FsClose(sOpen[old].fd);
+        sOpen[old].used = 0;
+    }
+    if (sysLv2FsOpen(path, SYS_O_RDONLY, &sOpen[old].fd, 0, NULL, 0) != 0) {
+        return -1;
+    }
+    memcpy(sOpen[old].path, path, sizeof(sOpen[old].path));
+    sOpen[old].used = ++clock;
+    return old;
+}
 
 static void read_piece(PortLoad *l) {
+    static uint8_t bounce[PIECE] __attribute__((aligned(128))); /* the game may take its memory back during a read */
     uint32_t left = l->size - l->got;
-    u64 n = 0;
-    int from = READING;
+    u64 n = 0, at, t = sysGetSystemTime();
+    int from = READING, file, ok;
+
     if (l->state == READING && left > 0) {
-        u64 t = sysGetSystemTime();
-        if (sysLv2FsRead(l->fd, l->buf + l->got, left < PIECE ? left : PIECE, &n) != 0 || n == 0) {
-            memset(l->buf + l->got, 0, left); /* (plays as silence; Port_LoadDrop says so) */
+        file = file_of(l->path);
+        ok = file >= 0 && sysLv2FsLSeek64(sOpen[file].fd, (u64)l->base + l->got, SEEK_SET, &at) == 0 &&
+             sysLv2FsRead(sOpen[file].fd, l->into ? bounce : l->buf + l->got, left < PIECE ? left : PIECE, &n) == 0 && n != 0;
+        Port_DiagRead(n, t, 0);
+        if (!ok) {
+            n = left; /* (a sound plays on as silence; load_free says so) */
             l->failed = 1;
-            n = left;
+            if (file >= 0) { /* (a drive that was taken out and put back) */
+                sysLv2FsClose(sOpen[file].fd);
+                sOpen[file].used = 0;
+            }
         }
-        Port_DiagRead(n, sysGetSystemTime() - t);
+        if (l->into && !__atomic_compare_exchange_n(&l->state, &from, COPYING, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&l->state, CLOSED, __ATOMIC_RELEASE);
+            return;
+        }
+        if (!ok) {
+            memset(l->buf + l->got, 0, left);
+        } else if (l->into) {
+            memcpy(l->buf + l->got, bounce, n);
+        }
         __atomic_store_n(&l->got, l->got + (uint32_t)n, __ATOMIC_RELEASE);
+        if (l->into) {
+            __atomic_store_n(&l->state, READING, __ATOMIC_RELEASE);
+        }
         if (l->got < l->size) {
             return;
         }
     }
-    sysLv2FsClose(l->fd);
+    from = READING;
     if (!__atomic_compare_exchange_n(&l->state, &from, READY, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         __atomic_store_n(&l->state, CLOSED, __ATOMIC_RELEASE);
     }
@@ -154,9 +206,6 @@ static void loader_thread(void *arg) {
     s32 dump = -1;
     int i, busy;
     (void)arg;
-    if (sDump && sysLv2FsOpen(Port_WritePath("sound.pcm"), SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC, &dump, 0666, NULL, 0) != 0) {
-        dump = -1;
-    }
     for (;;) {
         for (i = busy = 0; i < LOADS; i++) {
             int state = __atomic_load_n(&sLoads[i].state, __ATOMIC_ACQUIRE);
@@ -165,30 +214,46 @@ static void loader_thread(void *arg) {
                 busy = 1;
             }
         }
-        if (dump >= 0) {
+        if (sDump && dump < 0 && sysLv2FsOpen(Port_WritePath("sound.pcm"), SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC, &dump, 0666, NULL, 0) != 0) {
+            sDump = 0;
+        }
+        if (sDump && dump >= 0) {
             dump_write(dump);
         }
         if (!busy) {
-            sysUsleep(4000);
+            sysSemWait(sWork, sDump ? 4000 : 0);
         }
     }
+}
+
+static int start_thread(void (*entry)(void *), int priority, char *name);
+
+/* The loader starts with the first file, long before the sound. */
+static int loader_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        sys_sem_attr_t attr;
+        memset(&attr, 0, sizeof(attr));
+        attr.attr_protocol = SYS_SEM_ATTR_PROTOCOL;
+        attr.attr_pshared = SYS_SEM_ATTR_PSHARED;
+        on = sysSemCreate(&sWork, &attr, 0, 0x7FFFFFFF) == 0 && start_thread(loader_thread, 500, "bt3_loader");
+    }
+    return on;
 }
 
 static void load_free(PortLoad *l) {
     if (l->failed) {
-        fprintf(stderr, "bt3: a sound file could not be read to its end\n");
+        fprintf(stderr, "bt3: %s could not be read to its end\n", l->path);
     }
-    free(l->buf);
+    if (!l->into) {
+        free(l->buf);
+    }
     l->buf = NULL;
     l->state = FREE;
 }
 
-PortLoad *Port_LoadStart(const char *path) {
-    char host[600];
-    long base = 0, size = 0;
+static PortLoad *load_start(const char *host, uint32_t base, uint32_t size, void *buf) {
     PortLoad *l = NULL;
-    s32 fd;
-    u64 n;
     int i;
 
     for (i = 0; i < LOADS; i++) {
@@ -199,41 +264,63 @@ PortLoad *Port_LoadStart(const char *path) {
             l = &sLoads[i];
         }
     }
+    if (l == NULL || size == 0 || strlen(host) >= sizeof(l->path) || !loader_on()) {
+        return NULL;
+    }
+    l->into = buf != NULL;
+    l->buf = buf != NULL ? buf : malloc(size);
+    if (l->buf == NULL) {
+        fprintf(stderr, "bt3: no memory for %s (%u bytes)\n", host, (unsigned)size);
+        return NULL;
+    }
+    strcpy(l->path, host);
+    l->base = base;
+    l->size = size;
+    l->got = 0;
+    l->failed = 0;
+    __atomic_store_n(&l->state, READING, __ATOMIC_RELEASE);
+    sysSemPost(sWork, 1);
+    return l;
+}
+
+PortLoad *Port_LoadStart(const char *path) {
+    char host[600];
+    long base = 0, size = 0;
+    sysFSStat st;
+
     if (sDump) {
         fprintf(stderr, "snd: %.1f s: %u blocks (%u kept), %u late, slowest %u us; load %s\n", (double)sysGetSystemTime() / 1e6, sBlocks,
                 sDumpIn, sLate, sWorstUs, path);
     }
     if (!Port_AfsLookup(path, host, sizeof(host), &base, &size)) { /* a loose file of the disc, by its own path */
         snprintf(host, sizeof(host), "%s", path);
+        size = sysLv2FsStat(host, &st) == 0 ? (long)st.st_size : 0;
     }
-    if (l == NULL || sysLv2FsOpen(host, SYS_O_RDONLY, &fd, 0, NULL, 0) != 0) {
-        return NULL;
-    }
-    if (size == 0 && sysLv2FsLSeek64(fd, 0, SEEK_END, &n) == 0) {
-        size = (long)n;
-    }
-    l->size = (uint32_t)size;
-    l->failed = 0;
-    l->buf = size > 0 ? malloc((size_t)size) : NULL;
-    if (l->buf == NULL || sysLv2FsLSeek64(fd, (u64)base, SEEK_SET, &n) != 0 ||
-        sysLv2FsRead(fd, l->buf, size < 2048 ? (u64)size : 2048, &n) != 0 || n == 0) {
-        fprintf(stderr, "bt3: cannot load %s (%ld bytes)\n", path, size);
-        sysLv2FsClose(fd);
-        free(l->buf);
-        l->buf = NULL;
-        return NULL;
-    }
-    l->fd = fd;
-    l->got = (uint32_t)n;
-    __atomic_store_n(&l->state, READING, __ATOMIC_RELEASE);
-    return l;
+    return load_start(host, (uint32_t)base, (uint32_t)size, NULL);
+}
+
+PortLoad *Port_LoadInto(const char *host, uint32_t base, uint32_t size, void *buf) { return load_start(host, base, size, buf); }
+int Port_LoadDone(const PortLoad *l) { return __atomic_load_n(&l->state, __ATOMIC_ACQUIRE) == READY; }
+void Port_LoadNap(void) {
+    u64 t = sysGetSystemTime();
+    sysUsleep(200);
+    Port_DiagWait(t);
 }
 
 void Port_LoadDrop(PortLoad *l) {
-    int from = READING;
-    if (l != NULL && !__atomic_compare_exchange_n(&l->state, &from, DROPPED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        load_free(l); /* (READY: the loader is done with it) */
+    int from;
+
+    if (l == NULL) {
+        return;
     }
+    do { /* (COPYING takes less than 0.1 ms) */
+        from = READING;
+        if (__atomic_compare_exchange_n(&l->state, &from, DROPPED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            sysSemPost(sWork, 1);
+            return;
+        }
+    } while (from == COPYING);
+    load_free(l); /* (READY: the loader is done with it) */
 }
 
 /* ------------------------------------------------------------------------------------------ the start */
@@ -273,5 +360,5 @@ int Port_AudioStart(void) {
         return 0;
     }
     atexit(audio_stop);
-    return start_thread(loader_thread, 500, "bt3_loader");
+    return loader_on();
 }
