@@ -26,8 +26,15 @@ contenedor de `referencia/`: `BT3_DEMO=1 BT3_GS=1 BT3_GS_FROM=<fotograma> BT3_SH
 | Página 0x150 | A8R8G8B8 | 256×256 | Sombra de luchadores (programa 6) y primer paso del brillo |
 | 0x170, 0x1F6, 0x1F8 | A8R8G8B8 | 128², 64², 64² | Cadena del brillo |
 | Dos copias de la imagen | A8R8G8B8 | 512×448 | Número de objeto de cada píxel (su alfa); fotograma del que parte un fundido |
+| Búfer de pantalla | A8R8G8B8 + Z24S8 propio | 1280×720 | La imagen ampliada y, encima, el HUD a su tamaño (abajo) |
 
 - Resolución de PS2 primero: comparable con el software. Subirla es la tarea 3.7.
+- **HUD nítido.** Con la marca 0x70 (`BtlGame_Draw`) la imagen se amplía ya al búfer de pantalla y lo que falta del
+  fotograma (HUD, pausa, textos, fundidos) se dibuja allí: los mismos dibujos, con otro destino. Vale porque nada de eso lee la
+  imagen ni la profundidad: solo el color y el alfa que escribe él mismo, y la máscara de las barras va en la plantilla propia.
+  Las coordenadas de cada pieza se quedan dentro de su recorte de la hoja (`keep_inside`), como `packed2d` en el PC. El
+  fundido copia entonces el búfer de pantalla, no la imagen. `hud_720p=0` lo dibuja en la imagen, como antes;
+  `test_rsx3d_pair` también, para poder comparar. Las capturas de una pelea salen a 1280×720.
 - Cada destino guarda `cleared`, `stale` y la generación de su página, como `gsTargets` en `gs_draw.c`: así se sabe si una
   textura que apunta a esa dirección es el destino o datos subidos después.
 - Cambiar de destino cuesta: `rsxSetSurface` más `rsxInvalidateTextureCache` antes de leer lo recién dibujado.
@@ -138,7 +145,8 @@ No se portan: paquetes de texturas, luz de borde de los mods, muestreo por bloqu
 
 ## 10. Memoria de vídeo (256 MB)
 
-Pantalla 2 × 3,5 MB (720p), imagen y profundidad 2 MB, destinos de trabajo 2,4 MB, anillos 9 MB, texturas 64 MB: unos 84 MB.
+Pantalla 2 × 3,5 MB (720p) y su plantilla 8 MB (cabe 1080p), imagen y profundidad 2 MB, destinos de trabajo 2,4 MB, anillos
+9 MB, texturas 64 MB: unos 92 MB.
 Queda margen para la geometría del escenario y más texturas.
 
 ## 11. Riesgos
