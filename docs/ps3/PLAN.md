@@ -88,7 +88,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | 3.4 | Mezclas, máscaras, contorno, sombras y transparencias | `ps3-render` | 3.3 | Capturas equivalentes a las del PC en 6 escenas | hecha: contorno, sombra y transparencias; comparadas con el PC en la pelea de demostración, no en 6 escenas. Solo en RPCS3 |
 | 3.5 | Posprocesado: profundidad como textura, brillo, desenfoque | `ps3-render` | 3.4 | Igual, en escenas con ataques especiales | hecha en RPCS3: niebla, brillo, desenfoque y fundidos. Falta la consola: leer la profundidad como color es lo que más puede fallar allí |
 | 3.6 | HUD, pantalla dividida y panorámica | `ps3-render` | 3.4 | Barra, retratos y textos en su sitio en 4:3 y 16:9 | pendiente: 16:9 visto en pelea y pausa; faltan 4:3 y pantalla dividida, que nunca se ha abierto en PS3 |
-| 3.7 | Rendimiento gráfico: lotes, SPU para vértices y texturas | `ps3-render` | 3.5, 2.3 | 30 imágenes por segundo en pelea 1 contra 1, como el original | en curso: ver «Tiempos en la consola» |
+| 3.7 | Rendimiento gráfico: lotes, SPU para vértices y texturas | `ps3-render` | 3.5, 2.3 | 30 imágenes por segundo en pelea 1 contra 1, como el original | en curso: subidas diferidas, pasos saltados y VIF hechos (56b4b59), sin medir en la consola; faltan pantalla dividida, prueba automática y prototipo en los SPU |
 | 3.8 | Pelea a 1280x720 (hoy 512x448) y 60 imágenes por segundo estables, meta pedida por el usuario: imágenes intermedias como en PC y la preparación del dibujo en los SPU | `ps3-render` + `ps3-runtime` | 3.4, 6.1 | Medido en la consola: primero 30 estables, luego 720p, luego 60; la escena de referencia es la pantalla dividida (1P VS 2P), donde el usuario quiere también 60 | bloqueada: faltan los tiempos de la consola |
 
 ### Fase 4 — Sonido y vídeo
@@ -187,5 +187,24 @@ La misma consola con 2.3 (cálculos en la FPU), 2026-12-23, dos peleas, también
 
 La lógica baja a un tercio y la pelea avanza el doble de rápido, pero solo se dibujan unas 6 imágenes por segundo, casi
 como antes (5): lo ganado se va en pasos que se saltan. Los menús gastan 15 ms de dibujo por paso aunque se salten 3 de
-cada 5, así que parte del coste no depende de dibujar: cada paso vuelve a subir unos 800 KB de texturas, que se resumen
+cada 5, así que parte del coste no depende de dibujar: cada paso vuelve a subir unos 2 MB de texturas, que se resumen
 (`hash_bytes64`) y se reordenan texel a texel en la memoria del GS (`gs_core.c` `transfer_data`), aunque nadie la lea.
+
+Aviso sobre las dos tablas: hasta 791d6d9 el registro contaba como lógica parte del dibujo cuando se alternan pasos
+dibujados y saltados. La suma es correcta; el reparto, no. En 56b4b59 un paso saltado cuesta en RPCS3 2,4-2,9 ms (antes
+6,2-6,6) y uno dibujado 12,9-14,2 (antes 14,8-16,0): 6-7 son órdenes del RSX y 4 VIF.
+
+La misma consola con 56b4b59 (subidas diferidas, pasos saltados baratos), 2026-12-23, una pelea entera hasta el final,
+sin cierres, imagen correcta según el usuario, 0 atrasos de sonido, 18,1 MB libres:
+
+| Pelea | Pasos/s (de 30) | Sin dibujar | Total con espera | Lógica | Dibujo (PPU) | Espera | RSX |
+|---|---|---|---|---|---|---|---|
+| 1 | 29,8 | 360 de 597 | 33,3 ms | 7,3 | 22,7 | 3,3 | 6,5 |
+
+La pelea ya va a la velocidad correcta; se dibujan unas 12 imágenes por segundo. Un paso dibujado cuesta 41-43 ms: RSX
+(estado, vértices y órdenes) 20, VIF 10, GIF 4,5-5, programas VU 3,8, resumen 1,2, texturas 0,6-1,8, subidas 0,45. Uno
+saltado, 8,2-8,8: VIF 4,8, GIF 2,3. Son unos 4500 dibujos, 43000 vértices y 800 KB de órdenes por imagen, contados en
+RPCS3, donde el mismo paso cuesta un tercio. En los menús, 55 de 1120 imágenes pasan de 36 ms al mover el cursor.
+
+Para 30 imágenes por segundo, lógica y dibujo han de caber en 33 ms: geometría retenida en memoria de vídeo, y el
+recorrido de la lista en un segundo hilo, como la PS2 lo hacía en su VIF.
