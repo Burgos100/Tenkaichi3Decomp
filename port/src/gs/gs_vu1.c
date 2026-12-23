@@ -1059,7 +1059,8 @@ int GsVu1_Mesh(const uint32_t *w, uint32_t words) {
         for (; r < end; r++) {
             mesh_draw(r, 0, -1, (const float *)vu.mem);
         }
-    } else if (sProgSize == 127) {
+    } else if (sProgSize == 127) { /* shortcut: the second layer comes after the whole run, not after each strip: a few pixels
+                                      where strips tie in depth; if one is ever seen, a run for each strip (more draws) */
         for (; r < end; r++) {
             mesh_draw(r, 0, 0, (const float *)vu.mem);
             mesh_draw(r, 1, 1, (const float *)vu.mem);

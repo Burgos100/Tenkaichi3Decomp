@@ -69,9 +69,10 @@ triángulos sin superficie y de las cabeceras se guardan los registros. Van así
 
 **Cuándo deja de valer.** Nada en el juego escribe en un modelo, pero su memoria se reutiliza. Un bloque se suma entero si
 la lista anterior no lo tenía o si se cargó un archivo desde entonces (`gLeLoads`); los demás, por turnos, todos en 16 listas.
-Uno que cambie en su turno (escrito en uso) deja de ser modelo, y el registro lo cuenta («cambiados sin carga»: debe ser 0).
-`meshes=0` los quita y envía cada tira en cada imagen, como antes. **[medido]** 81 peleas con todos los personajes y
-escenarios: 9,8 GB de bloques, 5 % sumado, 48 memorias reutilizadas, ningún cambio sin ver.
+Uno que cambie en su turno (escrito en uso) deja de ser modelo, y el registro lo cuenta («cambiados sin carga»: debe ser 0; no ve uno
+que dure menos de 16 listas). `meshes=0` los quita. **[medido]** 81 peleas con todos los personajes y escenarios: 9,8 GB de bloques,
+5 % sumado, 48 memorias reutilizadas, ningún cambio sin ver. Las dos capas de un luchador van por tramos, no tira a tira: donde dos
+tiras empatan en profundidad cambia algún píxel (5 de 726 imágenes, 15 píxeles como mucho; tira a tira, ninguna).
 
 **[medido, RPCS3]** por imagen, fase 3 de una pelea, antes y ahora: 5 200 y 1 230 dibujos; 46 000 y 3 600 vértices de VU como
 máximo; 816 y 280 KB de órdenes. A pantalla dividida: 7 450 y 2 210 dibujos, 1 489 y 475 KB.
@@ -143,8 +144,7 @@ Pantalla 2 × 3,5 MB (720p) y su plantilla 8 MB (cabe 1080p), imagen y profundid
 ## 11. Riesgos
 
 - **RPCS3 pierde franjas finas** junto a los bordes del escenario, porque junta y reordena dibujos. **[medido]** Con el mismo EBOOT
-  difieren 131 de 361 capturas; con `Disable FIFO Reordering: true` (en una copia de su configuración, `run.ps1 -Config`), ninguna, y son
-  iguales a las de `meshes=0`. Usar esa opción para comparar imágenes. La consola no reordena.
+  difieren 131 de 361 capturas; con `Disable FIFO Reordering: true` (en una copia de su configuración, `run.ps1 -Config`), ninguna.
 - La primera vez que corre un EBOOT nuevo, RPCS3 omite dibujos mientras compila sus shaders: comparar desde la segunda.
 - `cgcomp` quita la corrección de perspectiva a un `MUL` que lee un interpolador (sale dividido por w): `check.py` lo busca.
 - librsx escribe en la posición vieja al acabarse un fragmento de 32 KB de órdenes: `ps3video.c` usa el búfer en una pieza.
