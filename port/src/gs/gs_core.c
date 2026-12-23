@@ -4295,8 +4295,8 @@ static int menu_layout(int ctx, Vertex *v, int n, int type) {
                 pivot = -1.0f; /* the band behind a character's title: its two halves across the width */
             } else if (anchor == 18 && sMenuEdgeTop == 1 && y0 >= 200.0f) {
                 pivot = 256.0f;
-            } else if (anchor == 18 && sMenuEdgeTop == 2 && x0 >= 100.0f && y1 <= 400.0f) {
-                pivot = 512.0f; /* Character Reference's list: its window, body, scroll bar and frame, together */
+            } else if (anchor == 18 && sMenuEdgeTop == 2 && x0 >= 100.0f && y0 < 340.0f && y1 <= 400.0f) {
+                pivot = 512.0f; /* Character Reference's list: its window, body, scroll bar and frame, together (below: the message) */
             } else if (anchor == 18 && x1 >= 511.5f && x0 >= 200.0f) {
                 pivot = 512.0f; /* a page's piece cut off at the right edge */
             } else if (anchor == 18 && x0 <= 0.5f && x1 <= 312.0f) {
