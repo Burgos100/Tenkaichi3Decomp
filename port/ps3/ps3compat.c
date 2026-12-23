@@ -209,8 +209,17 @@ void GsDraw_FrameSkipSet(int on) {
 void GsDraw_FrameSkipTick(void) {
     extern int Port_PaceBehindUs(void);
     extern unsigned long long Port_BlankNs(void);
+    extern int Port_Setting(const char *name, int def);
+    static int test = -1; /* test_skip=N: N pictures left out for each one drawn, however fast the machine is */
     int behind = Port_PaceBehindUs();
     int skip = GsDraw_FrameSkip() && behind > (int)(Port_BlankNs() / 1000ull) && sSkipRun < 4;
+
+    if (test < 0) {
+        test = Port_Setting("test_skip", 0);
+    }
+    if (test > 0) {
+        skip = sSkipRun < test;
+    }
 
     sSkipRun = skip ? sSkipRun + 1 : 0;
     gsSkipFrame = skip;

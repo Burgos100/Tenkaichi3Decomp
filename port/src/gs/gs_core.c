@@ -4801,7 +4801,9 @@ static void up_note(const uint8_t *p, uint32_t bytes, uint32_t dbp, uint32_t dbw
 
     upload_page_range(dbp, dbw, bits == 24 ? 0 : dpsm, gs.tx, gs.ty, gs.tw, gs.th, &first, &last); /* (it takes 24 bits' pages for 128 rows high) */
     last += (dbp & 31) != 0; /* from the middle of a page its blocks go on into the next one */
-    if (dpsm == 0 && gs.tpos == 0 && bytes / 4 >= total && ((gs.tx | gs.ty | gs.tw | gs.th) & 7) == 0 && ((uintptr_t)p & 15) == 0) {
+    if (dpsm == 1 && dbp / 32 == gs.zbufd[0].zbp) {
+        gs.tpos = total; /* the frame a cut fades from, in every step of the fade: gs_rsx3d.c has it as it drew it */
+    } else if (dpsm == 0 && gs.tpos == 0 && bytes / 4 >= total && ((gs.tx | gs.ty | gs.tw | gs.th) & 7) == 0 && ((uintptr_t)p & 15) == 0) {
         for (y = gs.ty; y < gs.ty + gs.th; y += 8, p += gs.tw * 32) {
             uint32_t row = dbp + (y >> 5) * 32 * bw;
 
