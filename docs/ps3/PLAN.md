@@ -229,3 +229,5 @@ dibujada eran 15-18. Con `fps60=1` se apagaba solo cada 4 s (unas 17 intermedias
 Pedido por el usuario (2026-12-23): suavizar los dientes de sierra, que en su televisor se notan mucho. Por orden, cuando
 se sepa qué tiempo del RSX queda libre: escena a 720 (hecha), un suavizado en la ampliación (`out_begin`), y MSAA solo si
 el contorno, que lee la profundidad y los números de objeto, lo admite.
+
+Entregada para la prueba 5: a193196, con `test_rsx_ab=1` (una pelea de 3 minutos), y aparte `scene_height=720` y `fps60=1`.
