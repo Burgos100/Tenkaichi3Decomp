@@ -209,6 +209,7 @@ RPCS3, donde el mismo paso cuesta un tercio. En los menús, 55 de 1120 imágenes
 Para 30 imágenes por segundo, lógica y dibujo han de caber en 33 ms: geometría retenida en memoria de vídeo, y el
 recorrido de la lista en un segundo hilo, como la PS2 lo hacía en su VIF.
 
-Las dos cosas están hechas en c9397e9, la versión entregada para la prueba 4 de la consola, sin medir en ella. En RPCS3,
+Las dos cosas están hechas en c9397e9; la versión entregada para la prueba 4 es 8978959 (añade `fps60`, apagado), sin medir
+en la consola. En RPCS3,
 misma pelea: un paso dibujado baja de 9,8 a 4,6 ms, con 1079 dibujos y 267 KB de órdenes por imagen; 0 bloques cambiados
 sin carga y 0 atrasos de sonido. Con `test_scene_ab=1` la pelea alterna 448 y 720 líneas sin fallos a la vista.
