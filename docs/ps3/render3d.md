@@ -74,7 +74,7 @@ mientras no se suba nada (`gGsUploads`), ni se dibuje en otra página, ni empiec
 
 `port/ps3/shaders/scene_shaders.h`. Medidos en el binario que produce `cgcomp`: instrucciones / registros
 (límite de vértices: 512 / 48, y 468 constantes, de las que usan 32): `vu0` 51 / 4, `vu4` 15 / 2, `vu6` 20 / 2, `gs` 7 / 0.
-De fragmentos: `gs` 10 / 3 con una lectura de textura, `table` 5 / 2 con dos, `edge` 34 / 5 con diez; `short` y `solid`, 4 / 2, dan lo
+De fragmentos: `gs` 10 / 3 con una lectura de textura, `table` 5 / 2 con dos, `edge` 34 / 5 con diez; `smooth`, 58 / 8 con nueve; `short` y `solid`, 4 / 2, dan lo
 mismo que `gs` bit a bit (`check.py`) cuando la textura modula o no tiene alfa y nada se suma: casi siempre.
 
 - Constantes 0..23 = primeros 24 cuádruples de la memoria de VU1, solo si cambian. 24..30 = estado del dibujo (`scene.cgh`).
@@ -129,12 +129,17 @@ millones por imagen. De ellos, 4,1 no se veían: nueve capas negras a pantalla c
 | `rsx_clear` | Esas capas y el borrado, con la orden de borrar (`flat`); lo que no tiene alfa no se dibuja | 1 | menos píxeles |
 | `rsx_short` | Los programas `short` y `solid` | 1 | 4 instrucciones en vez de 10 |
 | `rsx_swizzle` | Texturas en el orden del RSX (`rsx_swizzle.h`), todas potencia de dos | 1 | NVIDIA, Mesa (nv40) |
-| `rsx_tile` | Imagen, profundidad y pantalla en `gcmBindTile`; 2: profundidad comprimida | 0 | sin cifras públicas |
-| `rsx_zcull` | `gcmBindZcull` en la profundidad de la escena | 0 | la guía de NVIDIA, no para el GS |
+| `rsx_tile` | Imagen, profundidad y pantalla en `gcmBindTile`, desde el arranque | 1 | **[consola]** 20,0 → 14,7 ms |
+| `smooth_edges` | FXAA a la imagen acabada, píxel a píxel y antes de ampliarla (`smooth.fp`, 58 instrucciones) | 0 | sin medir |
 
-`test_rsx_ab=1`: cada 10 s una de ellas sola, ninguna o todas; el registro dice cuál y si el sistema la rechazó (se sigue sin ella).
-`test_rsx_ab=2`: sin texturas, sin mezcla o con un píxel por dibujo (se ve mal): qué frena al chip. **[consola]** los dos. Con `rsx_tile=2`,
-mirar niebla y brillo, que leen la profundidad. Si algo lee el alfa que no se escribió, 300 imágenes se dibujan con todo («alpha»).
+**[consola]**, prueba 5, tramos de 10 s de una pelea entera a 448 (la cámara cambia el coste): nada, 20,0 ms por imagen; `rsx_tile` 14,7;
+`rsx_clear` 15,9; `rsx_short` 19,5; `rsx_swizzle` 19,8; todas, 11,2 (tramo con un 13 % menos de dibujos). La profundidad comprimida (14,6-15,6)
+y `gcmBindZcull` (20,0) no ganaban nada y se quitaron: en esa prueba faltó un recuadro del muro del escenario, y zcull descarta por
+cuadros de 64 píxeles (sospecha, sin confirmar). Los mosaicos no se cambian en marcha: la pantalla estaría leyendo una imagen colocada
+de la otra forma, lo que explicaría los desgarros que se vieron.
+
+`test_rsx_ab=1`: cada 10 s, con y sin `smooth_edges`. `test_rsx_ab=2`: sin texturas, sin mezcla o con un píxel por dibujo (se ve mal): qué
+frena al chip. Si algo lee el alfa que no se escribió, 300 imágenes se dibujan con todo («alpha»).
 
 ## 10. Memoria de vídeo (256 MB)
 

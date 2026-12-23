@@ -231,3 +231,7 @@ se sepa qué tiempo del RSX queda libre: escena a 720 (hecha), un suavizado en l
 el contorno, que lee la profundidad y los números de objeto, lo admite.
 
 Entregada para la prueba 5: a193196, con `test_rsx_ab=1` (una pelea de 3 minutos), y aparte `scene_height=720` y `fps60=1`.
+
+Prueba 5 (2026-12-23, solo la rotación): 30 estables, 0 saltadas en fase 3; el chip baja de 20,0 a 11,2 ms con todas las opciones
+(`render3d.md` 9), justo lo que pedía `fps60`. Se vieron desgarros y un recuadro sin el muro del escenario. Para la 6: `rsx_tile`
+fijo desde el arranque, sin zcull ni profundidad comprimida, y `smooth_edges`.

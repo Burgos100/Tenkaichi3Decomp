@@ -21,7 +21,7 @@ uint32_t Port_Ps3VideoFinish(void);
 void Port_Ps3VideoEndRsx(void);
 #define VIDEO_TILE_SCREENS 4 /* the first tiles are the display's buffers */
 #define VIDEO_TILE_ALIGN 65536u
-int Port_Ps3VideoTile(int index, uint32_t offset, uint32_t size, uint32_t pitch, int compression, int base, int bank);
+int Port_Ps3VideoTile(int index, uint32_t offset, uint32_t size, uint32_t pitch, int bank);
 int Port_Ps3VideoTileScreens(int on);
 void Port_Ps3VideoSection(int section); /* ps3parts.h SEC_*: what the commands from here on are for */
 

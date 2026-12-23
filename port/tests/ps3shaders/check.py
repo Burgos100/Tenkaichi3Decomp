@@ -57,7 +57,8 @@ def run_vp(prog, attrs, consts):
     return out[0], out[7], out[8], out[9]  # position, TEXCOORD0..2
 
 
-FP = {1: lambda a, b, c: a, 2: lambda a, b, c: a * b, 3: lambda a, b, c: a + b, 4: lambda a, b, c: a * b + c, 10: lambda a, b, c: float(a < b)}
+FP = {1: lambda a, b, c: a, 2: lambda a, b, c: a * b, 3: lambda a, b, c: a + b, 4: lambda a, b, c: a * b + c, 8: lambda a, b, c: min(a, b),
+      9: lambda a, b, c: max(a, b), 10: lambda a, b, c: float(a < b)}
 
 
 def run_fp(prog, tex, inputs):  # tex: the texture unit and where in it
@@ -71,13 +72,15 @@ def run_fp(prog, tex, inputs):  # tex: the texture unit and where in it
             v = attr if s & 3 else tmp[s >> 2 & 63]
             return [(-1 if s >> 17 & 1 else 1) * v[s >> (9 + 2 * k) & 3] for k in range(4)]
         code = op >> 24 & 63
-        assert code in FP or code in (6, 0x17, 0x18) and not s1 >> 28 & 7
+        assert code in FP or code in (5, 6, 0x17, 0x18, 0x1A) and not s1 >> 28 & 7
         assert not s2 >> 31, "an input without its perspective correction"
         if code in (0x17, 0x18):
             at = src(s0)
             res = tex(op >> 17 & 15, *[x / (at[3] if code == 0x18 else 1.0) for x in at[:2]])
-        elif code == 6:
-            res = [f32(dot(src(s0), src(s1)))] * 4
+        elif code in (5, 6):
+            res = [f32(dot(src(s0)[:code - 2], src(s1)[:code - 2]))] * 4
+        elif code == 0x1A:
+            res = [f32(1.0 / src(s0)[0])] * 4
         else:
             res = [f32(FP[code](a, b, c)) for a, b, c in
                    zip(src(s0), src(s1) if code > 1 else [0] * 4, src(s2) if code == 4 else [0] * 4)]
@@ -250,6 +253,39 @@ def check_table():
          [100.0 * edge] * 3, 1e-3)
 
 
+def check_smooth():
+    """smooth.fp against FXAA's formula, over a picture of two colours with an edge in any direction, and noise"""
+    n, slope, noise = 32, R.uniform(-3, 3), R.choice([0.0, 0.02, 1.0])
+    two = [[R.random() for _ in range(3)] for _ in range(2)]
+    flat = R.random() < 0.1
+    pic = [[[min(max(two[not flat and (x - 16 < (y - 16) * slope)][i] + (0 if flat else R.uniform(-noise, noise)), 0), 1) for i in range(3)] for x in range(n)] for y in range(n)]
+
+    def tex(unit, u, v):
+        x, y = u * n - .5, v * n - .5
+        x0, y0 = math.floor(x), math.floor(y)
+        fx, fy = x - x0, y - y0
+        return [sum(pic[y0 + j][x0 + i][k] * (fx if i else 1 - fx) * (fy if j else 1 - fy) for i in (0, 1) for j in (0, 1)) for k in range(3)] + [0.0]
+    weight, u, v, t = [43 / 128, 70 / 128, 15 / 128], R.uniform(14, 18) / n, R.uniform(14, 18) / n, 1 / n
+
+    def luma(c):
+        return dot(c[:3], weight)
+
+    def two_of(k):
+        return [(a + b) / 2 for a, b in zip(tex(0, u + dx * k * t, v + dy * k * t)[:3], tex(0, u - dx * k * t, v - dy * k * t)[:3])]
+    nw, ne, sw, se = (luma(tex(0, u + a * t, v + b * t)) for a, b in ((-1, -1), (1, -1), (-1, 1), (1, 1)))
+    dx, dy = sw + se - nw - ne, nw + sw - ne - se
+    down = 2 * min(abs(dx), abs(dy)) + (nw + ne + sw + se + weight[0]) / 16
+    dx, dy = (min(max(d / down, -4), 4) for d in (dx, dy))
+    inner, outer = two_of(weight[0]), two_of(1)
+    whole = [(a + b) / 2 for a, b in zip(inner, outer)]
+    around = [nw, ne, sw, se, luma(tex(0, u, v))]
+    if min(abs(luma(whole) - min(around)), abs(luma(whole) - max(around))) < 1e-6 and not flat:
+        return  # either is right
+    want = whole if min(around) <= luma(whole) <= max(around) or flat else inner
+    got = run_fp(load("smooth.fpo"), tex, [[u, v, 1.0, 0.0], weight + [0.5], [t, t, 1 / 16, 4.0]])
+    near("smooth.fp (of 255)", [c * 255 for c in got], [c * 255 for c in want] + [255], 0.05)
+
+
 for _ in range(400):
     for n in range(6):
         check_vu0(n)
@@ -259,6 +295,7 @@ for _ in range(400):
     check_fp()
     check_fp()
     check_table()
+    check_smooth()
 for what, err in worst.items():
     print(f"{what}: off by {err:.3g} at most")
 print("OK")

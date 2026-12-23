@@ -192,12 +192,12 @@ static void put_sections(void) {
 
 /* The names of RSX_* in `on`. */
 static const char *options(int on, char *text, size_t size) {
-    static const char *const kName[9] = {"tile", "zcomp", "zcull", "swizzle", "clear", "short", "SIN TEXTURAS", "SIN MEZCLA", "UN PIXEL"};
+    static const char *const kName[8] = {"tile", "swizzle", "clear", "short", "smooth", "SIN TEXTURAS", "SIN MEZCLA", "UN PIXEL"};
     size_t at = 0;
     int i;
 
     snprintf(text, size, "nada");
-    for (i = 0; i < 9; i++) {
+    for (i = 0; i < 8; i++) {
         if ((on & (1 << i)) && at < size) {
             at += (size_t)snprintf(text + at, size - at, "%s%s", at != 0 ? "+" : "", kName[i]);
         }
@@ -273,9 +273,9 @@ static void put_slow(void) {
 
 static void watch(void *arg) {
     unsigned blank = 0, still = 0, second = 0, best = 0, scenes = 0;
-    static const int kTurns[2][9] = { /* test_rsx_ab: 1, each option alone and all; 2, what the time goes with (the picture is wrong) */
-        {0, RSX_TILE, RSX_TILE | RSX_ZCOMP, RSX_ZCULL, RSX_SWIZZLE, RSX_CLEAR, RSX_SHORT, RSX_TILE | RSX_ZCOMP | RSX_ZCULL | RSX_SWIZZLE | RSX_CLEAR | RSX_SHORT, -1},
-        {0, RSX_NO_TEXTURE, RSX_NO_BLEND, RSX_ONE_PIXEL, -1}};
+    /* test_rsx_ab, what is turned over for a stretch: 1, smooth_edges; 2, what the time goes with (the picture is wrong).
+       Not the tiles: the display would show a picture that was laid out the other way. */
+    static const int kTurns[2][5] = {{0, RSX_SMOOTH, -1}, {0, RSX_NO_TEXTURE, RSX_NO_BLEND, RSX_ONE_PIXEL, -1}};
     int turns = Port_Setting("test_rsx_ab", 0), turn = 0;
     int ab = Port_Setting("test_scene_ab", 0); /* the scene at 448 and at 720 lines, a stretch each (gs_rsx3d.c scene_size) */
     unsigned longest = !ab && Port_Setting("test_bench", 0) > 0 ? 3600 : turns ? 10 : STRETCH_S; /* (its fights are compared whole) */
@@ -307,8 +307,9 @@ static void watch(void *arg) {
                 gRsx3dHeight = gRsx3dHeight > 448 ? 448 : 720;
             }
             if (turns) {
+                int was = kTurns[turns > 1][turn];
                 turn = kTurns[turns > 1][turn + 1] < 0 ? 0 : turn + 1;
-                gRsxOptions = kTurns[turns > 1][turn];
+                gRsxOptions ^= was ^ kTurns[turns > 1][turn];
             }
             best = second = 0;
             scenes = sScenes;

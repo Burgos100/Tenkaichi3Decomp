@@ -23,7 +23,7 @@ extern volatile uint64_t gRsxSecNs[SECS], gRsxSecPixels[SECS]; /* ps3video.c, of
 extern volatile uint32_t gRsxSecPictures;                      /* so many pictures */
 
 /* What makes the RSX faster (gs_rsx3d.c options), and with test_rsx_ab=2 three that only say what holds it back. */
-enum { RSX_TILE = 1, RSX_ZCOMP = 2, RSX_ZCULL = 4, RSX_SWIZZLE = 8, RSX_CLEAR = 16, RSX_SHORT = 32, RSX_NO_TEXTURE = 64, RSX_NO_BLEND = 128, RSX_ONE_PIXEL = 256 };
+enum { RSX_TILE = 1, RSX_SWIZZLE = 2, RSX_CLEAR = 4, RSX_SHORT = 8, RSX_SMOOTH = 16, RSX_NO_TEXTURE = 32, RSX_NO_BLEND = 64, RSX_ONE_PIXEL = 128 };
 extern int gRsxOptions; /* wanted: from the next picture on */
 extern int gRsxRefused; /* of them, what the system did not take */
 

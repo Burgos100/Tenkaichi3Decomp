@@ -993,7 +993,7 @@ static void video_stamp(uint32_t index) {
 
 /* A piece of video memory laid out in the RSX's own tiles, which it sees and scans out as if it were not; pitch 0: no more.
    The RSX must be idle. 0: done; else it goes on as it was. */
-int Port_Ps3VideoTile(int index, uint32_t offset, uint32_t size, uint32_t pitch, int compression, int base, int bank) {
+int Port_Ps3VideoTile(int index, uint32_t offset, uint32_t size, uint32_t pitch, int bank) {
     static uint32_t bound;
     int r = 0;
 
@@ -1003,12 +1003,12 @@ int Port_Ps3VideoTile(int index, uint32_t offset, uint32_t size, uint32_t pitch,
     }
     if (pitch != 0) {
         size = (size + VIDEO_TILE_ALIGN - 1) & ~(VIDEO_TILE_ALIGN - 1);
-        r = gcmGetTiledPitchSize(pitch) != pitch ? -1 : gcmSetTileInfo((u8)index, GCM_LOCATION_RSX, offset, size, pitch, (u8)compression, (u16)base, (u8)bank);
+        r = gcmGetTiledPitchSize(pitch) != pitch ? -1 : gcmSetTileInfo((u8)index, GCM_LOCATION_RSX, offset, size, pitch, GCM_COMPMODE_DISABLED, 0, (u8)bank);
         if (r == 0 && (r = gcmBindTile((u8)index)) == 0) {
             bound |= 1u << index;
         }
         if (r != 0) {
-            video_logf("vid: tile %d (pitch %u, compression %d) refused: 0x%x", index, (unsigned)pitch, compression, (unsigned)r);
+            video_logf("vid: tile %d (pitch %u) refused: 0x%x", index, (unsigned)pitch, (unsigned)r);
         }
     }
     return r;
@@ -1018,7 +1018,7 @@ int Port_Ps3VideoTileScreens(int on) {
     int i, r = 0;
 
     for (i = 0; i < (sFps60 ? 4 : 2); i++) {
-        r |= Port_Ps3VideoTile(i, sDisplayOffset[i], sPitch * sHeight, on ? sPitch : 0, GCM_COMPMODE_DISABLED, 0, 0);
+        r |= Port_Ps3VideoTile(i, sDisplayOffset[i], sPitch * sHeight, on ? sPitch : 0, 0);
     }
     return r;
 }
