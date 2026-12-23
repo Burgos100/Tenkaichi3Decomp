@@ -6,6 +6,7 @@
  * The end of its log says which exceptional float results came up, in how many vertical blanks each.
  */
 #define _GNU_SOURCE
+#include <fcntl.h>
 #include <malloc.h>
 #include <pthread.h>
 #include <semaphore.h>
@@ -41,7 +42,7 @@ int __wrap_stat(const char *path, uint8_t *out) {
     return 0;
 }
 void *__wrap_opendir(const char *path) { return NULL; }
-int __wrap_open(const char *path, int flags, int mode) { return -1; } /* (the start's log; newlib's flags are others) */
+int __wrap_open(const char *path, int flags, int mode) { return flags == 0 ? open64(path, O_RDONLY) : -1; } /* (the start's log; newlib's flags are others) */
 int __wrap_pthread_mutex_lock(void *m) { return 0; }
 int __wrap_pthread_mutex_unlock(void *m) { return 0; }
 
@@ -214,12 +215,20 @@ PortLoad *Port_LoadStart(const char *path) {
     fclose(f);
     return l;
 }
-PortLoad *Port_LoadInto(const char *host, uint32_t base, uint32_t size, void *buf) { return NULL; }
+PortLoad *Port_LoadInto(const char *host, uint32_t base, uint32_t size, void *buf) { /* at once: a list that has what was there shows it */
+    PortLoad *l = calloc(1, sizeof(*l));
+    FILE *f = fopen(host, "rb");
+    l->into = 1;
+    fseek(f, base, SEEK_SET);
+    fread(buf, 1, size, f);
+    fclose(f);
+    return l;
+}
 int Port_LoadDone(const PortLoad *load) { return 1; }
 void Port_LoadNap(void) {}
 void Port_LoadDrop(PortLoad *load) {
     if (load != NULL) {
-        free(load->buf);
+        free(load->buf); /* (none of one into the game's memory) */
         free(load);
     }
 }
