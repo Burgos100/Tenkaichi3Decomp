@@ -60,6 +60,9 @@ typedef struct Target {
     uint32_t fbp;
     uint32_t *z;    /* depth, one word per pixel (kept outside GS memory) */
     unsigned drawn; /* pixels written since the last frame end */
+#if defined(PORT_PS3)
+    uint32_t gen;   /* gGsPageGen of its page when it was last drawn: another number, something was uploaded there */
+#endif
 } Target;
 
 GsState gGs;
@@ -4398,6 +4401,11 @@ static float sMenuNudge, sMenuNudgeY;
 static int sMenuFreeNow;  /* a piece that must not be cut at the 4:3 page's edge (0x2D / 0x2E) */
 
 static void menu_marker(int effect) {
+    if (effect == 0x70 && sGpu && !GS_NO_PICTURE) { /* the fight's HUD: the RSX draws it at the screen's size */
+        extern void GsGpu_HudBegins(void); /* port/ps3/gs_rsx3d.c */
+        GsGpu_HudBegins();
+        return;
+    }
     if (effect >= 0x22 && effect <= 0x2C) { /* centre / fill / left / right; centre, left, right, bars too; page; top; edge */
         sMenuAnchor = effect - 0x22 + 9;
         sMenuEdgeTop = 0;
@@ -4508,7 +4516,8 @@ static int menu_layout(int ctx, Vertex *v, int n, int type) {
     }
     whole = tme && tpsm == 1 && type == 6 && tbp / 32 == zbp; /* the cross-fade's picture */
     for (i = 0; i < sTargetCount; i++) {
-        if (sTargets[i].fbp == tbp / 32) {
+        /* (the pages the effects draw in hold the HUD's sheets and the font too, uploaded over them) */
+        if (sTargets[i].fbp == tbp / 32 && (tbp & 31) == 0 && sTargets[i].gen == gGsPageGen[tbp / 32]) {
             tex_is_target = 1;
             break;
         }
@@ -4687,6 +4696,9 @@ static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
     }
     gs.strip++;
     sf = target_get(gs.frame[ctx] & 0x1FF);
+#if defined(PORT_PS3)
+    sf->gen = gGsPageGen[gs.frame[ctx] & 0x1FF];
+#endif
     {   /* BT3_GS_STOP=<n>: in the frame named by BT3_GS_FROM, draw only the first n primitives (to find what covers what) */
         static int stop = -1;
         static unsigned count, frame = 0xFFFFFFFFu;

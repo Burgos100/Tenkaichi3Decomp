@@ -30,7 +30,7 @@
    this port replaced newlib's sbrk with a BSS arena (ps3memory.c), so the buffers that the RSX reads
    are mapped here directly instead of sitting in the ELF's .bss (64 KB pages, PPU access only). */
 #define RSX_IO_SIZE (8u * 1024u * 1024u)
-#define RSX_CMD_SIZE (4u * 1024u * 1024u)
+#define RSX_CMD_SIZE (7u * 1024u * 1024u) /* nothing else is kept in the IO buffer */
 
 static gcmContextData *sContext;
 static void *sIoBuffer;
@@ -661,12 +661,14 @@ static int video_blit_frame(const uint32_t *xrgb, uint32_t width, uint32_t heigh
     return 1;
 }
 
-/* A picture the RSX drew in its own memory, copied by the RSX: RPCS3 shows the PPU nothing of what is drawn there. */
+/* A picture the RSX drew in its own memory, copied by the RSX: RPCS3 shows the PPU nothing of what is drawn there. As
+   many rows at a time as the buffer takes. */
 void Port_Ps3VideoTestDumpRsx(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height) {
     gcmTransferScale scale;
     gcmTransferSurface surface;
+    uint32_t *all, y, rows = VIDEO_SCALE_BUF_SIZE / (width * 4);
 
-    if ((size_t)width * height * 4 > VIDEO_SCALE_BUF_SIZE || !video_scale_map()) {
+    if (!video_scale_map() || (all = malloc((size_t)width * height * 4)) == NULL) {
         return;
     }
     memset(&scale, 0, sizeof(scale));
@@ -674,22 +676,27 @@ void Port_Ps3VideoTestDumpRsx(uint32_t offset, uint32_t pitch, uint32_t width, u
     scale.format = GCM_TRANSFER_SCALE_FORMAT_A8R8G8B8;
     scale.operation = GCM_TRANSFER_OPERATION_SRCCOPY;
     scale.clipW = scale.outW = scale.inW = (u16)width;
-    scale.clipH = scale.outH = scale.inH = (u16)height;
     scale.ratioX = scale.ratioY = rsxGetFixedSint32(1.0f);
     scale.pitch = (u16)pitch;
     scale.origin = GCM_TRANSFER_ORIGIN_CORNER;
     scale.interp = GCM_TRANSFER_INTERPOLATOR_NEAREST;
-    scale.offset = offset;
     memset(&surface, 0, sizeof(surface));
     surface.format = GCM_TRANSFER_SURFACE_FORMAT_A8R8G8B8;
     surface.pitch = (u16)(width * 4);
     surface.offset = sScaleOffset;
     rsxSetWaitForIdle(sContext);
-    rsxSetTransferScaleMode(sContext, GCM_TRANSFER_LOCAL_TO_MAIN, GCM_TRANSFER_SURFACE);
-    rsxSetTransferScaleSurface(sContext, &scale, &surface);
-    rsxSetWaitForIdle(sContext);
-    Port_Ps3VideoFinish();
-    Port_Ps3VideoTestDump("", sScaleBuf, width, height, width);
+    for (y = 0; y < height; y += rows) {
+        rows = height - y < rows ? height - y : rows;
+        scale.clipH = scale.outH = scale.inH = (u16)rows;
+        scale.offset = offset + y * pitch;
+        rsxSetTransferScaleMode(sContext, GCM_TRANSFER_LOCAL_TO_MAIN, GCM_TRANSFER_SURFACE);
+        rsxSetTransferScaleSurface(sContext, &scale, &surface);
+        rsxSetWaitForIdle(sContext);
+        Port_Ps3VideoFinish();
+        memcpy(all + (size_t)y * width, sScaleBuf, (size_t)width * rows * 4);
+    }
+    Port_Ps3VideoTestDump("", all, width, height, width);
+    free(all);
 }
 
 /* The picture rectangle inside the display buffer: the game's 512 x 448 shape scaled to the screen's aspect.
@@ -749,11 +756,11 @@ uint32_t Port_Ps3VideoFinish(void) {
    the ring's physical end. The firmware's wrap callback leaves the RSX waiting for a command
    stream that never comes, so the ring must never be allowed to wrap; on the other hand, a
    full idle wait at every frame boundary is a needless serialization point. A frame of the
-   busiest menu uses only a few kilobytes of commands, so a one-megabyte safety margin lets
-   this run once every few thousand frames. The previous flip has been seen by the PPU, and
-   the reference command drains every command queued before it before the jump back to the
-   first word. */
-#define RSX_RING_MARGIN_BYTES (1024u * 1024u)
+   busiest menu uses only a few kilobytes of commands, so there this runs once every few
+   thousand frames; a fight on a split screen takes up to the two megabytes of the margin
+   (gs_rsx3d.c CMD_WORDS). The previous flip has been seen by the PPU, and the reference
+   command drains every command queued before it before the jump back to the first word. */
+#define RSX_RING_MARGIN_BYTES (2u * 1024u * 1024u)
 static uint32_t *sRingPrevFrame;
 static uint32_t sRingMaxFrameBytes;
 
@@ -1063,7 +1070,7 @@ void Port_Ps3VideoTestDump(const char *tag, const uint32_t *pixels, uint32_t wid
 
         for (by = 0; by < height; by++) {
             const uint32_t *src = pixels + (size_t)(height - 1 - by) * stride_px;
-            uint8_t row[4096];
+            uint8_t row[1920 * 3];
 
             memset(row, 0, stride);
             for (x = 0; x < width; x++) {

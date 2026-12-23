@@ -38,6 +38,7 @@ extern unsigned gPortOversleepUs; /* ps3time.c */
 extern int gPortMenuMode;
 extern uint32_t gBtlSeq; /* the game's */
 extern int BtlSeq_GetState(void);
+extern int Battle_IsSplitScreen(void);
 extern void Port_Ps3VideoTimes(uint64_t *waitNs, uint64_t *rsxNs); /* ps3video.c */
 
 const char *volatile gPortLastFile = "-"; /* plat_fcache.c */
@@ -53,7 +54,7 @@ static volatile uint64_t sFrames, sListNs, sHeldNs, sSleptNs, sRestNs, sReads, s
 static unsigned sWorstFrameNs, sWorstReadUs; /* of the stretch */
 static volatile unsigned sLate; /* pictures that took more than the two blanks of a fight's */
 static volatile unsigned sScenes; /* scenes so far; what the present one is: */
-static int sMenu, sBattle = -1;
+static int sMenu, sBattle = -1, sSplit;
 
 /* The lists' parts (ps3parts.h), of the drawn ones and of the skipped ones, and how many there were. */
 uint64_t gListPart[PARTS], gListPartAt;
@@ -210,8 +211,9 @@ static void put_slow(void) {
 
 static void watch(void *arg) {
     unsigned blank = 0, still = 0, second = 0, best = 0, scenes = 0;
+    unsigned longest = Port_Setting("test_bench", 0) > 0 ? 3600 : STRETCH_S; /* (its fights are compared whole) */
     uint64_t bytes = 0;
-    char scene[32] = "arranque";
+    char scene[48] = "arranque";
 
     (void)arg;
     for (;;) {
@@ -232,11 +234,11 @@ static void watch(void *arg) {
             put_tail();
         }
         second++;
-        if (sScenes != scenes || second == STRETCH_S) {
+        if (sScenes != scenes || second == longest) {
             stretch(scene, second, best);
             best = second = 0;
             scenes = sScenes;
-            snprintf(scene, sizeof(scene), sMenu ? "menus" : "combate en fase %d", sBattle);
+            snprintf(scene, sizeof(scene), sMenu ? "menus" : sSplit ? "combate a pantalla dividida en fase %d" : "combate en fase %d", sBattle);
         }
     }
 }
@@ -327,6 +329,7 @@ void Port_DiagBlank(void) {
     if (sOn && (m != menu || b != battle)) {
         menu = sMenu = m;
         battle = sBattle = b;
+        sSplit = b >= 0 && Battle_IsSplitScreen();
         sScenes++;
         put("escena: %s, combate en fase %d; memoria libre %u KB, monton C %u KB, ultimo archivo %s", m ? "menus" : "juego", b, free_kb(),
             Port_HeapUsedKb(), gPortLastFile);
