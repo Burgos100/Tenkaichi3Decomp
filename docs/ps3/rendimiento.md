@@ -15,9 +15,9 @@ predice la consola: el mismo dibujo le cuesta un tercio. Sirve para saber si alg
 | Subidas, resúmenes de memoria y texturas | 2,7 | 0,7 |
 | Órdenes del RSX | 20,3 | 0 |
 | **Dibujo en el PPU** | **41,7** | **8,2** |
-| Chip gráfico | 6,2-7,8 | |
+| Chip gráfico, por imagen dibujada | 15-18 | |
 
-El chip va sobrado y los dos hilos del PPU no se usaban a la vez. Salían 30 pasos y unas 12 imágenes por segundo.
+Los dos hilos del PPU no se usaban a la vez. Salían 30 pasos y unas 12 imágenes por segundo.
 
 El modelo no está calibrado: solo se han probado dos juegos de costes. Con 800 ciclos por línea de memoria y 25 por
 escritura en vídeo da 38,4 ms para una lista así, cerca de esos 41,7; con los que se suelen dar, 400 y 13, da 26,4. Las
@@ -53,7 +53,7 @@ líneas «medidas» de la próxima prueba en la consola dirán los de verdad.
   lista, 5 ms) ya no se hace en cada imagen. Lo que queda son 8 millones de instrucciones repartidas en treinta
   funciones llenas de decisiones, que es lo que peor hace un SPU. Volver a mirarlo si la consola dice otra cosa.
 - **Juntar dibujos con el mismo estado**: el de Vita no ganó; aquí casi todos cambian de textura.
-- **El chip gráfico**: no es el límite.
+- **El chip gráfico**: no era el límite entonces; desde la prueba 4 sí lo es (render3d.md).
 - **Juntar en memoria las funciones del dibujo**: el código que toca una lista ocupa 70 KB y la caché de instrucciones, 32.
   Puestas en el mejor orden, de 5,29 a 5,18 ms (modelo), y en la consola la comparte además el hilo del juego.
 
@@ -119,14 +119,14 @@ juntas quedan como hoy. En PS3 da la misma pelea y quita los 33 ms de espera ent
 | Dividida | 0,85-0,88 | de 6,7 a 11,5 | de 5,9 a 11,2 | 500 KB |
 
 - PPU: 2,4 ms en el modelo para una lista de pelea entera (de 7,7 a 10,0), de 33,3. En el hilo de dibujo.
-- Chip: el doble en la consola, calculado: 13-16 ms de 33,3 a 448 líneas (6,2-7,8 por imagen). Con `scene_height=720`,
-  cuatro veces los píxeles: solo cabe si una imagen baja de unos 14 ms, y eso está sin medir. RPCS3 dibuja con la tarjeta del PC.
+- Chip: no cabe. **[medido en la consola]** una imagen a 448 líneas son 23 ms (20 dividida) y dos piden 12 o menos cada
+  una. Con `scene_height=720`, cuatro veces los píxeles, sin medir. RPCS3 dibuja con la tarjeta del PC.
 - Memoria: ninguna de la principal que quede libre (el sitio de la copia es 1 MB del búfer de órdenes, que ya estaba), 0,5 MB del
   montón de C y dos búferes de pantalla más, 7 MB de vídeo a 720p (calculado; con `scene_height=720` quedan unos 37).
 
 **Cuándo no la hay.** En los pasos que duran un refresco (menús); en un corte de cámara; tras un paso saltado, un cambio de
 `scene_height`, una pantalla dibujada por programa, un reinicio de las mallas o una captura para un fundido; y durante cuatro
-segundos cuando los pasos salen a más de 37 ms de media con ella: así vuelve a los 30 de hoy sea cual sea el motivo. Un paso suelto
+segundos, luego 8, 16... hasta 256, cuando los pasos salen a más de 37 ms de media con ella (vuelve a 4 si aguantó 30 s): así vuelve a los 30 de hoy sea cual sea el motivo. Un paso suelto
 que llega tarde atrasa a los siguientes un refresco: el primero que iría sobrado sale sin intermedia y los adelanta. En RPCS3
 pasa más de la cuenta cuando sus refrescos no son regulares (vistos a 15 y 47 ms): hasta una de cada cinco.
 

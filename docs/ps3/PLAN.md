@@ -199,7 +199,7 @@ sin cierres, imagen correcta según el usuario, 0 atrasos de sonido, 18,1 MB lib
 
 | Pelea | Pasos/s (de 30) | Sin dibujar | Total con espera | Lógica | Dibujo (PPU) | Espera | RSX |
 |---|---|---|---|---|---|---|---|
-| 1 | 29,8 | 360 de 597 | 33,3 ms | 7,3 | 22,7 | 3,3 | 6,5 |
+| 1 | 29,8 | 360 de 597 | 33,3 ms | 7,3 | 22,7 | 3,3 | 16,4 por imagen dibujada |
 
 La pelea ya va a la velocidad correcta; se dibujan unas 12 imágenes por segundo. Un paso dibujado cuesta 41-43 ms: RSX
 (estado, vértices y órdenes) 20, VIF 10, GIF 4,5-5, programas VU 3,8, resumen 1,2, texturas 0,6-1,8, subidas 0,45. Uno
@@ -222,6 +222,6 @@ fase 3, 0 bloques cambiados sin carga, 0 atrasos de sonido, 14,7 MB libres, imag
 | Entera | 30 | 8,5-9,2 ms | 17,1-17,6 ms | 23,3-23,6 ms |
 | Dividida | 30 | 8,0-9,0 ms | 15,8-17,9 ms | 19,7-19,8 ms |
 
-El RSX de la prueba 3 no eran 6,5 ms: el registro divide entre todas las imágenes, también las saltadas. Por imagen
+El RSX de la prueba 3 no eran 6,5 ms: el registro dividía entre todas las imágenes, también las saltadas. Por imagen
 dibujada eran 15-18. Con `fps60=1` se apagaba solo cada 4 s (unas 17 intermedias en 600 pasos): dos imágenes no caben en
 33 ms. El freno para 60 fps y para 720p es ahora el RSX. La escena a 720p quedó sin medir (faltaba `test_scene_ab`).

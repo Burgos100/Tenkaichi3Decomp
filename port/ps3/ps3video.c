@@ -54,7 +54,8 @@ static uint32_t sFlips;    /* the flips among its commands */
 static int64_t sRestUs;    /* what the RSX takes for the last part of a step with two pictures */
 static uint64_t sSentAt;   /* when the last step was handed to the RSX, */
 static int64_t sStepUs;    /* and how long one takes of late: with two pictures it must still be two blanks, */
-static uint64_t sAloneTo;  /* or there is none between until then */
+static uint64_t sAloneTo;  /* or there is none between until then: */
+static uint64_t sAloneUs = 2000000; /* twice as long each time, or it would be a jerk every few seconds */
 #define LABEL(i) (*(vu32 *)gcmGetLabelAddress(i))
 #define LABEL_FLIP 1       /* the system's own: not 0 from a flip's command until it is on the screen */
 #define LABEL_DRAWN 64     /* sPicture, once the RSX has drawn it */
@@ -971,7 +972,8 @@ static int video_flip(uint8_t back) {
         sSentAt = now;
         sStepUs = sSteady ? (sStepUs * 7 + (took < 50000 ? took : 50000)) / 8 : 33367;
         if (sHadBetween && sStepUs > 37000) {
-            sAloneTo = now + 4000000;
+            sAloneUs = now - sAloneTo > 30000000 ? 4000000 : sAloneUs < 256000000 ? sAloneUs * 2 : sAloneUs; /* (it went well for a while) */
+            sAloneTo = now + sAloneUs;
             sStepUs = 33367;
         }
         video_stamp(sStampPair * 2 + 1);
