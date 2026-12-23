@@ -41,24 +41,21 @@ static uint8_t sFront;
 static uint8_t sFlipPending;
 
 /* fps60: a step of the game can have two pictures, the one between it and the last (gs_interp3d.c) and, a blank later,
-   its own. The RSX draws both, its own first, and asks for the flip of the first to be shown; when that is on the
-   screen the system says so (video_flipped) and the other's is asked for from here. It cannot be the RSX: its flip
-   command may keep it waiting for the blank, and it has the next step to draw. */
+   its own. It is the RSX that waits for the display, among its commands, and the PPU goes on: what is on the screen and
+   what comes next are the last two flipped, and there are two buffers more to draw in. */
 static int sFps60;
-static int sSteady;                                   /* the game's steps last two blanks: there is room for a picture between */
-static int sBetween = -1;                             /* the buffer of the picture between, if this step has one */
-static int sHadBetween;                               /* the last step had */
-static uint8_t sUsed[3];                              /* the last buffers flipped, the newest last: any other is free, and sUsed[0]
-                                                         once the one after it is on the screen */
-static uint32_t sPicture;                             /* the steps handed to the RSX */
-static volatile int8_t sAfter[4] = {-1, -1, -1, -1};  /* the buffer to flip after the first of a step, or -1 */
-static volatile uint32_t sShown;                      /* the last step whose own picture has been on the screen */
-static volatile uint64_t sShownAt[2];                 /* since when, in microseconds: the last two steps by turns */
-static uint64_t sSentAt;                              /* when the RSX had the whole of the last step */
-#define LABEL_DRAWN 64 /* sPicture, once the RSX has drawn it */
-#define LABEL_TURN 65  /* the step whose flips are under way, or 0: the RSX waits for that before it asks for the next */
-#define STAMP_REST 4   /* the RSX begins what it is given at a step's end (after the two pairs) */
+static int sSteady;        /* the game's steps last two blanks: there is room for a picture between */
+static uint8_t sBefore;    /* flipped before sFront */
+static int sBetween = -1;  /* the buffer of the picture between, if this step has one */
+static int sHadBetween;    /* the last step had */
+static uint32_t sPicture;  /* the steps handed to the RSX */
+static uint32_t sFlips;    /* the flips among its commands */
+static int64_t sRestUs;    /* what the RSX takes for the last part of a step with two pictures */
 #define LABEL(i) (*(vu32 *)gcmGetLabelAddress(i))
+#define LABEL_FLIP 1       /* the system's own: not 0 from a flip's command until it is on the screen */
+#define LABEL_DRAWN 64     /* sPicture, once the RSX has drawn it */
+#define LABEL_FLIPPED 65   /* sFlips, once the RSX has come to it */
+#define STAMP_REST 4       /* the RSX begins what it is given at a step's end (after the two pairs) */
 
 /* The command ring's geometry. The firmware's fragment callback wraps the ring with a
    jump, and that wrap leaves the RSX waiting in this stack, so the frame boundary
@@ -424,22 +421,6 @@ static uint8_t video_setting_mode(void) {
     }
 }
 
-/* fps60: a flip has reached the screen. In the system's own thread. */
-static void video_flipped(const u32 head) {
-    uint32_t step = LABEL(LABEL_TURN);
-    int after = sAfter[step % 4];
-
-    (void)head;
-    if (step != 0 && after >= 0) {
-        sAfter[step % 4] = -1;
-        gcmSetFlipImmediate((u8)after); /* (at the next blank) */
-    } else if (step != 0) {
-        sShownAt[step % 2] = sysGetSystemTime();
-        sShown = step;
-        LABEL(LABEL_TURN) = 0;
-    }
-}
-
 /* Configures one mode and gives the game a pair of display buffers in it. With configure=0 the system's
    current mode is used as-is; that is the last resort when every switch was refused. */
 static int video_try_mode(uint8_t id, uint32_t width, uint32_t height, int configure) {
@@ -498,10 +479,6 @@ static int video_try_mode(uint8_t id, uint32_t width, uint32_t height, int confi
     sFlipPending = 0;
     gcmSetFlipMode(GCM_FLIP_VSYNC);
     gcmResetFlipStatus();
-    if (sFps60) { /* (this first flip counts as a step) */
-        LABEL(LABEL_DRAWN) = LABEL(LABEL_TURN) = sPicture = 1;
-        gcmSetFlipHandler(video_flipped);
-    }
     if (gcmSetFlip(sContext, 0) != 0) {
         video_logf("vid: initial flip failed; the first present will retry");
     } else {
@@ -584,6 +561,7 @@ int Port_Ps3VideoInit(void) {
            -1 sentinel in a static has proven unreliable in the console's data layout. */
         sFpsLog = Port_Setting("test_fps_log", 0);
         sFps60 = Port_Setting("fps60", 0) != 0 && Port_Setting("fps_unlock", 0) == 0;
+        LABEL(LABEL_DRAWN) = LABEL(LABEL_FLIPPED) = 0;
     }
 
     /* The official PSL1GHT sample brings RSX up first and reads the video state afterwards. Doing it in
@@ -866,9 +844,26 @@ static void video_maintain_command_buffer(void) {
     sRingPrevFrame = sCmdFirst;
 }
 
+/* fps60: the flips that the display has still to make. */
+static uint32_t video_flips_left(void) {
+    uint32_t left = sFlips - LABEL(LABEL_FLIPPED);
+
+    return left + (LABEL(LABEL_FLIP) != 0);
+}
+
 /* fps60: the last step's pictures are not drawn yet or, where a step is one blank and has nothing between, not shown. */
 static int video_queued(void) {
-    return LABEL(LABEL_DRAWN) != sPicture || (!sSteady && sShown != sPicture);
+    return LABEL(LABEL_DRAWN) != sPicture || (!sSteady && video_flips_left() != 0);
+}
+
+/* fps60: a buffer that is neither on the screen nor next, nor `taken`. */
+static uint8_t video_free(uint8_t taken) {
+    uint8_t i = 0;
+
+    while (i == sFront || i == sBefore || i == taken) {
+        i++;
+    }
+    return i;
 }
 
 /* Waits for the flip queued by the previous present; see the prototype above. */
@@ -933,11 +928,7 @@ static void video_choose_back(uint8_t *back) {
         /* Wait on the PPU for the previous flip before touching the buffers again, so a slow frame cannot
            overwrite a picture the RSX is still putting on screen. */
         Port_Ps3VideoWaitFlip();
-        *back = (uint8_t)(sFront ^ 1);
-        if (sFps60) {
-            for (*back = 0; *back == sUsed[0] || *back == sUsed[1] || *back == sUsed[2]; ++*back) {
-            }
-        }
+        *back = sFps60 ? video_free(sFront) : (uint8_t)(sFront ^ 1);
     }
 }
 
@@ -953,6 +944,18 @@ static void video_stamp(uint32_t index) {
     }
 }
 
+/* fps60: a flip that waits for the one before to be on the screen, and the RSX with it. */
+static void video_queue_flip(uint8_t buffer) {
+    gcmSetWaitFlip(sContext);
+    if (gcmSetFlip(sContext, buffer) != 0) {
+        video_trace("gcmSetFlip failed");
+    } else {
+        sBefore = sFront;
+        sFront = buffer;
+    }
+    rsxSetWriteCommandLabel(sContext, LABEL_FLIPPED, ++sFlips);
+}
+
 /* Submits the chosen buffer and, unless fps_unlock is on, waits for the display's blank. */
 static int video_flip(uint8_t back) {
     if (sFps60) {
@@ -961,24 +964,12 @@ static int video_flip(uint8_t back) {
 
         video_stamp(sStampPair * 2 + 1);
         rsxSetWriteBackendLabel(sContext, LABEL_DRAWN, ++sPicture);
-        rsxSetWaitLabel(sContext, LABEL_TURN, 0);
-        rsxSetWriteCommandLabel(sContext, LABEL_TURN, sPicture);
-        sHadBetween = sBetween >= 0;
-        if (sHadBetween) {
-            sAfter[sPicture % 4] = (int8_t)back;
-            sUsed[0] = sUsed[2];
-            sUsed[1] = (uint8_t)sBetween;
-        } else {
-            sUsed[0] = sUsed[1];
-            sUsed[1] = sUsed[2];
+        if (sBetween >= 0) {
+            video_queue_flip((uint8_t)sBetween);
         }
-        sUsed[2] = back;
-        __sync(); /* (video_flipped's before the RSX has the command) */
-        if (gcmSetFlip(sContext, sHadBetween ? (u8)sBetween : back) != 0) {
-            video_trace("gcmSetFlip failed");
-        }
+        video_queue_flip(back);
         rsxFlushBuffer(sContext);
-        sSentAt = sysGetSystemTime();
+        sHadBetween = sBetween >= 0;
         sBetween = -1;
         sFlipPending = 1;
         sStampPair ^= 1;
@@ -1034,6 +1025,9 @@ int Port_Ps3VideoBeginRsx(uint32_t *offset, uint32_t *pitch, uint32_t *width, ui
     Port_Ps3VideoPoll();
     video_choose_back(&back);
     if (sFps60) {
+        if (sHadBetween) { /* (that step is drawn) */
+            sRestUs = (int64_t)(gcmGetTimeStamp((sStampPair ^ 1) * 2 + 1) - gcmGetTimeStamp(STAMP_REST)) / 1000;
+        }
         video_stamp(STAMP_REST);
     }
     sRsxBack = back;
@@ -1049,19 +1043,22 @@ int Port_Ps3VideoBeginRsx(uint32_t *offset, uint32_t *pitch, uint32_t *width, ui
 /* fps60: a buffer for the picture between the last step and this one, which is shown before the one that
    Port_Ps3VideoBeginRsx gave; once it is given it has to be drawn. 0: there is none this time. */
 int Port_Ps3VideoBetween(uint32_t *offset) {
+    uint32_t left;
+
     if (!sFps60 || !sSteady) {
         return 0;
     }
-    /* A step that comes late moves all that follow by a blank. When the last picture between could have been ready before
-       the display had even taken what goes before it, and with some time to spare, this step goes without one and all are
-       a blank earlier. */
-    if (sHadBetween && ((int32_t)(sShown - (sPicture - 1)) < 0 ||
-                        (int64_t)(sShownAt[(sPicture - 1) % 2] - sSentAt) >
-                            (int64_t)(gcmGetTimeStamp((sStampPair ^ 1) * 2 + 1) - gcmGetTimeStamp(STAMP_REST)) / 1000 + 4000)) {
-        return 0;
+    /* A step that comes late moves all that follow by a blank. If this picture would be ready even before the last one
+       of those that go before it is shown, with some time to spare, this step goes without and all are a blank earlier. */
+    left = video_flips_left();
+    if (left != 0) {
+        int64_t blank = 16683, since = (int64_t)(sysGetSystemTime() - gcmGetLastFlipTime()) % blank;
+
+        if (sRestUs + 4000 < left * blank - since) {
+            return 0;
+        }
     }
-    gcmSetWaitFlip(sContext);
-    sBetween = sUsed[0];
+    sBetween = video_free(sRsxBack);
     *offset = sDisplayOffset[sBetween];
     return 1;
 }

@@ -18,12 +18,12 @@
 
 static uint32_t sRing[7 * 1024 * 1024 / 4] __attribute__((aligned(4096)));
 static void sim_sleep(unsigned us);
-static uint64_t sim_time(void);
 #define sysMMapperAllocateAddress(size, flags, align, out) (*(out) = 1, 0)
 #define sysMMapperSearchAndMap(base, id, prot, out) (*(out) = (uint32_t)(uintptr_t)sRing, 0)
 #define sysGetTimebaseFrequency() 79800000ull
 #define usleep sim_sleep
-#define sysGetSystemTime() sim_time()
+#define sysGetSystemTime() ((uint64_t)sNow)
+static long sNow;
 #include "../../ps3/ps3video.h"
 #include "../../ps3/ps3video.c"
 
@@ -33,12 +33,11 @@ typedef struct { int what, step, at, picture; uint32_t value; long cost; } Op;
 
 static Op sOp[OPS];
 static int sQueuedOps, sSent, sDone;                   /* written by the PPU, given to the chip, carried out */
-static long sNow, sChip, sBlankAt;                     /* the PPU's time, the time the chip is free at, the next blank */
+static long sChip, sBlankAt;                           /* the time the chip is free at, the next blank */
 static uint32_t sLabel[1024];
 static long sStamp[256];
 static int sHolds[8];                                  /* the picture each buffer holds: 2 * step, or 1 less: the one between */
 static int sOnScreen = -1, sNext = -1, sPictureShown, sFlipDone;
-static long sHandlerAt = -1;                           /* the time for the system's thread */
 static int sTurned;                                    /* that blank has come */
 static int sDrawing = -1;                              /* the buffer the chip draws in, */
 static long sDrawingEnds;                              /* until then */
@@ -54,6 +53,7 @@ int gRsx3dPair;
 static int sBlanks, sFresh, sBetweens;
 static long sLagSum, sLagMost;
 static int sLags;
+static long sFlipAt;
 
 static void bad(const char *what) {
     if (sBad++ < 5) {
@@ -79,6 +79,7 @@ static void show(long at) {
     sOnScreen = sNext;
     sNext = -1;
     sFlipDone = 1;
+    sFlipAt = at;
     sLabel[1 * 4] = 0;
     if (sHolds[sOnScreen] < sPictureShown) {
         bad("pictures in the wrong order");
@@ -94,11 +95,6 @@ static void show(long at) {
             sLags++;
             sLagMost = lag > sLagMost ? lag : sLagMost;
         }
-    }
-    if (sSetting) {
-        sHandlerAt = at;
-        video_flipped(1);
-        sHandlerAt = -1;
     }
 }
 
@@ -159,10 +155,6 @@ static void sim_sleep(unsigned us) {
     run();
 }
 
-static uint64_t sim_time(void) {
-    return (uint64_t)(sHandlerAt >= 0 ? sHandlerAt : sNow);
-}
-
 static void op(int what, int at, uint32_t value, long cost, int picture) {
     for (; sCtxSim.current > sRing + 16; sCtxSim.current -= 2) { /* the times, which ps3video.c writes itself */
         sOp[sQueuedOps++ % OPS] = (Op){STAMP, sStep, (int)(sCtxSim.current[-1] >> 4 & 255), 0, 0, 0};
@@ -173,9 +165,6 @@ static void op(int what, int at, uint32_t value, long cost, int picture) {
 /* ---- the system's and librsx's functions that ps3video.c calls ---- */
 void rsxFlushBuffer(gcmContextData *c) { (void)c; run(); sSent = sQueuedOps; }
 void gcmSetWaitFlip(gcmContextData *c) { (void)c; op(WAIT, 1, 0, 0, 0); }
-void rsxSetWaitLabel(gcmContextData *c, u8 i, u32 v) { (void)c; op(WAIT, i, v, 0, 0); }
-s32 gcmSetFlipImmediate(const u8 id) { flip(id); return 0; }
-void gcmSetFlipHandler(void (*f)(const u32)) { (void)f; }
 s32 gcmSetFlip(gcmContextData *c, const u8 id) { op(FLIP, id, 0, 0, 0); rsxFlushBuffer(c); return 0; }
 void rsxSetWriteBackendLabel(gcmContextData *c, u8 i, u32 v) { (void)c; op(WRITE, i, v, 0, 0); }
 void rsxSetWriteCommandLabel(gcmContextData *c, u8 i, u32 v) { (void)c; op(WRITE, i, v, 0, 0); }
@@ -183,6 +172,7 @@ u32 *gcmGetLabelAddress(const u8 i) { return &sLabel[i * 4]; }
 u32 gcmGetFlipStatus(void) { return !sFlipDone; }
 void gcmResetFlipStatus(void) { sFlipDone = 0; }
 void gcmSetFlipMode(const u32 m) { (void)m; }
+s64 gcmGetLastFlipTime(void) { return sFlipAt; }
 u64 gcmGetTimeStamp(const u32 i) { return (u64)sStamp[i] * 1000; }
 gcmControlRegister *gcmGetControlRegister(void) { return &sControl; }
 void rsxSetReferenceCommand(gcmContextData *c, u32 v) { (void)c; sControl.ref = v; }
