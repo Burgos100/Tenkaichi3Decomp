@@ -986,6 +986,7 @@ static Mesh *mesh_get(const uint32_t *w, uint32_t words, uint32_t head) {
             return m;
         }
         if (moved) {
+            gListCount[COUNT_MOVED]++;
             m->runs = 0;
             m->sum = sum;
             return m;
@@ -1032,11 +1033,16 @@ static void mesh_draw(const MeshRun *r, int k, int layer, const float *consts) {
 /* What the program loaded would do with a block that the list CALLed, all of it at once (the hle_program functions
    above, strip by strip). */
 int GsVu1_Mesh(const uint32_t *w, uint32_t words) {
+    extern int Port_Setting(const char *name, int def); /* plat_settings.c */
+    static int on = -1; /* meshes=0: every strip is sent in every picture, as before there were meshes */
     int stage = sProgSize == 399;
     const MeshRun *r, *end;
     const Mesh *m;
 
-    if (!(stage ? GS_NO_PICTURE || sP4Batches == 0 : sProgSize == 127 || sProgSize == 124 || sProgSize == 99 || sProgSize == 101) ||
+    if (on < 0) {
+        on = Port_Setting("meshes", 1);
+    }
+    if (!on || !(stage ? GS_NO_PICTURE || sP4Batches == 0 : sProgSize == 127 || sProgSize == 124 || sProgSize == 99 || sProgSize == 101) ||
         !GsGpu_Enabled() || vu.mode != 0 || vu.cl != vu.wl || (m = mesh_get(w, words, stage ? 3 : 5)) == NULL || m->runs == 0) {
         return 0;
     }

@@ -10,8 +10,9 @@ enum { PART_VIF, PART_VU, PART_GIF, PART_UPLOAD, PART_HASH, PART_TEXTURE, PART_S
 extern uint64_t gListPart[PARTS], gListPartAt; /* ps3diag.c */
 extern int gListPartNow;
 /* What there was of it: draws, vertices written for them, words of commands, the GS states worked out; models drawn out of
-   video memory, bytes of them read again to see that they are the same, models put there, and strips that were not one */
-enum { COUNT_DRAWS, COUNT_VERTS, COUNT_WORDS, COUNT_STATES, COUNT_MESHES, COUNT_SUMMED, COUNT_MADE, COUNT_STRIPS, COUNTS };
+   video memory, bytes of them read again to see that they are the same, models put there, models that
+   changed with no file loaded (mesh_get: there should be none), and strips that were not one */
+enum { COUNT_DRAWS, COUNT_VERTS, COUNT_WORDS, COUNT_STATES, COUNT_MESHES, COUNT_SUMMED, COUNT_MADE, COUNT_MOVED, COUNT_STRIPS, COUNTS };
 extern uint32_t gListCount[COUNTS]; /* ps3diag.c */
 extern void Port_DiagList(int skipped); /* the list has ended: its parts go into the totals */
 
