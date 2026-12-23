@@ -22,9 +22,9 @@
 #define VIEWS 8
 
 typedef struct { uint32_t name, view, kind, at[INTERP_GROUPS]; float rep[3]; } Draw; /* at: the constants, in the commands */
-typedef struct { uint32_t at; uint16_t draw; uint8_t group, quads; } Load;           /* draw: the first that uses them */
+typedef struct { uint32_t at; uint16_t draw, group; } Load;                         /* draw: the first that uses them */
 typedef struct { Draw draw[INTERP_DRAWS]; Load load[INTERP_DRAWS * INTERP_GROUPS]; uint32_t draws, loads, full; } Picture;
-struct InterpMemory { Picture picture[2]; uint16_t bucket[4096], chain[INTERP_DRAWS]; int16_t pair[INTERP_DRAWS]; uint8_t used[INTERP_DRAWS]; };
+struct InterpMemory { Picture picture[2]; uint16_t bucket[4096], chain[INTERP_DRAWS]; int16_t pair[INTERP_DRAWS]; uint8_t used[INTERP_DRAWS], asked[INTERP_DRAWS], several[INTERP_DRAWS]; };
 
 static InterpMemory *sMem;
 static Picture *sNow, *sWas; /* the picture being written; the one before */
@@ -34,11 +34,11 @@ static uint32_t sAt[INTERP_GROUPS];
    drawn with one of its own. */
 typedef struct {
     uint32_t id, screens;
-    int cut, agreed, inBones, haveCamera;
+    int cut, agreed, inBones;
     double change[16], half[16];  /* previous clip position = change * this one, of what stands still; and half of the way */
-    double camera[3], went[3];    /* where it stands, and the way there from the previous picture's place */
     float moved;                  /* GS pixels the camera alone moved the picture */
     struct { float now[16], mid[16]; int scenery; } screen[SCREENS]; /* the screen matrices met, and those of the picture between */
+    struct { float now[16], mid[16], went[3]; int known; } back; /* the same for the backdrop, and the camera's way as its corners have it */
 } View;
 static View sView[VIEWS];
 static uint32_t sViews;
@@ -67,14 +67,14 @@ void Interp_Begin(int keep) {
     }
 }
 
-/* `quads` constants from 8 * group on were written at `values`, in the commands. */
-void Interp_Load(int group, uint32_t quads, const void *values) {
+/* Constants from 8 * group on, as many as the program has of the eight, were written at `values`, in the commands. */
+void Interp_Load(int group, const void *values) {
     if (sNow->loads == INTERP_DRAWS * INTERP_GROUPS) {
         sNow->full = 1;
         return;
     }
     sAt[group] = (uint32_t)(uintptr_t)values;
-    sNow->load[sNow->loads++] = (Load){sAt[group], (uint16_t)sNow->draws, (uint8_t)group, (uint8_t)quads};
+    sNow->load[sNow->loads++] = (Load){sAt[group], (uint16_t)sNow->draws, (uint16_t)group};
 }
 
 /* A draw with the constants written last. name: the same number for the same model in every picture; rep: a corner of
@@ -263,13 +263,14 @@ static View *view_of(uint32_t id) {
     return NULL;
 }
 
-/* 1. The same model in the picture before; of several (a rock used in many places) the one that is nearest. Two draws
-   of one model with the same bones, one for each texture, may have the same partner. */
+/* 1. The same model in the picture before; of several (a rock used in many places) the one that is nearest. `several`:
+   there was a choice, in either picture. */
 static void find_pairs(void) {
     uint32_t i, j;
 
     memset(sMem->bucket, 0xFF, sizeof(sMem->bucket));
     memset(sMem->used, 0, sWas->draws);
+    memset(sMem->asked, 0, sWas->draws);
     for (i = sWas->draws; i-- > 0;) { /* (backwards: a chain has the draws in their order) */
         uint32_t b = (sWas->draw[i].name ^ sWas->draw[i].view) * 2654435761u >> 20;
         sMem->chain[i] = sMem->bucket[b];
@@ -278,13 +279,18 @@ static void find_pairs(void) {
     for (i = 0; i < sNow->draws; i++) {
         const Draw *d = &sNow->draw[i];
         float best = 0.0f;
-        int found = -1;
+        int found = -1, had = 0;
 
         for (j = sMem->bucket[(d->name ^ d->view) * 2654435761u >> 20]; j != 0xFFFF; j = sMem->chain[j]) {
             const Draw *p = &sWas->draw[j];
             float dist;
 
-            if (p->name != d->name || p->view != d->view || (sMem->used[j] && d->kind != INTERP_SHADOW)) {
+            if (p->name != d->name || p->view != d->view) {
+                continue;
+            }
+            had++;
+            sMem->asked[j] += sMem->asked[j] < 2;
+            if (sMem->used[j] && d->kind != INTERP_SHADOW) {
                 continue;
             }
             dist = distance(consts(d->at[0]), consts(p->at[0]), is_model(d) ? 32 : 16);
@@ -300,13 +306,34 @@ static void find_pairs(void) {
             sMem->used[found] = 1;
         }
         sMem->pair[i] = (int16_t)found;
+        sMem->several[i] = had > 1;
+    }
+    for (i = 0; i < sNow->draws; i++) {
+        sMem->several[i] |= sMem->pair[i] >= 0 && sMem->asked[sMem->pair[i]] > 1;
     }
 }
 
+/* Whether the camera's change is what became of a screen matrix. */
+static int goes_with(const View *v, const float *now, const float *was) {
+    double m[16], should[16], err = 0.0, mag = 0.0;
+    int i;
+
+    for (i = 0; i < 16; i++) {
+        m[i] = now[i];
+    }
+    mul(v->change, m, should);
+    for (i = 0; i < 16; i++) {
+        err += fabs(should[i] - was[i]);
+        mag += fabs(was[i]);
+    }
+    return err <= mag * 0.002;
+}
+
 /* 2. The camera's change. For what stands still a screen matrix is camera * place, so the previous one is D * this one
-   with one D for all: taken from one model, believed when another agrees. (In double precision: the inverse of a
+   with one D for all: taken from one model, believed when another agrees; from those that had a choice of partners only
+   if there are no others. (In double precision: the inverse of a
    projection is good to a part in a thousand in single, and corners near the eye came out behind it.) */
-static void find_camera(View *v) {
+static void find_camera(View *v, int several) {
     int tries = 0;
     uint32_t a, b;
 
@@ -316,7 +343,7 @@ static void find_camera(View *v) {
         float m[16], p[16];
         int i;
 
-        if (c->view != v->id || sMem->pair[a] < 0 || !stands(c, &sWas->draw[sMem->pair[a]])) {
+        if (c->view != v->id || sMem->pair[a] < 0 || sMem->several[a] > several || !stands(c, &sWas->draw[sMem->pair[a]])) {
             continue;
         }
         screen_of(c, m);
@@ -332,31 +359,26 @@ static void find_camera(View *v) {
         mul(was, inv, v->change);
         for (b = a + 1; b < sNow->draws; b++) {
             const Draw *d = &sNow->draw[b];
-            double m2[16], should[16], err = 0.0, mag = 0.0;
 
-            if (d->view != v->id || sMem->pair[b] < 0 || !stands(d, &sWas->draw[sMem->pair[b]])) {
+            if (d->view != v->id || sMem->pair[b] < 0 || sMem->several[b] > several || !stands(d, &sWas->draw[sMem->pair[b]])) {
                 continue;
             }
             screen_of(d, m);
             screen_of(&sWas->draw[sMem->pair[b]], p);
-            for (i = 0; i < 16; i++) {
-                m2[i] = m[i];
-            }
-            mul(v->change, m2, should);
-            for (i = 0; i < 16; i++) {
-                err += fabs(should[i] - p[i]);
-                mag += fabs(p[i]);
-            }
-            v->agreed = err <= mag * 0.002;
+            v->agreed = goes_with(v, m, p);
             break; /* (one witness for each) */
         }
-        if (v->agreed) {
-            double before[3];
+    }
+    v->agreed = v->agreed && square_root(v->change, v->half);
+    for (a = 0; v->agreed && a < sNow->draws; a++) { /* a rock paired with its neighbour: it goes with the camera */
+        const Draw *c = &sNow->draw[a];
+        float m[16], p[16];
 
-            v->agreed = square_root(v->change, v->half);
-            v->haveCamera = camera_place(now, v->camera) && camera_place(was, before);
-            for (i = 0; v->haveCamera && i < 3; i++) {
-                v->went[i] = v->camera[i] - before[i];
+        if (c->view == v->id && c->kind == INTERP_STAGE && sMem->several[a] && sMem->pair[a] >= 0) {
+            screen_of(c, m);
+            screen_of(&sWas->draw[sMem->pair[a]], p);
+            if (!goes_with(v, m, p)) {
+                sMem->pair[a] = -1;
             }
         }
     }
@@ -408,10 +430,11 @@ static void ask_cut(View *v, const float *offset) {
         for (k = 0; k < 16; k++) {
             now[k] = m[k];
         }
+        inverse(now, inv); /* (find_camera has done it) */
         if (depth == 0.0f) {
             depth = 32.0f;
         }
-        for (k = 0; k < 27 && inverse(now, inv) && fabs(inv[11]) > 1e-300; k++) {
+        for (k = 0; k < 27; k++) {
             float x = (float)(k % 3) * 200.0f + 56.0f, y = (float)(k / 3 % 3) * 160.0f + 64.0f, w = depth * (k < 9 ? 1.0f : k < 18 ? 2.0f : 8.0f);
             double c[4] = {(x + offset[0]) * w, (y + offset[1]) * w, 0.0, w}, p[4], dx, dy;
             int r;
@@ -465,31 +488,58 @@ static void ask_jumps(View *v) {
     v->inBones = v->agreed && same > 8 && same > other * 4 && v->moved > 0.5f;
 }
 
-/* The scenery's far backdrop has its corners made anew around the camera, in every picture: it goes with it. */
-static int follows(const View *v, const Draw *d) {
-    float way = (float)(fabs(v->went[0]) + fabs(v->went[1]) + fabs(v->went[2]));
+/* The scenery's far backdrop has its corners made anew around the camera, in every picture: it goes with it. Its screen
+   matrix in the picture between, which moves this picture's corners to where that one's camera stands; NULL: it is not
+   the backdrop. */
+static const float *follows(View *v, const Draw *d) {
+    float now[16], way, size = 0.0f;
     uint32_t i;
+    int k;
 
-    if (!v->haveCamera || !(way > 1e-4f) || (d->rep[0] == 0.0f && d->rep[1] == 0.0f && d->rep[2] == 0.0f)) {
-        return 0;
+    if (d->rep[0] == 0.0f && d->rep[1] == 0.0f && d->rep[2] == 0.0f) {
+        return NULL;
     }
-    for (i = 0; i < sWas->draws; i++) {
+    screen_of(d, now);
+    if (!v->back.known || memcmp(v->back.now, now, 64) != 0) {
+        double m[16], n[16], here[3], before[3], half[3];
+
+        for (k = 0; k < 16; k++) {
+            m[k] = now[k];
+        }
+        memcpy(v->back.now, now, 64);
+        v->back.known = 1;
+        mul(v->change, m, n);
+        k = camera_place(m, here) && camera_place(n, before);
+        mul(v->half, m, n);
+        if (!k || !camera_place(n, half)) {
+            here[0] = here[1] = here[2] = before[0] = before[1] = before[2] = half[0] = half[1] = half[2] = 0.0;
+        }
+        for (k = 0; k < 3; k++) {
+            v->back.went[k] = (float)(here[k] - before[k]);
+        }
+        for (k = 0; k < 16; k++) {
+            v->back.mid[k] = (float)(k < 12 ? n[k] : n[k - 12] * (half[0] - here[0]) + n[k - 8] * (half[1] - here[1]) + n[k - 4] * (half[2] - here[2]) + n[k]);
+        }
+    }
+    way = fabsf(v->back.went[0]) + fabsf(v->back.went[1]) + fabsf(v->back.went[2]);
+    for (k = 0; k < 3; k++) {
+        size += fabsf(d->rep[k]);
+    }
+    for (i = 0; way > 1e-4f && i < sWas->draws; i++) {
         const Draw *p = &sWas->draw[i];
-        float e = 0.0f, size = 0.0f;
-        int k;
+        float e = 0.0f;
 
         if (p->kind != d->kind || p->view != d->view || sMem->used[i] || (p->rep[0] == 0.0f && p->rep[1] == 0.0f && p->rep[2] == 0.0f)) {
             continue;
         }
         for (k = 0; k < 3; k++) {
-            e += fabsf(d->rep[k] - p->rep[k] - (float)v->went[k]);
-            size += fabsf(d->rep[k]);
+            e += fabsf(d->rep[k] - p->rep[k] - v->back.went[k]);
         }
         if (e < 0.02f * way + 1e-3f * size && e < 0.5f * way) {
-            return 1;
+            return v->back.mid;
         }
     }
-    return 0;
+    return NULL;
 }
 
 /* 5. The screen matrix of the picture between: the scenery's goes half of the camera's move (the average of two turns
@@ -506,17 +556,20 @@ static const float *screen_between(View *v, const Draw *d, const Draw *p) {
             return p != NULL || v->screen[i].scenery ? v->screen[i].mid : NULL;
         }
     }
-    if ((p == NULL && !(d->kind == INTERP_STAGE && v->agreed)) || i == SCREENS) {
+    if (p == NULL && !(d->kind == INTERP_STAGE && v->agreed)) {
         return NULL;
     }
-    memcpy(v->screen[i].now, now, 64);
-    v->screen[i].scenery = v->agreed && (p == NULL || stands(d, p));
+    if (i == SCREENS) { /* the last one's place, again and again */
+        i = --v->screens;
+    }
     if (p != NULL) {
         screen_of(p, was);
-        if (memcmp(now, was, 64) == 0) { /* to the last bit: it lies over others */
-            memcpy(v->screen[i].mid, now, 64);
-            return v->screen[v->screens++].mid;
-        }
+    }
+    memcpy(v->screen[i].now, now, 64);
+    v->screen[i].scenery = v->agreed && (p == NULL || goes_with(v, now, was));
+    if (p != NULL && memcmp(now, was, 64) == 0) { /* to the last bit: it lies over others */
+        memcpy(v->screen[i].mid, now, 64);
+        return v->screen[v->screens++].mid;
     }
     if (v->screen[i].scenery) {
         for (k = 0; k < 16; k++) {
@@ -545,7 +598,7 @@ static void average(const float *was, const float *now, int n, float *o) {
 /* Changes the constants in a copy of this picture's commands: what is at `from` is at `to` there. offset: XYOFFSET, in
    pixels. 0: there is no picture between (a cut, nothing before). */
 int Interp_Blend(const void *from, void *to, const float offset[2]) {
-    uint32_t i, k, good = 0, cuts = 0, blended = 0;
+    uint32_t i, good = 0, cuts = 0, blended = 0;
 
     if (sNow->draws == 0 || sWas->draws == 0 || sNow->full || sWas->full) {
         return 0;
@@ -558,12 +611,15 @@ int Interp_Blend(const void *from, void *to, const float offset[2]) {
 
             v->id = sNow->draw[i].view;
             v->screens = 0;
-            v->cut = v->agreed = v->inBones = v->haveCamera = 0;
+            v->cut = v->agreed = v->inBones = v->back.known = 0;
             v->moved = 0.0f;
         }
     }
     for (i = 0; i < sViews; i++) {
-        find_camera(&sView[i]);
+        find_camera(&sView[i], 0);
+        if (!sView[i].agreed) {
+            find_camera(&sView[i], 1);
+        }
         ask_cut(&sView[i], offset);
         if (sView[i].cut) {
             cuts++;
@@ -589,19 +645,8 @@ int Interp_Blend(const void *from, void *to, const float offset[2]) {
         was = p != NULL ? consts(p->at[l->group]) : NULL;
         blended += p != NULL;
         if (d->kind == INTERP_STAGE) {
-            if (l->group == 0 && p == NULL && follows(v, d) && v->agreed) {
-                double m[16], n[16], place[3];
-
-                for (k = 0; k < 16; k++) {
-                    m[k] = now[k];
-                }
-                mul(v->half, m, n);
-                if (camera_place(n, place)) {
-                    for (k = 0; k < 16; k++) {
-                        o[k] = (float)(k < 12 ? n[k] : n[k - 12] * (place[0] - v->camera[0]) + n[k - 8] * (place[1] - v->camera[1]) + n[k - 4] * (place[2] - v->camera[2]) + n[k]);
-                    }
-                }
-            } else if (l->group == 0 && (mid = screen_between(v, d, p)) != NULL) {
+            mid = p == NULL && v->agreed ? follows(v, d) : NULL;
+            if (mid != NULL || (mid = screen_between(v, d, p)) != NULL) {
                 memcpy(o, mid, 64);
             }
         } else if (d->kind == INTERP_SHADOW) {
