@@ -5,6 +5,9 @@ trace_off(), by function, out of qemu's log (draw.sh with TRACE=1), and the even
   mispredicted  conditional branches a table of 4096 two-bit counters with 6 bits of history gets wrong; bctr's jumps
   microcoded    shifts and rotates by a register, lwa/lha with update, lmw..., which the PPU takes from a slow table
   mul/div       64-bit products and all divisions
+  cycles        what they take in order, two at a time if of different units, each when what it reads is there (GCC's
+                cell.md has the latencies), with every load found in the first cache and every jump foreseen: to compare
+                compilers. A store->load is some 40 more, a mispredicted jump 23, a load from memory 400
 It knows nothing of the caches: that part is the bytes a list moves.
   instructions.py <program> <log> [lines]
   instructions.py --filter <program> <map>      qemu's -dfilter for the renderer's code: without it the log is endless"""
@@ -15,6 +18,28 @@ import sys
 
 MICRO = {"slw", "srw", "sld", "srd", "sraw", "srad", "rlwnm", "rotlw", "rldcl", "rldcr", "rotld", "lmw", "stmw", "lswi", "stswi", "lhau", "lwaux", "lhaux", "mtcrf"}
 MULDIV = {"mulld", "mulhd", "mulhdu", "divd", "divdu", "divw", "divwu", "fdiv", "fdivs", "fsqrt", "fsqrts"}
+LONG = {"mullw": 9, "mulli": 6, "mulhw": 9, "mulhwu": 9, "mulld": 15, "mulhd": 15, "mulhdu": 15, "divw": 32, "divwu": 32, "divd": 64, "divdu": 64,
+        "fdiv": 74, "fdivs": 74, "fsqrt": 84, "fsqrts": 84, "mfcr": 34}
+
+
+def unit(op, kind, args):
+    """The unit that carries it out, the cycles until its result can be used, and those it blocks the unit for."""
+    if kind:
+        return 0, 2, 11 if op in MICRO or op.startswith(("lha", "lwa")) else 1
+    if op[0] == "b":
+        return 1, 1, 1
+    if op in MICRO or op.rstrip(".") in MICRO:
+        return 2, 11, 11
+    if op in LONG:
+        return 3 if op[0] == "f" else 2, LONG[op], LONG[op]
+    if op[0] == "f":
+        return 3, 10, 1
+    if op[0] == "v":
+        return 3, 12 if "fp" in op else 9 if op.startswith(("vm", "vsum")) and not op.startswith(("vmr", "vmax", "vmin")) else 4, 1
+    return 2, 2, 1
+
+
+REG = re.compile(r"\b(?:r\d+|f\d+|v\d+|cr\d)\b")
 MEM = re.compile(r"(-?\d+)\((r\d+)\)")
 
 
@@ -58,13 +83,21 @@ def main():
             size = 16 if "v" in op[:3] else 8 if op[-1] == "d" or op.endswith("du") else 1 if "b" in op[1:3] else 2 if "h" in op[1:3] else 4
             jump = op[0] == "b" and op not in ("b", "bl", "blr", "bctrl") and op != "bctr"
             dest = args.split(",")[0] if kind != "store" and op[0] not in "bc" else ""
-            code[int(at, 16)] = (name, op, kind, (m.group(2), int(m.group(1)), size) if m and kind else None, jump, dest)
+            regs = REG.findall(args)
+            if (op.startswith("cmp") and "cr" not in args) or (jump and "cr" not in args):
+                regs.insert(0, "cr0")
+            wrote = [] if kind == "store" or op[0] == "b" or not regs else [regs[0]]
+            reads = regs if not wrote else regs[1:]
+            if kind and op.rstrip("x").endswith("u"):
+                wrote = wrote + [m.group(2) if m else regs[1]]
+            code[int(at, 16)] = (name, op, kind, (m.group(2), int(m.group(1)), size) if m and kind else None, jump, dest, reads, wrote, unit(op, kind, args))
     on = {a for a, c in code.items() if c[0] == "trace_on"}
     off = {a for a, c in code.items() if c[0] == "trace_off"}
     total, events, fn, ops = 0, collections.defaultdict(collections.Counter), collections.Counter(), collections.Counter()
     table, history, before = [2] * 4096, 0, None
     stored = {}
     counting = False
+    clock, used, free, ready = 0, 0, [0] * 4, {} # of the pipeline: the cycle, its units taken, when each is free, and each register
     find = re.compile(rb"\[\w+/(\w+)/")
     # (sed throws away what comes before, hundreds of millions of lines, many times faster than this would)
     part = "/%s/,/%s/p" % tuple("|".join(f"/{a:016x}/".replace("/", r"\/") for a in s) for s in (on, off))
@@ -89,7 +122,19 @@ def main():
             before = None
         if c is None:
             continue
-        name, op, kind, mem, jump, dest = c
+        name, op, kind, mem, jump, dest, reads, wrote, (which, late, busy) = c
+        at = max(clock, free[which])
+        for r in reads:
+            if ready.get(r, 0) > at:
+                at = ready[r]
+        if at == clock and used == 2:
+            at += 1
+        used = used + 1 if at == clock else 1
+        events["cycles"][name] += at - clock
+        clock = at
+        free[which] = at + busy
+        for r in wrote:
+            ready[r] = at + late
         total += 1
         fn[name] += 1
         ops[op] += 1
@@ -115,7 +160,7 @@ def main():
                 del stored[k]
         if len(stored) > 400:
             stored = {k: v for k, v in stored.items() if total - v < 50}
-    names = ["load", "store", "store->load", "mispredicted", "microcoded", "mul/div"]
+    names = ["cycles", "load", "store", "store->load", "mispredicted", "microcoded", "mul/div"]
     print(f"{total} instructions; " + ", ".join(f"{n} {sum(events[n].values())}" for n in names))
     print(f"{'instr.':>9} {'%':>5} " + " ".join(f"{n:>12}" for n in names) + "  function")
     for f, n in fn.most_common(lines):

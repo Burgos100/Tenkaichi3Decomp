@@ -24,6 +24,7 @@ extern int Port_GameEnter(int argc, char **argv);
 extern void Port_BootLog(const char *msg);
 extern void Port_Ps3InitMemory(void);
 extern void Gs_MenuBlendSelfTest(void); /* temporary: the vector blend against the scalar reference */
+extern void Port_Bench(void); /* ps3bench.c */
 extern int gsBlendMode; /* gs_core.c: test_blend, 0 auto / 1 scalar / 2 vector */
 extern int Port_Setting(const char *name, int def); /* plat_settings.c */
 
@@ -103,6 +104,9 @@ int __wrap_main(int argc, char **argv) { /* the link runs crt's call to main thr
     Port_BootLog("main: video ready");
     Gs_Rsx2dInit(); /* test_rsx2d: install the accelerated 2D backend for bring-up */
     GsGpu_Init();   /* rsx3d=0: the software draws the fights too */
+    if (Port_Setting("test_console_log", 0) != 0) {
+        Port_Bench();
+    }
     fprintf(stderr, "bt3-ps3: video is ready, starting the game\n");
     Port_BootLog("main: entering game");
     Port_DiagGame();
