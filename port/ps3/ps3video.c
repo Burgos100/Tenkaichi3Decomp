@@ -91,6 +91,10 @@ static int sRsxWaitFlip = -1; /* test_rsx_waitflip: restore the RSX-side flip wa
    and its own pacing sleeps); `present` is the rest of this call (the de-swizzle's copy, the blit and
    the flip's submission). */
 static uint64_t sFlipWaitTb, sOutsideTb, sPresentTb, sPrevPresentEndTb;
+/* The RSX's own time: it notes its clock where a frame's commands begin and where they end, in two pairs of reports
+   that take turns. The commands go to it all at once with the flip, so the difference is the drawing alone. */
+static uint64_t sRsxNs;
+static uint32_t sStampPair;
 
 /* The processor timebase: cheap enough to read every frame, and the same clock the PROF counters use. */
 static uint64_t video_timebase(void) {
@@ -98,6 +102,12 @@ static uint64_t video_timebase(void) {
 
     __asm__ __volatile__("mftbu %0; mftb %1" : "=r"(hi), "=r"(lo));
     return ((uint64_t)hi << 32) | lo;
+}
+
+/* Since the start: the wait for flips and the RSX's drawing (ps3diag.c). */
+void Port_Ps3VideoTimes(uint64_t *waitNs, uint64_t *rsxNs) {
+    *waitNs = sFlipWaitTb * 10000u / (sysGetTimebaseFrequency() / 100000u);
+    *rsxNs = sRsxNs;
 }
 
 void Port_Ps3VideoCaptureNext(void) {
@@ -832,6 +842,11 @@ void Port_Ps3VideoWaitFlip(void) {
         video_trace("flip wait done");
         Port_TimelineMark("waitflip<");
         sFlipWaitTb += video_timebase() - fw0;
+        {   /* the pair of the frame now on the screen; the other one's commands are being written */
+            uint32_t done = (sStampPair ^ 1) * 2;
+            uint64_t ns = gcmGetTimeStamp(done + 1) - gcmGetTimeStamp(done);
+            sRsxNs += ns < 1000000000u ? ns : 0;
+        }
         gcmResetFlipStatus();
         sFlipPending = 0;
         video_maintain_command_buffer();
@@ -862,10 +877,23 @@ static void video_choose_back(uint8_t *back) {
     }
 }
 
+/* The RSX writes its clock, in nanoseconds, into the report. (librsx's rsxSetTimeStamp puts the argument a word too
+   far, so the RSX takes whatever is there for it.) */
+static void video_stamp(uint32_t index) {
+    uint32_t *command = sContext->current;
+
+    if (command + 2 <= sContext->end) { /* no room: the frame goes unmeasured */
+        command[0] = 1u << 18 | 0x1800u; /* NV4097_GET_REPORT, one argument */
+        command[1] = 1u << 24 | index << 4; /* type 1: the time */
+        sContext->current = command + 2;
+    }
+}
+
 /* Submits the chosen buffer and, unless fps_unlock is on, waits for the display's blank. */
 static int video_flip(uint8_t back) {
     if (!sFpsUnlock) {
         video_trace("gcmSetFlip enter");
+        video_stamp(sStampPair * 2 + 1);
         if (gcmSetFlip(sContext, back) != 0) {
             video_trace("gcmSetFlip failed");
             return -1;
@@ -876,6 +904,8 @@ static int video_flip(uint8_t back) {
         video_trace("gcmSetFlip submitted");
         sFlipPending = 1;
         sFront = back;
+        sStampPair ^= 1;
+        video_stamp(sStampPair * 2);
     } else {
         /* No flip (and so no vertical blank), but the commands still have to reach the RSX or its queue
            fills and the CPU stalls: submit them without waiting. */
