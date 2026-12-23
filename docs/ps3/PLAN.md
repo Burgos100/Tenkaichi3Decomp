@@ -225,3 +225,7 @@ fase 3, 0 bloques cambiados sin carga, 0 atrasos de sonido, 14,7 MB libres, imag
 El RSX de la prueba 3 no eran 6,5 ms: el registro divide entre todas las imágenes, también las saltadas. Por imagen
 dibujada eran 15-18. Con `fps60=1` se apagaba solo cada 4 s (unas 17 intermedias en 600 pasos): dos imágenes no caben en
 33 ms. El freno para 60 fps y para 720p es ahora el RSX. La escena a 720p quedó sin medir (faltaba `test_scene_ab`).
+
+Pedido por el usuario (2026-12-23): suavizar los dientes de sierra, que en su televisor se notan mucho. Por orden, cuando
+se sepa qué tiempo del RSX queda libre: escena a 720 (hecha), un suavizado en la ampliación (`out_begin`), y MSAA solo si
+el contorno, que lee la profundidad y los números de objeto, lo admite.
