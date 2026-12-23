@@ -851,8 +851,9 @@ void GsVu1_Call(int addr) {
    the registers they set are kept. The ground shadow (program 6), which is made anew for each picture, and the debris
    (program 7) go the usual way. */
 typedef struct { uint64_t data[2]; uint16_t prim[2]; uint8_t reg[2], marked, none; uint32_t first, count; } MeshRun;
-typedef struct { uint32_t at, words, head, sum, run, runs, calls, changes, seen; } Mesh; /* no runs: not a mesh after all */
+typedef struct { uint32_t at, words, head, sum, run, runs, calls, loads, seen, due; } Mesh; /* no runs: not a mesh after all */
 enum { MESHES = 8192, MESH_RUNS = 24576 };
+extern unsigned gLeLoads; /* port/ps3/le: files loaded so far */
 static Mesh sMesh[MESHES];
 static MeshRun sMeshRun[MESH_RUNS];
 static uint32_t sMeshes, sMeshRuns;
@@ -943,10 +944,12 @@ static uint32_t mesh_make(Mesh *m, const uint32_t *w, float *out, uint32_t first
     return head == NULL ? used : 0;
 }
 
-/* The mesh of a block, made if it was not seen before or holds something else now. NULL: the usual way. */
+/* The mesh of a block, made if it was not seen before or holds something else now. NULL: the usual way.
+   Nothing in the game writes in a model, but its memory is used again. A block is summed if the list before did not have
+   it or a file was loaded since; the others in turns, all of them in 16 lists: one that did change is no mesh. */
 static Mesh *mesh_get(const uint32_t *w, uint32_t words, uint32_t head) {
     static uint16_t find[2 * MESHES]; /* 1 + the mesh, by address */
-    static unsigned emptied;
+    static unsigned emptied = -60u;
     uint32_t at = (uint32_t)(uintptr_t)w, slot = (at >> 4) * 2654435761u >> 18, sum, first, used;
     float *out;
     Mesh *m;
@@ -957,20 +960,35 @@ static Mesh *mesh_get(const uint32_t *w, uint32_t words, uint32_t head) {
             break;
         }
     }
-    if (GS_NO_PICTURE) {
-        return m; /* (only how many calls it has counts) */
+    if (m != NULL) {
+        if (m->loads != gLeLoads || gGsFrame - m->seen > 1) {
+            m->due = 2;
+        } else if (m->due == 0 && m->seen != gGsFrame && ((gGsFrame + slot) & 15) == 0) {
+            m->due = 1;
+        }
+        m->loads = gLeLoads;
+        m->seen = gGsFrame;
     }
-    if (m != NULL && m->seen == gGsFrame) {
-        return m;
+    if (GS_NO_PICTURE || (m != NULL && m->due == 0)) {
+        return m; /* (without a picture only how many calls it has counts) */
     }
     sum = Gs_BlockSum(w, words);
-    if (m != NULL && (m->sum == sum || m->changes == 8)) { /* one that changes time and again is not worth it */
-        m->seen = gGsFrame;
-        return m;
+    if (m != NULL) {
+        int moved = m->due == 1;
+
+        m->due = 0;
+        if (m->sum == sum) {
+            return m;
+        }
+        if (moved) {
+            m->runs = 0;
+            m->sum = sum;
+            return m;
+        }
     }
     out = sMeshes < MESHES && sMeshRuns + 256 <= MESH_RUNS ? GsGpu_MeshRoom(words / 4, &first) : NULL; /* (more than it takes) */
     if (out == NULL) {
-        if (emptied != 0 && gGsFrame - emptied < 60) { /* the picture alone is too much */
+        if (gGsFrame - emptied < 60) { /* the picture alone is too much */
             return NULL;
         }
         emptied = gGsFrame;
@@ -985,13 +1003,12 @@ static Mesh *mesh_get(const uint32_t *w, uint32_t words, uint32_t head) {
         m->at = at;
         m->words = words;
         m->head = head;
+        m->loads = gLeLoads;
+        m->seen = gGsFrame;
         find[slot] = (uint16_t)sMeshes;
-    } else {
-        m->changes++;
     }
     m->sum = sum;
-    m->seen = gGsFrame;
-    used = m->changes < 8 ? mesh_make(m, w, out, first) : 0;
+    used = mesh_make(m, w, out, first);
     if (used == 0) {
         m->runs = 0;
     }
