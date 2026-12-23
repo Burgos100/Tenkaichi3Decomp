@@ -1,6 +1,7 @@
 /*
  * What things cost on this console, in two lines of its log (test_console_log=1): the emulator's PPU has neither the
- * console's caches nor its order of doing things. Half a second at the start, once the video is on.
+ * console's caches nor its order of doing things. Half a second at the start, once the video is on. What needs another
+ * thread or an SPU to answer is done on a thread of its own, which the game's leaves behind if it takes a second.
  */
 #include <altivec.h>
 #include <malloc.h>
@@ -77,7 +78,11 @@ static void partner(void *arg) {
     sysThreadExit(0);
 }
 
-static void threads(char *text, size_t size) {
+static uint8_t *sVideo, *sMemory; /* what the SPU writes to and reads: not given back if it did not finish */
+static char sThreads[300], sSpu[200];
+static volatile int sThreadsDone, sSpuDone;
+
+static void threads(void) {
     static sys_lwmutex_t light;
     sys_lwmutex_attr_t lightAttr;
     sys_mutex_attr_t heavyAttr;
@@ -96,7 +101,7 @@ static void threads(char *text, size_t size) {
     semAttr.attr_pshared = SYS_SEM_ATTR_PSHARED;
     if (sysLwMutexCreate(&light, &lightAttr) != 0 || sysMutexCreate(&heavy, &heavyAttr) != 0 || sysSemCreate(&sPing, &semAttr, 0, 1000) != 0 ||
         sysSemCreate(&sPong, &semAttr, 0, 1000) != 0) {
-        snprintf(text, size, "sin cerrojos");
+        snprintf(sThreads, sizeof(sThreads), "sin cerrojos");
         return;
     }
     for (i = 0, t = ticks(); i < 1000; i++) {
@@ -111,7 +116,7 @@ static void threads(char *text, size_t size) {
     heavyT = ticks() - t;
     sTogether = 1;
     if (sysThreadCreate(&tid, partner, NULL, 1002, 0x4000, THREAD_JOINABLE, "bt3_medida") != 0) {
-        snprintf(text, size, "sin segundo hilo");
+        snprintf(sThreads, sizeof(sThreads), "sin segundo hilo");
         return;
     }
     for (i = 0, t = ticks(); i < 200; i++) {
@@ -129,11 +134,11 @@ static void threads(char *text, size_t size) {
     sysMutexDestroy(heavy);
     sysSemDestroy(sPing);
     sysSemDestroy(sPong);
-    snprintf(text, size, "cerrojo ligero %u ns, del sistema %u ns; despertar un hilo %u ns; con los dos hilos ocupados cada uno tarda el %u%%",
+    snprintf(sThreads, sizeof(sThreads), "cerrojo ligero %u ns, del sistema %u ns; despertar un hilo %u ns; con los dos hilos ocupados cada uno tarda el %u%%",
              tenths(lightT, 1000) / 10, tenths(heavyT, 1000) / 10, tenths(wake, 400) / 10, (unsigned)(both * 100 / (alone + 1)));
 }
 
-static void spu(char *text, size_t size, void *video, void *memory) {
+static void spu(void) {
     static volatile uint32_t result[4] __attribute__((aligned(16)));
     sysSpuImage image;
     sysSpuThreadGroupAttribute groupAttr;
@@ -149,11 +154,11 @@ static void spu(char *text, size_t size, void *video, void *memory) {
     sysSpuThreadGroupAttributeName(groupAttr, "bt3_medida");
     sysSpuThreadAttributeInitialize(attr);
     sysSpuThreadArgumentInitialize(args);
-    args.arg0 = (u64)(uintptr_t)video;
-    args.arg1 = (u64)(uintptr_t)memory;
+    args.arg0 = (u64)(uintptr_t)sVideo;
+    args.arg1 = (u64)(uintptr_t)sMemory;
     args.arg2 = (u64)(uintptr_t)result;
     if (sysSpuImageImport(&image, bench_elf, SPU_IMAGE_TYPE_USER) != 0 || sysSpuThreadGroupCreate(&group, 1, 100, &groupAttr) != 0) {
-        snprintf(text, size, "medidas: el SPU no arranca");
+        snprintf(sSpu, sizeof(sSpu), "medidas: el SPU no arranca");
         return;
     }
     if (sysSpuThreadInitialize(&thread, group, 0, &image, &attr, &args) == 0) {
@@ -165,12 +170,40 @@ static void spu(char *text, size_t size, void *video, void *memory) {
     }
     sysSpuThreadGroupDestroy(group);
     sysSpuImageClose(&image);
-    if (result[2] != 1 || *(volatile uint32_t *)((uint8_t *)video + VIDEO - 4) != 0) {
-        snprintf(text, size, "medidas: el SPU no contesta");
+    if (result[2] != 1 || *(volatile uint32_t *)(sVideo + VIDEO - 4) != 0) {
+        snprintf(sSpu, sizeof(sSpu), "medidas: el SPU no hace lo suyo");
     } else {
-        snprintf(text, size, "medidas: un SPU a video %u MB/s, de memoria %u MB/s, arrancarlo y acabar %u us", mb_s(result[0], VIDEO), mb_s(result[1], VIDEO),
+        snprintf(sSpu, sizeof(sSpu), "medidas: un SPU a video %u MB/s, de memoria %u MB/s, arrancarlo y acabar %u us", mb_s(result[0], VIDEO), mb_s(result[1], VIDEO),
                  (unsigned)((t - result[0] - result[1]) * 1000000u / sysGetTimebaseFrequency()));
     }
+}
+
+static void threads_job(void *arg) {
+    (void)arg;
+    threads();
+    __atomic_store_n(&sThreadsDone, 1, __ATOMIC_RELEASE);
+    sysThreadExit(0);
+}
+
+static void spu_job(void *arg) {
+    (void)arg;
+    spu();
+    __atomic_store_n(&sSpuDone, 1, __ATOMIC_RELEASE);
+    sysThreadExit(0);
+}
+
+/* 0: it has not finished in a second. */
+static int within_a_second(void (*job)(void *), volatile int *done) {
+    sys_ppu_thread_t tid;
+    s64 end = sysGetSystemTime() + 1000000;
+
+    if (sysThreadCreate(&tid, job, NULL, 1001, 0x4000, 0, "bt3_medidas") != 0) {
+        return 0;
+    }
+    while (!__atomic_load_n(done, __ATOMIC_ACQUIRE) && sysGetSystemTime() < end) {
+        sysUsleep(1000);
+    }
+    return __atomic_load_n(done, __ATOMIC_ACQUIRE);
 }
 
 void Port_Bench(void) {
@@ -178,7 +211,7 @@ void Port_Bench(void) {
     uint64_t t, w4, w8, w16, copy, crooked, up, miss, ahead, held, kept, shift;
     char text[1300];
     uint32_t i, x = 5;
-    int n;
+    int n, answered;
 
     if (video == NULL || a == NULL || b == NULL) {
         Port_DiagStage("medidas: sin memoria");
@@ -229,10 +262,18 @@ void Port_Bench(void) {
                      mb_s(w4, VIDEO), mb_s(w8, VIDEO), mb_s(w16, VIDEO), mb_s(copy, MAIN), mb_s(crooked, MAIN), mb_s(up, VIDEO),
                      tenths(miss, MAIN / LINE) / 10, tenths(ahead, MAIN / LINE) / 10, tenths(held, 20000) / 10, tenths(held, 20000) % 10,
                      tenths(kept, 20000) / 10, tenths(kept, 20000) % 10, tenths(shift, 20000) / 10, tenths(shift, 20000) % 10);
-        threads(text + n, sizeof(text) - (size_t)n);
+        answered = within_a_second(threads_job, &sThreadsDone);
+        sTogether = 0; /* (the partner does not go on beside the game) */
+        snprintf(text + n, sizeof(text) - (size_t)n, "%s", answered ? sThreads : "los hilos no contestan");
         Port_DiagStage(text);
-        spu(text, sizeof(text), video, a);
-        Port_DiagStage(text);
+        sVideo = video;
+        sMemory = a;
+        if (!within_a_second(spu_job, &sSpuDone)) {
+            Port_DiagStage("medidas: el SPU no contesta");
+            free(b);
+            return;
+        }
+        Port_DiagStage(sSpu);
     }
     rsxFree(video);
     free(a);
