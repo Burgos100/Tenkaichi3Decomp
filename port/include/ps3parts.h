@@ -5,9 +5,15 @@
 #define PS3PARTS_H
 #include <stdint.h>
 
-enum { PART_VIF, PART_VU, PART_GIF, PART_UPLOAD, PART_HASH, PART_TEXTURE, PART_RSX, PART_WAIT, PART_NONE, PARTS }; /* (NONE: between two lists) */
+enum { PART_VIF, PART_VU, PART_GIF, PART_UPLOAD, PART_HASH, PART_TEXTURE, PART_STATE, PART_CONSTS, PART_VERTS, PART_RSX,
+       PART_WAIT, PART_NONE, PARTS }; /* (RSX: the commands, but for the three before it; NONE: between two lists) */
 extern uint64_t gListPart[PARTS], gListPartAt; /* ps3diag.c */
 extern int gListPartNow;
+/* What there was of it: draws, vertices written for them, words of commands, the GS states worked out; models drawn out of
+   video memory, bytes of them read again to see that they are the same, models put there, models that
+   changed with no file loaded (mesh_get: there should be none), and strips that were not one */
+enum { COUNT_DRAWS, COUNT_VERTS, COUNT_WORDS, COUNT_STATES, COUNT_MESHES, COUNT_SUMMED, COUNT_MADE, COUNT_MOVED, COUNT_STRIPS, COUNTS };
+extern uint32_t gListCount[COUNTS]; /* ps3diag.c */
 extern void Port_DiagList(int skipped); /* the list has ended: its parts go into the totals */
 
 static inline int ListPart(int p) {

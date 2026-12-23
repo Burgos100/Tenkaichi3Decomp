@@ -2,7 +2,7 @@
 OPTION NV_fragment_program2;
 # The outline round a fighter: in_col * in_func.x where the table's red for this pixel's object number is above that of a
 # pixel next to it. PC: port/src/gs/shaders/outline.frag. in_func.y, z: from the alpha to the table's coordinate; w: a
-# pixel. No {constants} here: cgcomp -a leaves them out of the program without a word.
+# pixel across; in_col.w: one down, over that. No {constants} here: cgcomp -a leaves them out of the program without a word.
 #profile fp40
 #program main
 #var float4 in_stq : $vin.TEXCOORD0 : TEX0 : 0 : 1
@@ -20,8 +20,9 @@ MOV R1, fragment.texcoord[0].xyxy;
 MOV R2, R1;
 ADD R1.x, R1.x, fragment.texcoord[2].w;
 ADD R1.z, R1.z, -fragment.texcoord[2].w;
-ADD R2.y, R2.y, fragment.texcoord[2].w;
-ADD R2.w, R2.w, -fragment.texcoord[2].w;
+MOV R4, fragment.texcoord[1];
+MAD R2.y, R4.w, fragment.texcoord[2].w, R2.y;
+MAD R2.w, -R4.w, fragment.texcoord[2].w, R2.w;
 TEX R0, R1.xyxy, texture[0], 2D;
 MOV R3.x, R0.w;
 TEX R0, R1.zwzw, texture[0], 2D;

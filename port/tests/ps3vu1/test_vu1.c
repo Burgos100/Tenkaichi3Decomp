@@ -23,6 +23,7 @@ static uint8_t *w;         /* where the list being written goes on */
 static int disc;           /* write little-endian: a pixel packet of a file */
 static uint64_t hash;
 static int gpu, drawn, kicked;
+static int apart; /* the head of a batch by itself, as in the files (retained()) */
 static uint32_t seed = 1;
 
 static void mix(const uint32_t *v, uint32_t n) {
@@ -77,10 +78,49 @@ void test_gif(const uint8_t *p, uint32_t qwc, int le) {
     kicked += qwc; /* (not the calls: a long packet goes in parts on one of them) */
 #if defined(PORT_PS3)
     if (!le) { printf("GIF data in the host's order\n"); }
+    if (apart) { Gs_Gif(p, qwc, le); } /* (its registers count there) */
 #endif
 }
 
 int GsGpu_Enabled(void) { return gpu; }
+
+#if defined(PORT_PS3)
+/* The triangles of each layer in their order, with the registers and constants they are drawn with: strips one by one
+   and as the retained meshes join them must give the same. */
+static uint64_t tris[5];
+static float room[32768][12];
+static uint32_t roomUsed, meshDraws;
+static int retain;
+unsigned gLeLoads;
+
+static void triangles(int layer, int ctx, const float *v, uint32_t count, const float *consts, uint32_t cwords) {
+    uint64_t of = hash;
+    uint32_t i, reg[4];
+    reg[0] = (uint32_t)gGs.prim; reg[1] = (uint32_t)gGs.tex0[ctx]; reg[2] = (uint32_t)(gGs.tex0[ctx] >> 32); reg[3] = (uint32_t)ctx;
+    for (i = 0; i + 2 < count; i++, v += 12) {
+        if (memcmp(v, v + 12, 48) != 0 && memcmp(v + 12, v + 24, 48) != 0) {
+            hash = tris[layer];
+            mix(reg, 4);
+            mix((const uint32_t *)consts, cwords);
+            mix((const uint32_t *)(i & 1 ? v + 12 : v), 12); /* (the corners' order is the side it shows) */
+            mix((const uint32_t *)(i & 1 ? v : v + 12), 12);
+            mix((const uint32_t *)(v + 24), 12);
+            tris[layer] = hash;
+        }
+    }
+    hash = of;
+}
+float *GsGpu_MeshRoom(uint32_t count, uint32_t *first) {
+    *first = roomUsed;
+    return retain && roomUsed + count <= 32768 ? room[roomUsed] : NULL;
+}
+void GsGpu_MeshKeep(uint32_t count) { roomUsed += count; }
+void GsGpu_MeshReset(void) { roomUsed = 0; }
+void GsGpu_DrawMesh(int layer, int ctx, uint32_t first, uint32_t count, const float *c) {
+    meshDraws++;
+    triangles(layer < 0 ? 4 : layer, ctx, room[first], count, c, layer < 0 ? 16 : 96);
+}
+#endif
 
 static void draw(uint32_t kind, int ctx, const float *vertices, uint32_t words, const float *consts, uint32_t cwords) {
     uint32_t v[2];
@@ -89,6 +129,9 @@ static void draw(uint32_t kind, int ctx, const float *vertices, uint32_t words, 
     mix((const uint32_t *)vertices, words);
     mix((const uint32_t *)consts, cwords);
     drawn++;
+#if defined(PORT_PS3)
+    if (kind != 6) { triangles((int)kind, ctx, vertices, words / 12, consts, kind == 4 ? 16 : 96); }
+#endif
 }
 void GsGpu_DrawVu0(int layer, int ctx, const float *v, uint32_t count, const float *c) { draw((uint32_t)layer, ctx, v, count * 12, c, 96); }
 void GsGpu_DrawVu4(int ctx, const float *v, uint32_t count, const float *c) { draw(4, ctx, v, count * 12, c, 48); }
@@ -260,10 +303,12 @@ static void matrix(float scale, float tx, float ty, float tz, float tw) {
     f32(tx); f32(ty); f32(tz); f32(tw);
 }
 
+static float nudge;
 /* one batch as model (0), stage (4) and ground shadow (6) files have it */
 static void batch(int prog, uint32_t count) {
     uint32_t i, prim = 4 | 1 << 3 | 1 << 4, quads = prog == 0 ? 5 + count * 3 : 3 + count * (prog == 6 ? 4 : 3);
-    W(0x6C008000u | quads << 16);
+    const uint32_t head = apart ? (prog == 0 ? 5 : 3) : quads;
+    W(0x6C008000u | head << 16);
     quad(0x8001, 0x10000000, 0xE, 0);
     quad(0x12345678, 0x20040000 ^ rnd(256), 0x06, 0);
     if (prog == 0) {
@@ -271,9 +316,10 @@ static void batch(int prog, uint32_t count) {
         quad(0x8000 | count, 0x30004000 | prim << 15, 0x412, 0);
     }
     quad(0x8000 | count, 0x30004000 | (prim | (prog == 0 ? 1 << 9 : 0)) << 15, 0x412, 0);
+    if (head != quads) { W(0x6C008000u | head | (quads - head) << 16); }
     for (i = 0; i < count; i++) {
         f32((float)rnd(2000) / 100 - 10); f32((float)rnd(2000) / 100 - 10); f32((float)rnd(1000) / 100); f32(prog == 0 ? (float)rnd(5) / 4 : 1.0f);
-        f32(0.6f); f32(0.0f); f32(0.8f); f32(0);
+        f32(0.6f + nudge); f32(0.0f); f32(0.8f); f32(0);
         if (prog == 6) { f32(0.5f); f32(0.25f); f32(1.0f); f32(0); }
         f32((float)rnd(256) / 256); f32((float)rnd(256) / 256); f32(1.0f); f32(0);
     }
@@ -355,6 +401,38 @@ static int packed_vertex(void) {
 }
 #endif
 
+#if defined(PORT_PS3)
+/* Model and stage lists strip by strip and as meshes, a mesh where the one before was: every other one after a file was
+   loaded, the rest after a list without it. Then a mesh that something writes in while it is drawn. */
+static int retained(void) {
+    uint64_t strips[5];
+    uint32_t i, was;
+
+    apart = 1;
+    for (i = 0; i < 240; i++) {
+        was = i < 200 ? seed : 7;
+        nudge = i < 220 ? 0.0f : 1.0f;
+        for (retain = 0; retain < 2; retain++) {
+            seed = was;
+            memset(tris, 0, sizeof(tris));
+            meshDraws = 0;
+            w = (uint8_t *)(uintptr_t)(ARENA + 0x100000 * retain);
+            game_list(i < 200 && (i & 2) ? 4 : 0, NULL);
+            if (retain == 0) {
+                memcpy(strips, tris, sizeof(strips));
+                gGsFrame += i < 200 && (i & 1) ? 2 : 1;
+                gLeLoads += i < 200 && !(i & 1);
+            }
+        }
+        if ((i < 220 || i > 235) && (memcmp(strips, tris, sizeof(strips)) != 0 || (meshDraws != 0) != (i < 220))) {
+            fprintf(stderr, "retained mesh %u: %u draws, %s\n", i, meshDraws, memcmp(strips, tris, sizeof(strips)) ? "other triangles" : "the same triangles");
+            return 1;
+        }
+    }
+    return 0;
+}
+#endif
+
 static uint8_t *load(const char *path, long *size) {
     FILE *f = fopen(path, "rb");
     uint8_t *p = NULL;
@@ -401,7 +479,7 @@ int main(int argc, char **argv) {
         }
     }
 #if defined(PORT_PS3)
-    return packed_vertex();
+    return packed_vertex() || retained();
 #else
     return 0;
 #endif

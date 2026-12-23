@@ -15,8 +15,11 @@ void Le_Swap(void *p, uint32_t width, uint32_t count) {
 }
 
 /* The id ranges are those of docs/systems/files_and_assets.md. */
+unsigned gLeLoads; /* files so far: port/src/gs/gs_vu1.c keeps models, whose memory the next one may take */
+
 void Port_FileToNative(int id, void *file, int size) {
     int ok = 1;
+    gLeLoads++;
     if (file == NULL || size <= 0) return;
     if (id == 2 || id == 3 || id == 6 || id == 7) ok = Le_ConvertBattle(id, file, (uint32_t)size);
     else if (id >= 8 && id < 0x14A) ok = Le_ConvertFighter(id, file, (uint32_t)size);
