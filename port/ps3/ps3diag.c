@@ -30,6 +30,8 @@
 #define SLOW_LINES 60
 
 extern int Port_Setting(const char *name, int def); /* plat_settings.c */
+extern int gRsx3dHeight;
+extern uint32_t gRsx3dSize[2]; /* gs_rsx3d.c */
 extern unsigned Port_HeapUsedKb(void);              /* ps3memory.c */
 extern void Port_AudioStats(unsigned *late, unsigned *worstUs); /* ps3audio.c */
 extern unsigned gPortVBlanks;     /* plat_stub.c */
@@ -58,6 +60,7 @@ static int sMenu, sBattle = -1, sSplit;
 
 /* The lists' parts (ps3parts.h), of the drawn ones and of the skipped ones, and how many there were. */
 uint64_t gListPart[PARTS], gListPartAt;
+uint32_t gListCount[COUNTS];
 int gListPartNow = PART_NONE;
 static volatile uint64_t sPart[2][PARTS], sLists[2];
 
@@ -130,7 +133,7 @@ static void put_tail(void) {
 
 /* A step's drawing in microseconds and its parts, since the last call. */
 static void put_parts(int skipped, char *text, size_t size) {
-    static const char *const kName[PART_WAIT] = {"VIF", "programas VU", "GIF", "subidas", "resumen", "texturas", "RSX"};
+    static const char *const kName[PART_WAIT] = {"VIF", "programas VU", "GIF", "subidas", "resumen", "texturas", "estado", "constantes", "vertices", "RSX"};
     static uint64_t before[2][PARTS], lists[2];
     uint64_t n = sLists[skipped] - lists[skipped], d = (n != 0 ? n : 1) * sysGetTimebaseFrequency();
     unsigned us[PART_WAIT], all = 0, i, at;
@@ -148,6 +151,22 @@ static void put_parts(int skipped, char *text, size_t size) {
     }
 }
 
+/* What a step that was drawn had, since the last call. */
+static void put_counts(void) {
+    static uint32_t before[COUNTS];
+    static uint64_t lists;
+    uint32_t n[COUNTS], d = (uint32_t)(sLists[0] - lists), i;
+
+    lists += d;
+    for (i = 0; i < COUNTS; i++) {
+        n[i] = (gListCount[i] - before[i]) / (d != 0 && i != COUNT_MADE && i != COUNT_MOVED ? d : 1);
+        before[i] = gListCount[i];
+    }
+    put("  por paso dibujado: %u dibujos, %u vertices nuevos, %u KB de ordenes, %u estados calculados; modelos: %u ya en video, "
+        "%u KB comprobados, %u tiras sueltas; %u puestos en video y %u cambiados sin carga en todo el tramo",
+        n[COUNT_DRAWS], n[COUNT_VERTS], n[COUNT_WORDS] / 256, n[COUNT_STATES], n[COUNT_MESHES], n[COUNT_SUMMED] / 1024, n[COUNT_STRIPS], n[COUNT_MADE], n[COUNT_MOVED]);
+}
+
 static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
     static uint64_t frames, list, held, slept, rest, reads, bytes, us, waited, rsx;
     static unsigned skipped, lateBefore, slowBefore;
@@ -158,23 +177,24 @@ static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
     unsigned worstRead = __atomic_exchange_n(&sWorstReadUs, 0, __ATOMIC_RELAXED);
     unsigned kb = (unsigned)((sReadBytes - bytes) / 1024), ms = (unsigned)((sReadUs - us) / 1000);
     unsigned late = 0, mixUs = 0, slow = sLate, w, g;
-    char drawn[200], skippedOnes[200];
+    char drawn[260], skippedOnes[260];
 
     Port_AudioStats(&late, &mixUs);
     Port_Ps3VideoTimes(&waitNs, &rsxNs);
     w = (unsigned)((waitNs - waited) / d); /* (part of the list's time: the flip is waited for at its end) */
     g = (unsigned)((rsxNs - rsx) / d);
     w = w < l ? w : l;
-    put("tramo de %s, %u s: %u imagenes, %u saltadas, %u de mas de 36 ms; ms por imagen %u.%u = logica %u.%u + espera al dibujo %u.%u + "
+    put("tramo de %s a %ux%u, %u s: %u imagenes, %u saltadas, %u de mas de 36 ms; ms por imagen %u.%u = logica %u.%u + espera al dibujo %u.%u + "
         "espera %u.%u, peor %u.%u; dibujo %u.%u + pantalla %u.%u; chip grafico %u.%u; "
         "sonido: %u atrasos, mezcla peor %u us; lectura: %u KB en %u ms y %u veces, mejor segundo %u KB, vez peor %u us; "
         "espera pasada de largo %u us; memoria libre %u KB, monton C %u KB; ultimo archivo %s",
-        scene, seconds, (unsigned)n, gPortSkipped - skipped, slow - slowBefore, (h + s + r) / 10, (h + s + r) % 10, r / 10, r % 10,
+        scene, gRsx3dSize[0], gRsx3dSize[1], seconds, (unsigned)n, gPortSkipped - skipped, slow - slowBefore, (h + s + r) / 10, (h + s + r) % 10, r / 10, r % 10,
         h / 10, h % 10, s / 10, s % 10, worst / 10, worst % 10, (l - w) / 10, (l - w) % 10, w / 10, w % 10, g / 10, g % 10, late - lateBefore, mixUs, kb, ms, (unsigned)(sReads - reads), bestSecond / 1024, worstRead,
         gPortOversleepUs, free_kb(), Port_HeapUsedKb(), gPortLastFile);
     put_parts(0, drawn, sizeof(drawn));
     put_parts(1, skippedOnes, sizeof(skippedOnes));
     put("  dibujo por paso: dibujados %s; saltados %s", drawn, skippedOnes);
+    put_counts();
     frames += n;
     list = sListNs;
     held = sHeldNs;
@@ -211,7 +231,8 @@ static void put_slow(void) {
 
 static void watch(void *arg) {
     unsigned blank = 0, still = 0, second = 0, best = 0, scenes = 0;
-    unsigned longest = Port_Setting("test_bench", 0) > 0 ? 3600 : STRETCH_S; /* (its fights are compared whole) */
+    int ab = Port_Setting("test_scene_ab", 0); /* the scene at 448 and at 720 lines, a stretch each (gs_rsx3d.c scene_size) */
+    unsigned longest = !ab && Port_Setting("test_bench", 0) > 0 ? 3600 : STRETCH_S; /* (its fights are compared whole) */
     uint64_t bytes = 0;
     char scene[48] = "arranque";
 
@@ -236,6 +257,9 @@ static void watch(void *arg) {
         second++;
         if (sScenes != scenes || second == longest) {
             stretch(scene, second, best);
+            if (ab) {
+                gRsx3dHeight = gRsx3dHeight > 448 ? 448 : 720;
+            }
             best = second = 0;
             scenes = sScenes;
             snprintf(scene, sizeof(scene), sMenu ? "menus" : sSplit ? "combate a pantalla dividida en fase %d" : "combate en fase %d", sBattle);
