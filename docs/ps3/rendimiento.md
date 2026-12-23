@@ -59,9 +59,10 @@ líneas «medidas» de la próxima prueba en la consola dirán los de verdad.
 
 ## Diseño: imagen intermedia para 60 (`fps60`, 0 por defecto)
 
-**Estado.** Hecho y probado fuera del juego: la mezcla (`gs_interp3d.c`, `port/tests/ps3interp`) y el paso de dos imágenes por
-paso a la pantalla (`ps3video.c`, `port/tests/ps3video`). **Falta** engancharlos en `gs_rsx3d.c`: hoy `fps60=1` solo usa los
-cuatro búferes, sin intermedia. Nada de esto ha corrido en una consola.
+**Estado.** Hecho: la mezcla (`gs_interp3d.c`, `port/tests/ps3interp`), el paso de dos imágenes por paso a la pantalla
+(`ps3video.c`, `port/tests/ps3video`) y las órdenes que lo unen (`between` en `gs_rsx3d.c`). Corre en RPCS3 en combates enteros y
+divididos, menús, pausa y K.O. Con `fps60=0` las órdenes del RSX y las imágenes son las mismas que sin ella. **Nada de esto
+ha corrido en una consola.**
 
 **Qué es.** El juego sigue calculando 30 pasos por segundo. Entre las imágenes n-1 y n se enseña otra con los modelos y la
 cámara a medio camino. No se inventa el futuro: hay que tener n antes de enseñar la intermedia.
@@ -74,8 +75,10 @@ encoge el escenario en los giros. Los efectos, que el juego ya transforma él mi
 **Aquí, lo más barato.** No hay lista de dibujos que repetir: están las órdenes del RSX, ya hechas. Mientras se recorre la
 lista se anota dónde cae cada bloque de constantes y de qué malla es. Al acabar:
 1. n se dibuja como hoy, pero en un búfer que espera;
-2. sus órdenes se copian a un búfer aparte, se cambian en la copia las constantes por las mezcladas y el destino, y el RSX
-   las ejecuta con una llamada (`rsxSetCallCommand`). Ni lista, ni estados, ni texturas, ni vértices otra vez;
+2. sus órdenes (menos las de la pantalla, que quedan entre la escena y el HUD) se copian a un búfer aparte, se cambian en la
+   copia las constantes por las mezcladas y el destino, y el RSX las ejecuta con una llamada (`rsxSetCallCommand`). Ni lista,
+   ni estados, ni texturas, ni vértices otra vez. Basta un búfer: el paso siguiente no empieza a dibujar hasta que el RSX
+   ha acabado este;
 3. el RSX enseña la intermedia y, un refresco después, n. Las esperas van en sus órdenes (`gcmSetWaitFlip` antes de cada
    `gcmSetFlip`), no en el PPU, que solo espera a que el paso anterior esté dibujado. `gcmSetFlipImmediate` no sirve: la
    libgcm del sistema lo rechaza (visto en RPCS3, que la ejecuta tal cual).
@@ -86,7 +89,7 @@ cada imagen (programas 94, 104 y la sombra), por la firma del PC. Cada mitad de 
 | Caso | Qué hace |
 |---|---|
 | Corte de cámara | sin intermedia: n sale en su lugar. Se sabe por el cambio de la cámara (más de 300 píxeles) o, sin escenario, por los luchadores |
-| Teletransporte | la pieza que salta más de media pantalla se queda en n: aparece ya en su destino |
+| Teletransporte | la pieza que salta más de media pantalla se queda en n: aparece ya en su destino. Si solo cambia de distancia se ve un paso a tamaño intermedio, como en el PC |
 | Malla que no estaba en n-1 | del escenario, con la cámara; de un luchador, en n |
 | HUD y textos | los de n en las dos: a 30, como hoy |
 | Efectos (polvo, auras, rayos, agua) | primera versión: los de n. **Se verán temblar respecto a lo que rodean** al mover la cámara; la segunda los empareja por piezas, como el PC |
@@ -108,16 +111,28 @@ juntas quedan como hoy. En PS3 da la misma pelea y quita los 33 ms de espera ent
 (`port/tests/ps3fight/late.sh`); en la consola está sin probar. Si dibujo y chip no caben en un refresco, con
 `late_input=0` son 83 ms.
 
-**Coste por paso.**
-- PPU: menos de 1 ms (calculado: 280 KB de órdenes copiadas y unos 1000 bloques de 128 bytes mezclados).
-- Chip: el doble. 13-16 de 33,3 ms con la escena a 448 líneas (6,2-7,8 por imagen, consola). Con `scene_height=720`, cuatro
-  veces los píxeles: solo cabe si una imagen baja de unos 14 ms, y eso está sin medir.
-- Memoria: 2 MB de la principal (quedan 17,5) y dos búferes de pantalla más, 7 MB de vídeo a 720p (quedan 58).
+**Coste por paso.** Los mismos combates en RPCS3 con `fps60` a 0 y a 1; el chip es la suma de las dos imágenes:
 
-**Cuándo se apaga sola.** No hay intermedia en los pasos que duran un refresco (menús) ni, durante cuatro segundos, cuando los pasos
-salen a más de 37 ms de media con ella; así vuelve a los 30 de hoy sea cual sea el motivo. Un paso suelto que llega tarde
-atrasa a los siguientes un refresco: el primero que iría sobrado sale sin intermedia y los adelanta. Falta: tras un paso
-saltado.
+| | PPU, la intermedia | Chip, 448 líneas | Chip, 720 líneas | Órdenes copiadas |
+|---|---|---|---|---|
+| Entera | 0,44-0,48 ms | de 4,2 a 6,6 ms | de 3,5 a 6,4 | 280 KB |
+| Dividida | 0,85-0,88 | de 6,7 a 11,5 | de 5,9 a 11,2 | 500 KB |
+
+- PPU: 2,4 ms en el modelo para una lista de pelea entera (de 7,7 a 10,0), de 33,3. En el hilo de dibujo.
+- Chip: el doble en la consola, calculado: 13-16 ms de 33,3 a 448 líneas (6,2-7,8 por imagen). Con `scene_height=720`,
+  cuatro veces los píxeles: solo cabe si una imagen baja de unos 14 ms, y eso está sin medir. RPCS3 dibuja con la tarjeta del PC.
+- Memoria: ninguna de la principal que quede libre (el sitio de la copia es 1 MB del búfer de órdenes, que ya estaba), 0,5 MB del
+  montón de C y dos búferes de pantalla más, 7 MB de vídeo a 720p (calculado; con `scene_height=720` quedan unos 37).
+
+**Cuándo no la hay.** En los pasos que duran un refresco (menús); en un corte de cámara; tras un paso saltado, un cambio de
+`scene_height`, una pantalla dibujada por programa, un reinicio de las mallas o una captura para un fundido; y durante cuatro
+segundos cuando los pasos salen a más de 37 ms de media con ella: así vuelve a los 30 de hoy sea cual sea el motivo. Un paso suelto
+que llega tarde atrasa a los siguientes un refresco: el primero que iría sobrado sale sin intermedia y los adelanta. En RPCS3
+pasa más de la cuenta cuando sus refrescos no son regulares (vistos a 15 y 47 ms): hasta una de cada cinco.
+
+**Mirarla.** `test_capture_every=N` guarda en cada captura tres imágenes: la del paso anterior, la intermedia y la de este paso. El
+registro cuenta las intermedias y su tiempo de PPU («intermedia»). `port/tests/ps3fight` con `fps60=1` comprueba, orden por orden,
+que en la copia solo cambian constantes y el búfer de destino.
 
 ## Cómo medir
 
