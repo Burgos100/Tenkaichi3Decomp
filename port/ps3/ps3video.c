@@ -25,6 +25,7 @@
 #include "ps3_config.h"
 #include "ps3draw.h"
 #include "ps3video.h"
+#include "ps3parts.h"
 
 /* The RSX sees main memory through the LV2 page tables, and it needs the buffer's pages mapped by
    sys_mmapper with 1 MB pages and ANY access rights. That is what PSL1GHT's own newlib heap uses, but
@@ -54,7 +55,8 @@ static uint32_t sFlips;    /* the flips among its commands */
 static int64_t sRestUs;    /* what the RSX takes for the last part of a step with two pictures */
 static uint64_t sSentAt;   /* when the last step was handed to the RSX, */
 static int64_t sStepUs;    /* and how long one takes of late: with two pictures it must still be two blanks, */
-static uint64_t sAloneTo;  /* or there is none between until then */
+static uint64_t sAloneTo;  /* or there is none between until then: */
+static uint64_t sAloneUs = 2000000; /* twice as long each time, or it would be a jerk every few seconds */
 #define LABEL(i) (*(vu32 *)gcmGetLabelAddress(i))
 #define LABEL_FLIP 1       /* the system's own: not 0 from a flip's command until it is on the screen */
 #define LABEL_DRAWN 64     /* sPicture, once the RSX has drawn it */
@@ -116,7 +118,18 @@ static uint64_t sFlipWaitTb, sOutsideTb, sPresentTb, sPrevPresentEndTb;
 /* The RSX's own time: it notes its clock where a frame's commands begin and where they end, in two pairs of reports
    that take turns. The commands go to it all at once with the flip, so the difference is the drawing alone. */
 static uint64_t sRsxNs;
+static uint32_t sRsxPictures;
 static uint32_t sStampPair;
+/* And, for the console test's log, where each section of them begins, with the pixels drawn until then: in one picture of
+   four, as the PPU reads video memory slowly, and not with fps60, which has the RSX go through the commands twice. */
+#define STAMP_SECTIONS 16
+#define SECTIONS 500
+volatile uint64_t gRsxSecNs[SECS], gRsxSecPixels[SECS];
+volatile uint32_t gRsxSecPictures;
+static uint8_t sSection[2][SECTIONS];
+static uint32_t sSections[2];
+static int sSectionsOn, sMeasured;
+static uint32_t sPicturesSent;
 
 /* The processor timebase: cheap enough to read every frame, and the same clock the PROF counters use. */
 static uint64_t video_timebase(void) {
@@ -126,10 +139,11 @@ static uint64_t video_timebase(void) {
     return ((uint64_t)hi << 32) | lo;
 }
 
-/* Since the start: the wait for flips and the RSX's drawing (ps3diag.c). */
-void Port_Ps3VideoTimes(uint64_t *waitNs, uint64_t *rsxNs) {
+/* Since the start: the wait for flips, the RSX's drawing and the pictures it was for (ps3diag.c). */
+void Port_Ps3VideoTimes(uint64_t *waitNs, uint64_t *rsxNs, uint32_t *pictures) {
     *waitNs = sFlipWaitTb * 10000u / (sysGetTimebaseFrequency() / 100000u);
     *rsxNs = sRsxNs;
+    *pictures = sRsxPictures;
 }
 
 void Port_Ps3VideoCaptureNext(void) {
@@ -462,7 +476,7 @@ static int video_try_mode(uint8_t id, uint32_t width, uint32_t height, int confi
         video_logf("vid: mode %u state=%u after %u ms", (unsigned)id, (unsigned)check.state, i * 10u);
     }
     for (i = 0; i < (sFps60 ? 4u : 2u); i++) {
-        sDisplay[i] = (uint32_t *)rsxMemalign(64, (size_t)pitch * height);
+        sDisplay[i] = (uint32_t *)rsxMemalign(VIDEO_TILE_ALIGN, ((size_t)pitch * height + VIDEO_TILE_ALIGN - 1) & ~(size_t)(VIDEO_TILE_ALIGN - 1));
         if (sDisplay[i] == NULL || rsxAddressToOffset(sDisplay[i], &offset) != 0 ||
             gcmSetDisplayBuffer((uint8_t)i, offset, pitch, width, height) != 0) {
             video_logf("vid: display buffer %u setup failed", i);
@@ -565,6 +579,7 @@ int Port_Ps3VideoInit(void) {
            -1 sentinel in a static has proven unreliable in the console's data layout. */
         sFpsLog = Port_Setting("test_fps_log", 0);
         sFps60 = Port_Setting("fps60", 0) != 0 && Port_Setting("fps_unlock", 0) == 0;
+        sSectionsOn = Port_Setting("test_console_log", 0);
         LABEL(LABEL_DRAWN) = LABEL(LABEL_FLIPPED) = 0;
     }
 
@@ -870,6 +885,32 @@ static uint8_t video_free(uint8_t taken) {
     return i;
 }
 
+/* The times and the pixels of a picture's sections, which the RSX has gone through; it ended at `end`. One whose reports
+   make no sense is left out (RPCS3 writes some late). */
+static void video_sections(uint32_t pair, uint64_t end) {
+    static uint64_t at[SECTIONS + 1];
+    static uint32_t pixels[SECTIONS + 1];
+    uint32_t n = sSections[pair], i;
+
+    for (i = 0; i < n; i++) {
+        const volatile gcmReportData *r = gcmGetReportDataAddress(STAMP_SECTIONS + pair * SECTIONS + i);
+        at[i] = r->timer;
+        pixels[i] = r->value;
+    }
+    at[n] = end;
+    pixels[n] = gcmGetReport(GCM_ZPASS_PIXEL_CNT, pair * 2 + 1);
+    for (i = 0; i < n; i++) {
+        if (at[i + 1] - at[i] > 1000000000u || pixels[i + 1] - pixels[i] > 0x7FFFFFFFu) {
+            return;
+        }
+    }
+    for (i = 0; i < n; i++) {
+        gRsxSecNs[sSection[pair][i]] += at[i + 1] - at[i];
+        gRsxSecPixels[sSection[pair][i]] += pixels[i + 1] - pixels[i];
+    }
+    gRsxSecPictures += n != 0;
+}
+
 /* Waits for the flip queued by the previous present; see the prototype above. */
 void Port_Ps3VideoWaitFlip(void) {
     if (sFlipPending) {
@@ -903,6 +944,8 @@ void Port_Ps3VideoWaitFlip(void) {
             uint32_t done = (sStampPair ^ 1) * 2;
             uint64_t ns = gcmGetTimeStamp(done + 1) - gcmGetTimeStamp(done);
             sRsxNs += ns < 1000000000u ? ns : 0;
+            sRsxPictures++;
+            video_sections(done / 2, gcmGetTimeStamp(done + 1));
         }
         if (!sFps60) {
             gcmResetFlipStatus();
@@ -948,6 +991,51 @@ static void video_stamp(uint32_t index) {
     }
 }
 
+/* A piece of video memory laid out in the RSX's own tiles, which it sees and scans out as if it were not; pitch 0: no more.
+   The RSX must be idle. 0: done; else it goes on as it was. */
+int Port_Ps3VideoTile(int index, uint32_t offset, uint32_t size, uint32_t pitch, int compression, int base, int bank) {
+    static uint32_t bound;
+    int r = 0;
+
+    if (bound & (1u << index)) {
+        gcmUnbindTile((u8)index);
+        bound &= ~(1u << index);
+    }
+    if (pitch != 0) {
+        size = (size + VIDEO_TILE_ALIGN - 1) & ~(VIDEO_TILE_ALIGN - 1);
+        r = gcmGetTiledPitchSize(pitch) != pitch ? -1 : gcmSetTileInfo((u8)index, GCM_LOCATION_RSX, offset, size, pitch, (u8)compression, (u16)base, (u8)bank);
+        if (r == 0 && (r = gcmBindTile((u8)index)) == 0) {
+            bound |= 1u << index;
+        }
+        if (r != 0) {
+            video_logf("vid: tile %d (pitch %u, compression %d) refused: 0x%x", index, (unsigned)pitch, compression, (unsigned)r);
+        }
+    }
+    return r;
+}
+
+int Port_Ps3VideoTileScreens(int on) {
+    int i, r = 0;
+
+    for (i = 0; i < (sFps60 ? 4 : 2); i++) {
+        r |= Port_Ps3VideoTile(i, sDisplayOffset[i], sPitch * sHeight, on ? sPitch : 0, GCM_COMPMODE_DISABLED, 0, 0);
+    }
+    return r;
+}
+
+void Port_Ps3VideoSection(int section) {
+    uint32_t n = sSections[sStampPair];
+
+    if (sMeasured && n < SECTIONS) {
+        if (n == 0) {
+            rsxSetZPixelCountEnable(sContext, 1);
+        }
+        sSection[sStampPair][n] = (uint8_t)section;
+        video_stamp(STAMP_SECTIONS + sStampPair * SECTIONS + n);
+        sSections[sStampPair] = n + 1;
+    }
+}
+
 /* fps60: a flip that waits for the one before to be on the screen, and the RSX with it. */
 static void video_queue_flip(uint8_t buffer) {
     gcmSetWaitFlip(sContext);
@@ -971,7 +1059,8 @@ static int video_flip(uint8_t back) {
         sSentAt = now;
         sStepUs = sSteady ? (sStepUs * 7 + (took < 50000 ? took : 50000)) / 8 : 33367;
         if (sHadBetween && sStepUs > 37000) {
-            sAloneTo = now + 4000000;
+            sAloneUs = now - sAloneTo > 30000000 ? 4000000 : sAloneUs < 256000000 ? sAloneUs * 2 : sAloneUs; /* (it went well for a while) */
+            sAloneTo = now + sAloneUs;
             sStepUs = 33367;
         }
         video_stamp(sStampPair * 2 + 1);
@@ -986,6 +1075,8 @@ static int video_flip(uint8_t back) {
         sFlipPending = 1;
         sStampPair ^= 1;
         video_stamp(sStampPair * 2);
+        sSections[sStampPair] = 0;
+        sMeasured = sSectionsOn && !sFps60 && (sPicturesSent++ & 3) == 0;
         blank[0] = blank[1];
         blank[1] = blank[2];
         blank[2] = gPortVBlanks; /* the game's thread counts them, a little sooner or later: two steps together */
@@ -1005,6 +1096,8 @@ static int video_flip(uint8_t back) {
         sFront = back;
         sStampPair ^= 1;
         video_stamp(sStampPair * 2);
+        sSections[sStampPair] = 0;
+        sMeasured = sSectionsOn && !sFps60 && (sPicturesSent++ & 3) == 0;
     } else {
         /* No flip (and so no vertical blank), but the commands still have to reach the RSX or its queue
            fills and the CPU stalls: submit them without waiting. */

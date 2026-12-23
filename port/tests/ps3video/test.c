@@ -188,6 +188,13 @@ void *rsxMemalign(u32 align, u32 size) { (void)align, (void)size; return sRing +
 s32 gcmAddressToOffset(const void *a, u32 *o) { (void)a; *o = 64; return 0; }
 s32 gcmSetDisplayBuffer(const u8 i, const u32 o, const u32 p, const u32 w, const u32 h) { (void)i, (void)o, (void)p, (void)w, (void)h; return 0; }
 void rsxSetWaitForIdle(gcmContextData *c) { (void)c; }
+u32 gcmGetReport(const u32 type, const u32 i) { (void)type, (void)i; return 0; } /* (these are of the console's log and of rsx_tile, both off) */
+gcmReportData *gcmGetReportDataAddress(const u32 i) { static gcmReportData none; (void)i; return &none; }
+void rsxSetZPixelCountEnable(gcmContextData *c, u32 on) { (void)c, (void)on; }
+u32 gcmGetTiledPitchSize(const u32 size) { return size; }
+s32 gcmSetTileInfo(const u8 i, const u8 l, const u32 o, const u32 s, const u32 p, const u8 c, const u16 b, const u8 k) { (void)i, (void)l, (void)o, (void)s, (void)p, (void)c, (void)b, (void)k; return 0; }
+s32 gcmBindTile(const u8 i) { (void)i; return 0; }
+s32 gcmUnbindTile(const u8 i) { (void)i; return 0; }
 s32 videoConfigure(s32 v, videoConfiguration *c, void *o, s32 b) { (void)v, (void)c, (void)o, (void)b; return 0; }
 s32 videoGetState(s32 v, s32 d, videoState *s) {
     (void)v, (void)d;
@@ -206,12 +213,15 @@ int atexit(void (*f)(void)) { (void)f; return 0; }
 /* ---- the game ---- */
 typedef struct { const char *name; int fps60, blanks, jitter, late; long list, chip; } Case;
 
+static int sTries; /* the times that it began to put pictures between */
+
 static double some(void) { return (double)rand() / RAND_MAX; }
 
 /* steps: of so many blanks, or of either kind by turns (0). list: the PPU's time for one; chip: the RSX's for a picture;
    jitter: how much the first may vary; late: once in so many steps it takes three blanks. */
 static void play(const Case *c, int steps, int warm) {
     static long due;
+    static int had;
     int i, blanks = 2;
     uint32_t off, pitch, w, h;
 
@@ -243,7 +253,11 @@ static void play(const Case *c, int steps, int warm) {
         }
         op(DRAW, sRsxBack, 0, c->chip / 2, 2 * sStep);
         if ((c->blanks != 0 || rand() % 8 != 0) && Port_Ps3VideoBetween(&off)) { /* (a cut: nothing to put between) */
+            sTries += !had;
+            had = 1;
             op(DRAW, sBetween, 0, c->chip, 2 * sStep - 1);
+        } else {
+            had = 0;
         }
         Port_Ps3VideoEndRsx();
     }
@@ -253,7 +267,7 @@ static int sFailed;
 
 static void check(const Case *c, double shown, double lag, int most) {
     double s = (double)sFresh / sBlanks * 59.94, l = (double)sLagSum / sLags / 1000.0;
-    int ok = !sBad && s > shown - 0.6 && l < lag + 1.0 && sLagMost < most * 1000L;
+    int ok = !sBad && s > shown - 0.6 && l < lag + 1.0 && sLagMost < most * 1000L && (c->chip < 18000 || sTries <= 7); /* 4, 8, 16... s in 213 */
     printf("%s  %-52s %5.1f pictures a second, %5.1f between; seen after %5.1f ms, %5.1f at most\n", ok ? "ok    " : "FAILED", c->name, s,
            (double)sBetweens / sBlanks * 59.94, l, sLagMost / 1000.0);
     sFailed |= !ok;
@@ -265,7 +279,7 @@ int main(int argc, char **argv) {
         {{"a fight, fps60=1", 1, 2, 0, 0, 7000, 7000}, 60.0, 46.4, 58},
         {{"a fight, the drawing takes 3 to 10 ms", 1, 2, 7000, 0, 3000, 7000}, 58.5, 46.4, 60},
         {{"a fight, one step in 50 comes three blanks late", 1, 2, 3000, 50, 5000, 7000}, 56.8, 49.6, 110},
-        {{"a fight, a picture takes the chip 14 ms", 1, 2, 2000, 0, 5000, 14000}, 31.0, 60.0, 135}, /* 30, if the flips stop it */
+        {{"a fight, a picture takes the chip 14 ms", 1, 2, 2000, 0, 5000, 14000}, 30.6, 60.0, 135}, /* 30, if the flips stop it */
         {{"a fight, a picture takes the chip 18 ms", 1, 2, 2000, 0, 5000, 18000}, 30.0, 60.0, 135},
         {{"menus, fps60=0", 0, 1, 0, 0, 5000, 5000}, 59.9, 33.3, 34},
         {{"menus, fps60=1", 1, 1, 0, 0, 5000, 5000}, 59.9, 33.3, 34},

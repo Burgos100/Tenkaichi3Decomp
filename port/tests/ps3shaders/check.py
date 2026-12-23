@@ -226,6 +226,10 @@ def check_fp():
         return t
     col = [1.0] * 3 + [v[3] / 128] if mode == 1 else [x / 128 for x in v]
     near("gs.fp (of 255)", [x * 255 for x in run_fp(load("gs.fpo"), tex, [stq, col, func])], [min(max(x, 0), 1) * 255 for x in rgb + [a]], 1e-3)
+    least = [stq[:3] + [0.0], col, list(func[:2]) + [0.0, 0.0]]
+    solid = [stq[:3] + [0.0], col, [0.0, 0.0, 1.0, 0.0]]
+    near("solid.fp, where it stands in for gs.fp", run_fp(load("solid.fpo"), tex, solid), run_fp(load("gs.fpo"), tex, solid), 0)
+    near("short.fp, where it stands in for gs.fp", run_fp(load("short.fpo"), tex, least), run_fp(load("gs.fpo"), tex, least), 0)
 
 
 def check_table():
