@@ -8,7 +8,9 @@
 #include <sys/mutex.h>
 #include <sys/cond.h> /* (needs what mutex.h includes) */
 #include <sys/reent.h>
+#include <sys/systime.h>
 #include <sys/thread.h>
+#include "ps3diag.h"
 #include "ps3draw.h"
 
 static sys_mutex_t sLock;
@@ -16,6 +18,7 @@ static sys_cond_t sChange;
 static volatile int sBusy;
 static void (*sList)(void);
 static uint64_t sSelf; /* the thread's r13 */
+static volatile int sUp;
 
 static uint64_t self(void) {
     uint64_t r13;
@@ -48,7 +51,8 @@ struct _reent *Port_DrawReent(void) {
 
 static void draw_thread(void *arg) {
     (void)arg;
-    __atomic_store_n(&sSelf, self(), __ATOMIC_RELEASE);
+    sSelf = self();
+    __atomic_store_n(&sUp, 1, __ATOMIC_RELEASE);
     for (;;) {
         sysMutexLock(sLock, 0);
         while (!sBusy) {
@@ -77,6 +81,15 @@ int Port_DrawStart(void (*list)(void)) {
         fprintf(stderr, "bt3: no drawing thread (%08x): the game's draws\n", (unsigned)rc);
         return 0;
     }
+    while (!__atomic_load_n(&sUp, __ATOMIC_ACQUIRE)) {
+        sysUsleep(100);
+    }
+    if (sSelf == 0 || sSelf == self()) { /* the C library's locks (ps3sync.c) would not tell them apart either */
+        sSelf = 0;
+        Port_DiagStage("los hilos no se distinguen: dibuja el del juego");
+        return 0;
+    }
+    Port_DiagStage("hilo de dibujo en marcha");
     return 1;
 }
 
