@@ -85,10 +85,10 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | 3.1 | VIF/VU1 en big-endian: desempaquetado e intérprete | `ps3-render` | — | Mismo resultado que un PC con los mismos paquetes | hecha |
 | 3.2 | Shaders `vu0`, `vu4`, `vu6` y `gs` en Cg, compilados con `cgcomp` | `ps3-render` | — | Compilan y caben en los límites del RSX | hecha |
 | 3.3 | Base del backend 3D: destinos, profundidad, caché de texturas y anillo de vértices | `ps3-render` | 3.1, 3.2 | Escenario y luchadores visibles y texturizados | hecha |
-| 3.4 | Mezclas, máscaras, contorno, sombras y transparencias | `ps3-render` | 3.3 | Capturas equivalentes a las del PC en 6 escenas | bloqueada |
-| 3.5 | Posprocesado: profundidad como textura, brillo, desenfoque | `ps3-render` | 3.4 | Igual, en escenas con ataques especiales | bloqueada |
-| 3.6 | HUD, pantalla dividida y panorámica | `ps3-render` | 3.4 | Barra, retratos y textos en su sitio en 4:3 y 16:9 | bloqueada |
-| 3.7 | Rendimiento gráfico: lotes, SPU para vértices y texturas | `ps3-render` | 3.5, 2.3 | 30 imágenes por segundo en pelea 1 contra 1, como el original | bloqueada |
+| 3.4 | Mezclas, máscaras, contorno, sombras y transparencias | `ps3-render` | 3.3 | Capturas equivalentes a las del PC en 6 escenas | hecha: contorno, sombra y transparencias; comparadas con el PC en la pelea de demostración, no en 6 escenas. Solo en RPCS3 |
+| 3.5 | Posprocesado: profundidad como textura, brillo, desenfoque | `ps3-render` | 3.4 | Igual, en escenas con ataques especiales | hecha en RPCS3: niebla, brillo, desenfoque y fundidos. Falta la consola: leer la profundidad como color es lo que más puede fallar allí |
+| 3.6 | HUD, pantalla dividida y panorámica | `ps3-render` | 3.4 | Barra, retratos y textos en su sitio en 4:3 y 16:9 | pendiente: 16:9 visto en pelea y pausa; faltan 4:3 y pantalla dividida |
+| 3.7 | Rendimiento gráfico: lotes, SPU para vértices y texturas | `ps3-render` | 3.5, 2.3 | 30 imágenes por segundo en pelea 1 contra 1, como el original | bloqueada por 2.3; dibujo 15-18 ms por imagen en RPCS3 con todos los efectos |
 | 3.8 | Pelea a 1280x720 (hoy 512x448) y 60 imágenes por segundo estables, meta pedida por el usuario: imágenes intermedias como en PC y la preparación del dibujo en los SPU | `ps3-render` + `ps3-runtime` | 3.4, 6.1 | Medido en la consola: primero 30 estables, luego 720p, luego 60 | bloqueada: faltan los tiempos de la consola |
 
 ### Fase 4 — Sonido y vídeo
