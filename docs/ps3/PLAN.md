@@ -67,7 +67,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | 1.5 | Escenarios: geometría, colisión, rutas y animación (0x171-0x1C0) | `le_stage.c`, `stg*`, `col_*` | `ps3-datos` | 0.2 | `le_check` acepta todos los escenarios | hecha |
 | 1.6 | Conversiones numéricas de 64 bits a float | `ps3softint.c`, `plat_libm.c` | `ps3-runtime` | — | Coinciden bit a bit con el PC en casos límite y al azar | hecha |
 | 1.7 | **Integración:** la pelea carga y avanza | los anteriores | principal | 1.1-1.6 | 600 ticks de pelea en RPCS3 sin cerrarse | hecha (1.300 fotogramas a velocidad completa, casi sin dibujo) |
-| 1.8 | Corregir diferencias de estado con el PC | según el hallazgo | `ps3-datos` | 0.4, 1.7 | Vida, posición y acción iguales en los ticks 1, 60 y 300 | hecha (iguales hasta el tick 1.335); falta explicar el rand de C desde el 527 |
+| 1.8 | Corregir diferencias de estado con el PC | según el hallazgo | `ps3-datos` | 0.4, 1.7 | Vida, posición y acción iguales en los ticks 1, 60 y 300 | hecha: demo de 1.353 ticks y una pelea entera hasta el KO, el resultado y la salida, 0 diferencias (rand incluido) |
 
 ### Fase 2 — Velocidad de la lógica
 
@@ -84,7 +84,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 |---|---|---|---|---|---|
 | 3.1 | VIF/VU1 en big-endian: desempaquetado e intérprete | `ps3-render` | — | Mismo resultado que un PC con los mismos paquetes | hecha |
 | 3.2 | Shaders `vu0`, `vu4`, `vu6` y `gs` en Cg, compilados con `cgcomp` | `ps3-render` | — | Compilan y caben en los límites del RSX | hecha |
-| 3.3 | Base del backend 3D: destinos, profundidad, caché de texturas y anillo de vértices | `ps3-render` | 3.1, 3.2 | Escenario y luchadores visibles y texturizados | en curso |
+| 3.3 | Base del backend 3D: destinos, profundidad, caché de texturas y anillo de vértices | `ps3-render` | 3.1, 3.2 | Escenario y luchadores visibles y texturizados | hecha |
 | 3.4 | Mezclas, máscaras, contorno, sombras y transparencias | `ps3-render` | 3.3 | Capturas equivalentes a las del PC en 6 escenas | bloqueada |
 | 3.5 | Posprocesado: profundidad como textura, brillo, desenfoque | `ps3-render` | 3.4 | Igual, en escenas con ataques especiales | bloqueada |
 | 3.6 | HUD, pantalla dividida y panorámica | `ps3-render` | 3.4 | Barra, retratos y textos en su sitio en 4:3 y 16:9 | bloqueada |
@@ -114,7 +114,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 
 | Id | Tarea | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|
-| 6.1 | Primera prueba en consola (requiere una PS3 con CFW o HEN y que la ejecute el usuario) | principal | 1.7 | Carpeta de juego en USB cargada con webMAN (PKG de respaldo); menús y pelea; tiempos anotados | en curso: preparar la carpeta |
+| 6.1 | Primera prueba en consola (requiere una PS3 con CFW o HEN y que la ejecute el usuario) | principal | 1.7 | Carpeta de juego en USB cargada con webMAN (PKG de respaldo); menús y pelea; tiempos anotados | en curso: carpeta entregada el 2026-12-22, falta la prueba del usuario en su consola |
 | 6.2 | Presupuesto de memoria: 256 MB principales y 256 MB de vídeo | `ps3-runtime` | 3.5 | Sin agotarse en el peor escenario | bloqueada |
 | 6.3 | Instalador: extrae los datos del ISO del usuario y arma el paquete | `ps3-referencia` | 5.5 | De ISO a juego instalado siguiendo la guía | bloqueada |
 | 6.4 | Guía, créditos y licencia; propuesta de cambios a Renzo | principal | 6.3 | Lo decide el usuario | bloqueada |
