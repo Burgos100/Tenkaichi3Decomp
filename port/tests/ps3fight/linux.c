@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
@@ -80,21 +81,26 @@ void Port_Ps3VideoPresent(const uint32_t *p, uint32_t w, uint32_t h) {}
 void Port_TimelineMark(const char *what) {}
 
 /* the RSX: memory and a command buffer (PSL1GHT's gcmContextData, addresses of 32 bits), begun anew for each picture */
+static struct { uint64_t *at; uint32_t size; } sRsxMemory[32];
+void *rsxMemalign(uint32_t align, uint32_t size) { /* at the same addresses in every run: they are in the commands */
+    static int n;
+    static uint8_t *at;
+    if (at == NULL) {
+        at = mmap((void *)0x40000000, 512 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+    }
+    at += -(uintptr_t)at & (align - 1);
+    sRsxMemory[n].size = size;
+    sRsxMemory[n].at = (uint64_t *)at;
+    at += size;
+    return sRsxMemory[n++].at;
+}
 static struct { uint32_t begin, end, current, callback; } sGcm;
 void *Port_Ps3VideoContext(void) {
     if (sGcm.begin == 0) {
-        sGcm.current = sGcm.begin = (uint32_t)(uintptr_t)memalign(128, 4 << 20);
+        sGcm.current = sGcm.begin = (uint32_t)(uintptr_t)rsxMemalign(128, 4 << 20);
         sGcm.end = sGcm.begin + (4 << 20);
     }
     return &sGcm;
-}
-static struct { uint64_t *at; uint32_t size; } sRsxMemory[32];
-void *rsxMemalign(uint32_t align, uint32_t size) {
-    static int n;
-    sRsxMemory[n].size = size;
-    sRsxMemory[n].at = memalign(align, size);
-    memset(sRsxMemory[n].at, 0, size);
-    return sRsxMemory[n++].at;
 }
 int gcmAddressToOffset(const void *p, uint32_t *offset) { *offset = (uint32_t)(uintptr_t)p; return 0; }
 int rsxAddressToOffset(const void *p, uint32_t *offset) { return gcmAddressToOffset(p, offset); }
@@ -159,13 +165,22 @@ int Port_DrawStart(void (*list)(void)) {
     sem_init(&sDone, 0, 0);
     return sLate || pthread_create(&t, NULL, draw_thread, NULL) == 0;
 }
-void Port_DrawPost(void) { sBusy = sPosted = 1; if (!sLate) { sem_post(&sGo); } }
+void Port_DrawPost(void) {
+    Port_DrawWait(); /* (it takes the last one's sDone, too) */
+    sBusy = sPosted = 1;
+    if (!sLate) {
+        sem_post(&sGo);
+    }
+}
 void Port_DrawWait(void) {
     if (sPosted) {
         sPosted = 0;
         if (sLate) {
+            double was;
             sDrawing = 1;
+            __asm__ volatile("mffs %0\n\tmtfsb0 31" : "=f"(was)); /* a thread rounds to nearest, the game does not */
             sList();
+            __asm__ volatile("mtfsf 0xff,%0" : : "f"(was));
             sBusy = sDrawing = 0;
         } else {
             sem_wait(&sDone);

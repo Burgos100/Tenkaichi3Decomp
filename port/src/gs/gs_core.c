@@ -6244,7 +6244,7 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
 #if defined(PORT_PS3)
         {   /* the console's split: the display list (the GS emulation), the game's own blanks, and the rest
                (its menu code and the present). One chain is one presented frame here. */
-            static uint64_t prevStart, sumList, sumSlept, sumRest, minGap = ~0ull, maxGap;
+            static uint64_t prevStart, sumList, sumHeld, sumSlept, sumRest, minGap = ~0ull, maxGap;
             static unsigned count;
             extern int Port_Setting(const char *name, int def);
             static int tried;
@@ -6281,17 +6281,11 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
                 race_walk(tadr, 0);
                 sRaceOut = 1;
             }
-            if (sDrawEvery <= 1 || sLists++ % (unsigned)sDrawEvery == 0) {
-                if (sThreaded) {
-                    Port_DrawPost();
-                } else {
-                    list_run();
-                }
-            }
             gap = prevStart != 0 ? e0 - prevStart : 0;
             prevStart = e0;
             rest = gap > held + slept ? gap - held - slept : 0;
             sumList += list;
+            sumHeld += held;
             sumSlept += slept;
             sumRest += rest;
             {
@@ -6304,15 +6298,22 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
             }
             if (++count == 60) {
                 if (sPerfLog) {
-                    fprintf(stderr, "time: ps3 frame: %.1f ms = list %.1f + sleep %.1f + rest %.1f (last 60, %.1f..%.1f)\n",
-                            (double)(sumList + sumSlept + sumRest) / 60e6, (double)sumList / 60e6,
-                            (double)sumSlept / 60e6, (double)sumRest / 60e6, (double)minGap / 1e6, (double)maxGap / 1e6);
+                    fprintf(stderr, "time: ps3 frame: %.1f ms = list %.1f + sleep %.1f + rest %.1f (last 60, %.1f..%.1f); drawing it %.1f\n",
+                            (double)(sumHeld + sumSlept + sumRest) / 60e6, (double)sumHeld / 60e6, (double)sumSlept / 60e6,
+                            (double)sumRest / 60e6, (double)minGap / 1e6, (double)maxGap / 1e6, (double)sumList / 60e6);
                     fflush(stderr);
                 }
                 count = 0;
-                sumList = sumSlept = sumRest = 0;
+                sumList = sumHeld = sumSlept = sumRest = 0;
                 minGap = ~0ull;
                 maxGap = 0;
+            }
+            if (sDrawEvery <= 1 || sLists++ % (unsigned)sDrawEvery == 0) {
+                if (sThreaded) {
+                    Port_DrawPost();
+                } else {
+                    list_run();
+                }
             }
         }
 #else
