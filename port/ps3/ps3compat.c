@@ -180,7 +180,6 @@ void GsGpu_ListStart(void) {}
 void GsGpu_Native(int effect) { (void)effect; }
 void GsGpu_PagesMoved(uint32_t delta) { (void)delta; }
 int GsGpu_ReadFrame(uint32_t fbp, uint8_t *rgba) { (void)fbp; (void)rgba; return 0; }
-int GsGpu_Snapshot(uint32_t fbp) { (void)fbp; return 0; }
 
 /* ---- frame skipping (frame_skip) ----------------------------------------------------------------------------
  * The decision lives in gs_draw.c on the PC, which this build does not compile (it is also the SDL/window half).

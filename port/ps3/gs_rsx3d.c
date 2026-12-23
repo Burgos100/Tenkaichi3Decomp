@@ -25,7 +25,7 @@
 #define VU_VERTS 65536        /* vertices of the vertex programs, and of the GS, in one frame */
 #define GS_VERTS 32768
 #define Z_LEAD 2.0            /* gs_draw.c GS_Z_LEAD */
-#define CMD_WORDS (900u * 1024u / 4u) /* of commands in one frame: ps3video.c starts its 4 MB over with 1 MB left */
+#define CMD_WORDS (1000u * 1024u / 4u) /* of commands in one frame: ps3video.c starts its 4 MB over with 1 MB left */
 #define TEX_SLOTS 1024        /* a power of two */
 #define TEX_POOL (64u * 1024u * 1024u)
 
@@ -33,6 +33,16 @@ typedef struct { float x, y, z; uint8_t c[4]; float s, t, q; } GsVtx;
 typedef struct { float pos[4], nrm[4], st[4]; } VuVtx; /* as in VU memory */
 
 enum { PROG_GS, PROG_VU0, PROG_VU4, PROG_VU6, PROGS };
+enum { FP_GS, FP_TABLE, FP_EDGE, FPS };
+
+/* What is drawn into: the picture, the PS2's work pages (32 bits a pixel, as wide as high), and two copies of the
+   picture: one whose alpha has the number of the object at every pixel, and the frame a cut fades from. */
+enum { AT_PIC, AT_150, AT_170, AT_1F6, AT_1F8, AT_IDS, AT_SNAP, SURFS };
+static struct { uint16_t fbp, w, h, rows; uint32_t off; int ok; } sSurf[SURFS] = {
+    {0, PIC_W, PIC_H, PIC_ROWS, 0, 1}, {0x150, 256, 256, 256, 0, 0}, {0x170, 128, 128, 128, 0, 0},
+    {0x1F6, 64, 64, 64, 0, 0}, {0x1F8, 64, 64, 64, 0, 0}, {0x1FF, PIC_W, PIC_H, PIC_ROWS, 0, 0},
+    {0x1FF, PIC_W, PIC_H, PIC_ROWS, 0, 0}};
+#define TABLES 32 /* of 256 colours, in one frame */
 
 /* Why something was not drawn. */
 enum { SKIP_PASS, SKIP_WORK, SKIP_ROOM, SKIP_LATER, SKIPS };
@@ -47,6 +57,7 @@ typedef struct State {
     uint32_t date, bit7;           /* TEST.DATE: 1 + DATM; what is written as the alpha's bit 7: 1 + the bit, 0 not known */
     uint32_t sx, sy, sw, sh;
     float func[4];                 /* scene.cgh texfunc */
+    uint32_t at, fp, table;        /* AT_*; FP_*; offset of its second texture, 256 x 1 */
 } State;
 
 /* A texture decoded from GS memory: what it was made of, and where it is in the pool (size 0: a free slot). */
@@ -60,7 +71,12 @@ static gcmContextData *sCtx;
 int gsScale = 1; /* gs_core.c: the picture is as large as the PS2's */
 static int sReady, sOn, sPass, sFresh; /* set up; this frame is ours; the picture is bound; it has to be cleared */
 static uint32_t *sPic, *sDepth;
-static uint32_t sPicOff, sDepthOff, sWhiteOff;
+static uint32_t sPicOff, sDepthOff, sWhiteOff, sTableOff;
+static uint32_t *sTable;
+static uint32_t sTables; /* used in this frame */
+static uint32_t sEdge;   /* the table of the outline that is due, 0: none */
+static int sFog;         /* the byte the depth page's tables are read by: from the depth, or the object's number */
+static uint32_t sAt;     /* the surface that is bound */
 static VuVtx *sVuVerts;
 static GsVtx *sGsVerts;
 static uint32_t sVuOff, sGsOff, sVuUsed, sGsUsed;
@@ -69,7 +85,8 @@ static float sBias;    /* scene.cgh offset.z, in depth steps */
 
 static const void *const kProg[PROGS] = {gs_vpo, vu0_vpo, vu4_vpo, vu6_vpo};
 static void *sProgCode[PROGS];
-static uint32_t sFpOff;
+static const void *const kFp[FPS] = {gs_fpo, table_fpo, edge_fpo};
+static uint32_t sFpOff[FPS];
 
 static int sProg;       /* what the RSX has now; -1: unknown */
 static State sNow;
@@ -101,16 +118,28 @@ static void run_flush(void) {
     }
 }
 
-/* Vertex constants, four at a time: a fighter's second layer has the first one's. */
+static int differ(const float *a, const float *b, uint32_t vectors) {
+    uint64_t d = 0, x, y;
+    uint32_t i;
+
+    for (i = 0; i < vectors * 2; i++) {
+        memcpy(&x, a + i * 2, 8);
+        memcpy(&y, b + i * 2, 8);
+        d |= x ^ y;
+    }
+    return d != 0;
+}
+
+/* Vertex constants, eight at a time: as many as one command takes. */
 static void set_consts(uint32_t base, uint32_t count, const float *v) {
     uint32_t i, n;
 
     for (i = 0; i < count; i += n) {
         uint32_t bits;
 
-        n = count - i < 4 ? count - i : 4;
+        n = count - i < 8 ? count - i : 8;
         bits = ((1u << n) - 1) << (base + i);
-        if ((sConstKnown & bits) != bits || memcmp(sConst[base + i], v + i * 4, n * 16) != 0) {
+        if ((sConstKnown & bits) != bits || differ(sConst[base + i], v + i * 4, n)) {
             memcpy(sConst[base + i], v + i * 4, n * 16);
             sConstKnown |= bits;
             rsxLoadVertexProgramParameterBlock(sCtx, base + i, n, sConst[base + i]);
@@ -175,7 +204,7 @@ static void pass_begin(uint32_t off, uint32_t pitch, uint32_t w, uint32_t h, uin
     rsxSetUserClipPlaneControl(sCtx, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
                                GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
                                GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE);
-    rsxLoadFragmentProgramLocation(sCtx, (const rsxFragmentProgram *)gs_fpo, sFpOff, GCM_LOCATION_RSX);
+    rsxLoadFragmentProgramLocation(sCtx, (const rsxFragmentProgram *)gs_fpo, sFpOff[FP_GS], GCM_LOCATION_RSX);
     rsxInvalidateVertexCache(sCtx);
     rsxInvalidateTextureCache(sCtx, GCM_INVALIDATE_TEXTURE);
     sProg = -1;
@@ -191,6 +220,7 @@ static void pass_picture(void) {
         return;
     }
     sPass = 1;
+    sAt = AT_PIC;
     sCmdStart = sCtx->current;
     pass_begin(sPicOff, PIC_PITCH, PIC_W, PIC_ROWS, PIC_H, GCM_SURFACE_A8R8G8B8, 7.0f / 16.0f);
     if (sFresh) { /* the software drew the frame before */
@@ -205,6 +235,17 @@ static void pass_picture(void) {
         rsxSetStencilMask(sCtx, 1);
         rsxSetClearDepthStencil(sCtx, 0);
         rsxClearSurface(sCtx, GCM_CLEAR_S);
+    }
+}
+
+/* Another surface as the target, once what was drawn into the last one can be read. */
+static void surface(uint32_t at) {
+    pass_picture();
+    if (sAt != at) {
+        run_flush();
+        rsxSetWaitForIdle(sCtx);
+        pass_begin(sSurf[at].off, sSurf[at].w * 4u, sSurf[at].w, sSurf[at].rows, sSurf[at].h, GCM_SURFACE_A8R8G8B8, 7.0f / 16.0f);
+        sAt = at;
     }
 }
 
@@ -265,7 +306,20 @@ static void apply(const State *s) {
     if (!all && memcmp(s, &sNow, sizeof(*s)) == 0) {
         return;
     }
-    if (all || s->tex != sNow.tex || s->texdim != sNow.texdim) {
+    if (all ? s->fp != FP_GS : s->fp != sNow.fp) {
+        rsxLoadFragmentProgramLocation(sCtx, (const rsxFragmentProgram *)kFp[s->fp], sFpOff[s->fp], GCM_LOCATION_RSX);
+    }
+    if (s->fp != FP_GS && (all || s->table != sNow.table || s->tex != sNow.tex)) {
+        gcmTexture t;
+        rsxSetWaitForIdle(sCtx); /* the depth may be the bound target's */
+        sTexNew = 1;
+        Rsx_TextureDesc(&t, s->table, 256, 1, GCM_TEXTURE_FORMAT_A8R8G8B8);
+        rsxLoadTexture(sCtx, 1, &t);
+        rsxTextureControl(sCtx, 1, GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
+        rsxTextureFilter(sCtx, 1, 0, GCM_TEXTURE_NEAREST, GCM_TEXTURE_NEAREST, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+        rsxTextureWrapMode(sCtx, 1, GCM_TEXTURE_CLAMP_TO_EDGE, GCM_TEXTURE_CLAMP_TO_EDGE, GCM_TEXTURE_CLAMP_TO_EDGE, 0, GCM_TEXTURE_ZFUNC_LESS, 0);
+    }
+    if (all || sTexNew || s->tex != sNow.tex || s->texdim != sNow.texdim) {
         gcmTexture t;
         if (sTexNew) {
             rsxInvalidateTextureCache(sCtx, GCM_INVALIDATE_TEXTURE);
@@ -362,6 +416,32 @@ static uint32_t argb(uint32_t c) { /* Gs_Expand's order to the RSX's; the alpha 
     return (c & 0xFF00FF00u) | (c & 0xFF) << 16 | ((c >> 16) & 0xFF);
 }
 
+/* A palette of 256 colours as a row of texels, by the byte the RSX has: of an alpha, 255 for 0x80 (gs.fcg), so an
+   object's number is about half of it. 0: there is no room. */
+static uint32_t table_get(const GsTex0 *t0, int fog) {
+    static uint32_t key[4], last;
+    uint32_t k[4] = {t0->cbp << 8 | t0->cpsm, clut_hash(t0->cbp, t0->cpsm, 256), (uint32_t)fog, sFrames}, i, *px;
+
+    if (last != 0 && memcmp(k, key, sizeof(k)) == 0) {
+        return last;
+    }
+    if (sTables == TABLES) {
+        return 0;
+    }
+    px = sTable + (sHalf * TABLES + sTables) * 256;
+    last = sTableOff + (sHalf * TABLES + sTables) * 1024;
+    sTables++;
+    memcpy(key, k, sizeof(k));
+    for (i = 0; i < 256; i++) {
+        uint32_t id = fog || i == 255 ? i : (i * 128 + 127) / 255, c, a;
+        id = (id & 0xE7) | (id & 8) << 1 | (id & 0x10) >> 1; /* the GS's order of a palette */
+        c = argb(Gs_Expand(Gs_VramRead(t0->cbp, 1, t0->cpsm, id & 15, id >> 4), t0->cpsm));
+        a = c >> 24;
+        px[i] = (c & 0xFFFFFF) | (a >= 0x80 ? 255 : a * 255 / 128) << 24;
+    }
+    return last;
+}
+
 /* The texture of the state in force (gs_draw.c texture_get), decoded if its content was not seen before. */
 static const Tex *tex_get(int ctx) {
     static Tex *last;
@@ -449,83 +529,6 @@ static void alpha_test(const GsTest *te, State *s) {
 #undef BELOW
 }
 
-/* The GS's state for a primitive as the RSX's (gs_draw.c draw_state, pipeline_get). 0: it is not drawn. */
-static int state_get(int ctx, State *s) {
-    static const uint32_t zf[4] = {GCM_NEVER, GCM_ALWAYS, GCM_GEQUAL, GCM_GREATER};
-    const GsFrame *fr = &gGs.framed[ctx];
-    const GsTest *te = &gGs.testd[ctx];
-    const GsScissor *sc = &gGs.scissord[ctx];
-    const GsTex0 *t0 = &gGs.tex0d[ctx];
-    uint32_t zbp = gGs.zbufd[ctx].zbp, m = fr->fbmsk, x1, y1;
-    int tme = gGs.primd.texture;
-
-    /* passes that only mean something in the PS2's memory: a 16-bit view of the picture, the depth page drawn into or
-       read, the top byte of a buffer as an index. The screen effects they belong to get their own (tasks 3.4, 3.5) */
-    if (Gs_PsmBits(fr->psm) == 16 || fr->fbp == zbp ||
-        (tme && ((t0->psm & 0x30) == 0x30 || t0->tbp / 32 == zbp || t0->psm == 0x1B || t0->psm == 0x24 || t0->psm == 0x2C))) {
-        sStatSkip[SKIP_PASS]++;
-        return 0;
-    }
-    sDrawn[fr->fbp] = gGsPageGen[fr->fbp] + 1;
-    if (fr->fbp != (uint32_t)gGsMainFbp ||
-        (tme && (t0->tbp & 31) == 0 && sDrawn[t0->tbp / 32] == gGsPageGen[t0->tbp / 32] + 1)) { /* the shadow's page, the glow's (task 3.4) */
-        sStatSkip[SKIP_WORK]++;
-        return 0;
-    }
-    x1 = sc->x1 < PIC_W ? sc->x1 + 1u : PIC_W;
-    y1 = sc->y1 < PIC_H ? sc->y1 + 1u : PIC_H;
-    if (sc->x0 >= x1 || sc->y0 >= y1) {
-        return 0;
-    }
-    if (sVuUsed + 1024 > VU_VERTS || sGsUsed + 12 > GS_VERTS || (sPass && (uint32_t)(sCtx->current - sCmdStart) > CMD_WORDS)) {
-        sStatSkip[SKIP_ROOM]++; /* the frame before is still being drawn: there is nothing to wait for but it */
-        return 0;
-    }
-    memset(s, 0, sizeof(*s));
-    s->sx = sc->x0;
-    s->sy = sc->y0;
-    s->sw = x1 - sc->x0;
-    s->sh = y1 - sc->y0;
-    s->tex = sWhiteOff;
-    s->texdim = 1u << 16 | 1u;
-    s->texmode = GCM_TEXTURE_CLAMP_TO_EDGE << 8 | GCM_TEXTURE_CLAMP_TO_EDGE << 16;
-    s->func[2] = 1.0f;
-    s->blend = blend_key(gGs.alpha[ctx], gGs.primd.abe);
-    s->blendc = (gGs.alphad[ctx].fix >= 0x80 ? 255u : gGs.alphad[ctx].fix * 255u / 128u) * 0x01010101u;
-    s->zfunc = zf[te->zte ? te->ztst : 1];
-    s->zwrite = !gGs.zbufd[ctx].zmsk;
-    s->mask = ((m & 0xFF) != 0xFF ? GCM_COLOR_MASK_R : 0) | ((m & 0xFF00) != 0xFF00 ? GCM_COLOR_MASK_G : 0) |
-              ((m & 0xFF0000) != 0xFF0000 ? GCM_COLOR_MASK_B : 0) | ((m & 0xFF000000u) != 0xFF000000u ? GCM_COLOR_MASK_A : 0);
-    alpha_test(te, s);
-    s->date = te->date ? 1u + te->datm : 0;
-    s->bit7 = (gGs.fba[ctx] & 1) && (s->mask & GCM_COLOR_MASK_A) ? 2 : 0;
-    if (tme) {
-        const Tex *t = tex_get(ctx);
-        uint32_t cl = (uint32_t)gGs.clamp[ctx] & 15;
-        float k = 255.0f / 128.0f;
-
-        if (t == NULL) {
-            sStatSkip[SKIP_ROOM]++;
-            return 0;
-        }
-        s->tex = sPoolOff + t->at;
-        s->texdim = t->dim;
-        s->texmode = gGs.tex1d[ctx].mmag | (uint32_t)((cl & 3) ? GCM_TEXTURE_CLAMP_TO_EDGE : GCM_TEXTURE_REPEAT) << 8 |
-                     (uint32_t)((cl & 12) ? GCM_TEXTURE_CLAMP_TO_EDGE : GCM_TEXTURE_REPEAT) << 16;
-        /* gs.fcg's table */
-        s->func[0] = t0->tcc && t0->tfx == 0 ? k : 0.0f;
-        s->func[1] = t0->tcc && t0->tfx != 0 ? k : 0.0f;
-        s->func[2] = !t0->tcc || t0->tfx == 2 ? 1.0f : 0.0f;
-        s->func[3] = t0->tfx >= 2 ? 128.0f / 255.0f : 0.0f;
-    }
-    return 1;
-}
-
-static float zmax_of(int ctx) {
-    uint8_t psm = gGs.zbufd[ctx].zpsm;
-    return psm == 0 ? 4294967295.0f : psm == 1 ? 16777215.0f : 65535.0f;
-}
-
 static void gs_vertex(GsVtx *o, float x, float y, float z, const uint8_t *c, float s, float t, float q) {
     o->x = x; o->y = y; o->z = z;
     memcpy(o->c, c, 4);
@@ -572,6 +575,205 @@ static void gs_state(const State *s, float w, float h) {
     }
 }
 
+static State plain_state(uint32_t w, uint32_t h) {
+    State s;
+
+    memset(&s, 0, sizeof(s));
+    s.tex = sWhiteOff;
+    s.texdim = 1u << 16 | 1u;
+    s.texmode = GCM_TEXTURE_CLAMP_TO_EDGE << 8 | GCM_TEXTURE_CLAMP_TO_EDGE << 16;
+    s.zfunc = GCM_ALWAYS;
+    s.afunc = GCM_ALWAYS;
+    s.mask = GCM_COLOR_MASK_R | GCM_COLOR_MASK_G | GCM_COLOR_MASK_B | GCM_COLOR_MASK_A;
+    s.sw = w;
+    s.sh = h;
+    s.func[2] = 1.0f;
+    return s;
+}
+
+/* The picture as it is now into one of its copies. */
+static void picture_copy(uint32_t at) {
+    static const uint8_t one[4] = {0x80, 0x80, 0x80, 0x80};
+    State s = plain_state(PIC_W, PIC_H);
+
+    sSurf[at].ok = sGsUsed + 12 <= GS_VERTS;
+    if (!sSurf[at].ok) {
+        return;
+    }
+    s.at = at;
+    s.tex = sPicOff;
+    s.texdim = PIC_W << 16 | PIC_ROWS;
+    s.func[0] = 1.0f;
+    s.func[2] = 0.0f;
+    surface(at);
+    gs_state(&s, PIC_W, PIC_H);
+    gs_rect(0.0f, 0.0f, PIC_W, PIC_H, 0.0f, one, 0.0f, 0.0f, 1.0f, (float)PIC_H / PIC_ROWS);
+}
+
+/* gs_core.c Gs_StoreImage: the game reads back the frame that is shown, for a fade (stg_b.c ScrXfade_Capture). It
+   stays here and the game is given black. */
+int GsGpu_Snapshot(uint32_t fbp) {
+    (void)fbp; /* there is one picture, the last that was drawn */
+    if (!sOn || sFresh) {
+        return 0;
+    }
+    picture_copy(AT_SNAP);
+    return sSurf[AT_SNAP].ok;
+}
+
+/* The GS's state for a primitive as the RSX's (gs_draw.c draw_state, pipeline_get). 0: it is not drawn. */
+static int state_get(int ctx, State *s) {
+    static const uint32_t zf[4] = {GCM_NEVER, GCM_ALWAYS, GCM_GEQUAL, GCM_GREATER};
+    const GsFrame *fr = &gGs.framed[ctx];
+    const GsTest *te = &gGs.testd[ctx];
+    const GsScissor *sc = &gGs.scissord[ctx];
+    const GsTex0 *t0 = &gGs.tex0d[ctx];
+    uint32_t zbp = gGs.zbufd[ctx].zbp, m = fr->fbmsk, x1, y1, at, from = AT_IDS;
+    int tme = gGs.primd.texture, table, fade;
+    static int sCopied; /* the first of the strips of a copy has made it */
+
+    for (at = fr->fbp == (uint32_t)gGsMainFbp ? AT_PIC : AT_150; at < AT_IDS; at++) {
+        if (at == AT_PIC || (sSurf[at].fbp == fr->fbp && sSurf[at].w == fr->fbw * 64u)) {
+            break;
+        }
+    }
+    if (fr->fbp != zbp) {
+        sDrawn[fr->fbp] = gGsPageGen[fr->fbp] + 1;
+    } else if (tme && Gs_PsmBits(fr->psm) != 16) { /* the depth page's spare byte: a fog out of the depth, or the picture's alpha */
+        sFog = t0->psm == 0x1B;
+        if (!sFog && !sCopied) {
+            picture_copy(AT_IDS);
+            sCopied = 1;
+        }
+    }
+    if (fr->fbp == sSurf[AT_150].fbp && tme && t0->psm == 0x1B && Gs_PsmBits(fr->psm) == 16) { /* the outline's own (below) */
+        sEdge = table_get(t0, 0);
+    }
+    /* passes that only mean something in the PS2's memory: a 16-bit view of the picture, the depth page drawn into or
+       read, the top byte of a buffer as an index. But that byte of the depth page, through a palette, is a table */
+    table = tme && t0->psm == 0x1B && t0->tbp / 32 == zbp && at == AT_PIC;
+    fade = tme && t0->psm == 1 && t0->tbp / 32 == zbp; /* and the frame a cut fades from is uploaded there */
+    if (Gs_PsmBits(fr->psm) == 16 || fr->fbp == zbp ||
+        (tme && !table && !fade && ((t0->psm & 0x30) == 0x30 || t0->tbp / 32 == zbp || t0->psm == 0x1B || t0->psm == 0x24 || t0->psm == 0x2C))) {
+        if (at != AT_PIC && at != AT_IDS) {
+            sSurf[at].ok = 0;
+        }
+        sStatSkip[SKIP_PASS]++;
+        return 0;
+    }
+    sCopied = 0;
+    if (fade) {
+        from = sSurf[AT_SNAP].ok ? AT_SNAP : AT_IDS;
+    } else if (tme && !table && (t0->tbp & 31) == 0 && sDrawn[t0->tbp / 32] == gGsPageGen[t0->tbp / 32] + 1) { /* one of the surfaces */
+        for (from = t0->tbp / 32 == (uint32_t)gGsMainFbp ? AT_PIC : AT_150; from < AT_IDS; from++) {
+            if ((from == AT_PIC || sSurf[from].fbp == t0->tbp / 32) && sSurf[from].w == t0->tbw * 64u) {
+                break;
+            }
+        }
+        if (from == AT_IDS || from == at || !sSurf[from].ok || t0->psm > 1) {
+            at = AT_IDS;
+        }
+    }
+    if (at == AT_IDS) {
+        for (at = AT_150; at < AT_IDS; at++) { /* a work page that missed a pass */
+            sSurf[at].ok &= sSurf[at].fbp != fr->fbp;
+        }
+        sStatSkip[SKIP_WORK]++;
+        return 0;
+    }
+    x1 = sc->x1 < sSurf[at].w ? sc->x1 + 1u : sSurf[at].w;
+    y1 = sc->y1 < sSurf[at].h ? sc->y1 + 1u : sSurf[at].h;
+    if (sc->x0 >= x1 || sc->y0 >= y1) {
+        return 0;
+    }
+    if (sVuUsed + 1024 > VU_VERTS || sGsUsed + 12 > GS_VERTS || (sPass && (uint32_t)(sCtx->current - sCmdStart) > CMD_WORDS)) {
+        sStatSkip[SKIP_ROOM]++; /* the frame before is still being drawn: there is nothing to wait for but it */
+        return 0;
+    }
+    memset(s, 0, sizeof(*s));
+    s->sx = sc->x0;
+    s->sy = sc->y0;
+    s->sw = x1 - sc->x0;
+    s->sh = y1 - sc->y0;
+    s->tex = sWhiteOff;
+    s->texdim = 1u << 16 | 1u;
+    s->texmode = GCM_TEXTURE_CLAMP_TO_EDGE << 8 | GCM_TEXTURE_CLAMP_TO_EDGE << 16;
+    s->func[2] = 1.0f;
+    s->blend = blend_key(gGs.alpha[ctx], gGs.primd.abe);
+    s->blendc = (gGs.alphad[ctx].fix >= 0x80 ? 255u : gGs.alphad[ctx].fix * 255u / 128u) * 0x01010101u;
+    s->zfunc = zf[te->zte ? te->ztst : 1];
+    s->zwrite = !gGs.zbufd[ctx].zmsk;
+    s->mask = ((m & 0xFF) != 0xFF ? GCM_COLOR_MASK_R : 0) | ((m & 0xFF00) != 0xFF00 ? GCM_COLOR_MASK_G : 0) |
+              ((m & 0xFF0000) != 0xFF0000 ? GCM_COLOR_MASK_B : 0) | ((m & 0xFF000000u) != 0xFF000000u ? GCM_COLOR_MASK_A : 0);
+    alpha_test(te, s);
+    s->date = te->date ? 1u + te->datm : 0;
+    s->bit7 = (gGs.fba[ctx] & 1) && (s->mask & GCM_COLOR_MASK_A) ? 2 : 0;
+    s->at = at;
+    if (at != AT_PIC) { /* no depth there, and nothing asks for its alpha's bit 7 */
+        s->zfunc = GCM_ALWAYS;
+        s->zwrite = s->date = s->bit7 = 0;
+        sSurf[at].ok = 1;
+    }
+    if (table) {
+        s->fp = FP_TABLE;
+        s->table = table_get(t0, sFog);
+        s->tex = sFog ? sDepthOff : sSurf[AT_IDS].off;
+        s->texdim = PIC_W << 16 | PIC_ROWS;
+        /* the fog (GfxDepthFog_Draw): 255 - depth / 256, and 0 from 0xFFFF on. The depth's three bytes are alpha, red
+           and green when the buffer is read as a texture */
+        s->func[0] = sFog ? -255.0f / 256.0f : 0.0f;
+        s->func[1] = sFog ? -255.0f : 255.0f / 256.0f;
+        s->func[2] = sFog ? 255.5f / 256.0f : 0.5f / 256.0f;
+        if (s->table == 0 || (!sFog && !sSurf[AT_IDS].ok)) {
+            sStatSkip[SKIP_ROOM]++;
+            return 0;
+        }
+    } else if (sEdge != 0 && at == AT_PIC && !tme && gGs.primd.abe && (uint8_t)gGs.alpha[ctx] == 0x52) {
+        /* the last pass of the outline (ObjOutline_Draw): a dark rectangle by an alpha that those before it made out of
+           the objects' numbers and the 16-bit page; here the program looks for the edges itself */
+        s->fp = FP_EDGE;
+        s->table = sEdge;
+        s->tex = sSurf[AT_IDS].off;
+        s->texdim = PIC_W << 16 | PIC_ROWS;
+        s->func[0] = 128.0f / 255.0f;
+        s->func[1] = 255.0f / 256.0f;
+        s->func[2] = 0.5f / 256.0f;
+        s->func[3] = 1.0f / PIC_W; /* down as well: the copy has as many rows */
+        s->blend = 1u | 3u << 1 | 1u << 4 | 2u << 7; /* the picture less this */
+        s->blendc = 0xFFFFFFFFu;
+        s->mask &= ~GCM_COLOR_MASK_A;
+    } else if (from != AT_IDS) {
+        s->tex = sSurf[from].off;
+        s->texdim = (uint32_t)sSurf[from].w << 16 | sSurf[from].rows;
+    }
+    if (tme && !table) {
+        const Tex *t = from == AT_IDS ? tex_get(ctx) : NULL;
+        uint32_t cl = (uint32_t)gGs.clamp[ctx] & 15;
+        float k = from == AT_IDS ? 255.0f / 128.0f : 1.0f; /* a surface's alpha is as the RSX has it */
+
+        if (t != NULL) {
+            s->tex = sPoolOff + t->at;
+            s->texdim = t->dim;
+        } else if (from == AT_IDS) {
+            sStatSkip[SKIP_ROOM]++;
+            return 0;
+        }
+        s->texmode = gGs.tex1d[ctx].mmag | (uint32_t)((cl & 3) ? GCM_TEXTURE_CLAMP_TO_EDGE : GCM_TEXTURE_REPEAT) << 8 |
+                     (uint32_t)((cl & 12) ? GCM_TEXTURE_CLAMP_TO_EDGE : GCM_TEXTURE_REPEAT) << 16;
+        /* gs.fcg's table */
+        s->func[0] = t0->tcc && t0->tfx == 0 ? k : 0.0f;
+        s->func[1] = t0->tcc && t0->tfx != 0 ? k : 0.0f;
+        s->func[2] = !t0->tcc || t0->tfx == 2 ? 1.0f : 0.0f;
+        s->func[3] = t0->tfx >= 2 ? 128.0f / 255.0f : 0.0f;
+    }
+    return 1;
+}
+
+static float zmax_of(int ctx) {
+    uint8_t psm = gGs.zbufd[ctx].zpsm;
+    return psm == 0 ? 4294967295.0f : psm == 1 ? 16777215.0f : 65535.0f;
+}
+
 /* gs_draw.c put: half a step inside the GS's whole number, and the lead over what a vertex program draws. */
 static float gs_depth(uint32_t v, double zmax) {
     float z = (float)(((double)v + 0.5 + sBias + ((double)v + Z_LEAD < zmax ? Z_LEAD : 0.0)) / zmax);
@@ -598,18 +800,23 @@ void GsGpu_Draw(int type, int ctx, const GsVertex *v) {
         st[i][1] = pr->fst ? (float)v[i].v / 16.0f * ih : v[i].t;
         st[i][2] = pr->fst || v[i].q == 0.0f ? 1.0f : v[i].q;
     }
-    if (s.bit7 == 0 && (s.mask & GCM_COLOR_MASK_A) && (!pr->texture || !t0->tcc) && (n < 2 || (c[0][3] ^ c[1][3]) < 0x80) &&
+    for (i = 0; s.fp != FP_GS && i < n; i++) { /* the pixel's own place in the copy, or in the depth */
+        st[i][0] = v[i].x / PIC_W;
+        st[i][1] = v[i].y / PIC_ROWS;
+        st[i][2] = 1.0f;
+    }
+    if (s.at == AT_PIC && s.bit7 == 0 && (s.mask & GCM_COLOR_MASK_A) && (!pr->texture || !t0->tcc) && (n < 2 || (c[0][3] ^ c[1][3]) < 0x80) &&
         (n < 3 || (c[0][3] ^ c[2][3]) < 0x80)) {
         s.bit7 = 1u + (c[0][3] >> 7);
     }
-    pass_picture();
-    gs_state(&s, PIC_W, PIC_H);
+    surface(s.at);
+    gs_state(&s, sSurf[s.at].w, sSurf[s.at].h);
     if (type == 6) { /* two corners, Q and depth of the second */
         float d[2] = {v[1].x - v[0].x, v[1].y - v[0].y};
         for (i = 0; i < 2; i++) {
             /* pass_picture's sixteenth of a pixel taken back, and a little more than nothing for a coordinate that falls
                between two texels, as they do at 1:1 */
-            float back = d[i] != 0.0f ? (st[1][i] / st[1][2] - st[0][i] / st[1][2]) / d[i] / 16.0f - (s.texmode & 1 ? 0.0f : (i ? ih : iw) / 64.0f) : 0.0f;
+            float back = d[i] != 0.0f && s.fp == FP_GS ? (st[1][i] / st[1][2] - st[0][i] / st[1][2]) / d[i] / 16.0f - (s.texmode & 1 ? 0.0f : (i ? ih : iw) / 64.0f) : 0.0f;
             st[0][i] = st[0][i] / st[1][2] - back;
             st[1][i] = st[1][i] / st[1][2] - back;
         }
@@ -627,18 +834,23 @@ void GsGpu_Draw(int type, int ctx, const GsVertex *v) {
 
 /* A strip of a vertex program. With `flags`, the low half of a position's last word says "no triangle ends here": the
    strip is drawn in pieces. `k`: scene.cgh's constants from `scale` on, k[3] and k[4] with the colour as the program
-   makes it; those of the depth, the picture and the state are filled in here. */
-static void vu_draw(int prog, int ctx, const State *s, const float *v, uint32_t count, int flags, const float *consts, uint32_t nconsts, float k[7][4]) {
+   makes it; those of the depth, the picture and the state are filled in here. `again`: what this returned for the same
+   batch, whose vertices and constants are in place then; 0 for a new one. */
+static uint32_t vu_draw(int prog, int ctx, const State *s, const float *v, uint32_t count, int flags, const float *consts, uint32_t nconsts, float k[7][4],
+                        uint32_t again) {
+    typedef uint32_t Quad __attribute__((vector_size(16), may_alias));
     float zmax = zmax_of(ctx);
-    uint32_t first = sVuUsed, i, from = 0;
+    uint32_t first = again != 0 ? again - 1 : sVuUsed, i, from = 0;
     VuVtx *o = sVuVerts + sHalf * VU_VERTS + first;
 
-    k[0][0] = 2.0f / PIC_W;
-    k[0][1] = -2.0f / PIC_H;
+    float w = sSurf[s->at].w, h = sSurf[s->at].h;
+
+    k[0][0] = 2.0f / w;
+    k[0][1] = -2.0f / h;
     k[0][2] = 1.0f / zmax;
     k[0][3] = 1.0f;
-    k[1][0] = -1.0f - (float)(gGs.xyoffset[ctx] & 0xFFFF) / 16.0f * 2.0f / PIC_W;
-    k[1][1] = 1.0f + (float)((gGs.xyoffset[ctx] >> 32) & 0xFFFF) / 16.0f * 2.0f / PIC_H;
+    k[1][0] = -1.0f - (float)(gGs.xyoffset[ctx] & 0xFFFF) / 16.0f * 2.0f / w;
+    k[1][1] = 1.0f + (float)((gGs.xyoffset[ctx] >> 32) & 0xFFFF) / 16.0f * 2.0f / h;
     k[1][2] = sBias / zmax;
     k[1][3] = 0.0f;
     memcpy(k[2], s->func, 16);
@@ -649,17 +861,27 @@ static void vu_draw(int prog, int ctx, const State *s, const float *v, uint32_t 
             k[4][i] = 0.0f;
         }
     }
-    pass_picture();
+    surface(s->at);
     run_flush();
     set_prog(prog);
     apply(s);
-    set_consts(0, nconsts, consts);
-    set_consts(24, 7, k[0]);
-    memcpy(o, v, count * sizeof(VuVtx));
-    for (i = 0; flags && i < count; i++) { /* where the flag is, the shader has the weight of the first bone */
-        o[i].pos[3] = 1.0f;
+    if (again == 0 || (sConstKnown & 0xFFFFFF) != 0xFFFFFF) {
+        set_consts(0, nconsts, consts);
     }
-    sVuUsed += count;
+    set_consts(24, 7, k[0]);
+    if (again == 0) {
+        if (((uintptr_t)v & 15) == 0) { /* video memory: the widest store there is, it is not cached */
+            for (i = 0; i < count * 3; i++) {
+                ((Quad *)o)[i] = ((const Quad *)v)[i];
+            }
+        } else {
+            memcpy(o, v, count * sizeof(VuVtx));
+        }
+        for (i = 0; flags && i < count; i++) { /* where the flag is, the shader has the weight of the first bone */
+            o[i].pos[3] = 1.0f;
+        }
+        sVuUsed += count;
+    }
     for (i = 2; i <= count; i++) {
         uint32_t flag = 1;
 
@@ -675,6 +897,7 @@ static void vu_draw(int prog, int ctx, const State *s, const float *v, uint32_t 
         }
         from = i - 1;
     }
+    return first + 1;
 }
 
 void GsGpu_DrawVu4(int ctx, const float *vertices, uint32_t count, const float *consts) {
@@ -688,7 +911,7 @@ void GsGpu_DrawVu4(int ctx, const float *vertices, uint32_t count, const float *
     for (i = 0; i < 4; i++) {
         k[4][i] = 1.0f / 128.0f;
     }
-    vu_draw(PROG_VU4, ctx, &s, vertices, count, 0, consts, 4, k);
+    vu_draw(PROG_VU4, ctx, &s, vertices, count, 0, consts, 4, k, 0);
 }
 
 void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, const float *consts) {
@@ -697,10 +920,13 @@ void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, co
         {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 22, 0, 0}, {{0.0f, 0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}, 23, 0, 0},
         {{1.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 1.0f}, 22, 0, 0}, {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 0, 1, 1},
         {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 22, 1, 0}, {{0.0f, 0.5f, 0.5f}, {0.0f, 0.0f, 0.0f}, 23, 0, 0}};
+    static uint32_t before; /* gs_vu1.c hle_program0, 1: the second layer comes right after the first, with its batch */
+    uint32_t again = layer == 1 || layer == 5 ? before : 0;
     float k[7][4] = {{0}};
     State s;
     int i;
 
+    before = 0;
     if (GS_NO_PICTURE || !state_get(ctx, &s)) {
         return;
     }
@@ -711,28 +937,27 @@ void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, co
     }
     memcpy(k[5], kLayer[layer].st, 12);
     memcpy(k[6], kLayer[layer].mode, 12);
-    vu_draw(PROG_VU0, ctx, &s, vertices, count, layer == 4, consts, 24, k);
+    before = vu_draw(PROG_VU0, ctx, &s, vertices, count, layer == 4, consts, 24, k, again);
 }
 
+/* A fighter's shadow on the stage: the page with its silhouette as a texture. */
 void GsGpu_DrawVu6(int ctx, const float *vertices, uint32_t count, const float *consts) {
-    (void)ctx; (void)vertices; (void)count; (void)consts;
-    sStatSkip[SKIP_LATER]++;
-}
-
-static State plain_state(uint32_t w, uint32_t h) {
+    static float v[256][12];
+    float k[7][4] = {{0}};
     State s;
+    uint32_t i;
 
-    memset(&s, 0, sizeof(s));
-    s.tex = sWhiteOff;
-    s.texdim = 1u << 16 | 1u;
-    s.texmode = GCM_TEXTURE_CLAMP_TO_EDGE << 8 | GCM_TEXTURE_CLAMP_TO_EDGE << 16;
-    s.zfunc = GCM_ALWAYS;
-    s.afunc = GCM_ALWAYS;
-    s.mask = GCM_COLOR_MASK_R | GCM_COLOR_MASK_G | GCM_COLOR_MASK_B | GCM_COLOR_MASK_A;
-    s.sw = w;
-    s.sh = h;
-    s.func[2] = 1.0f;
-    return s;
+    if (GS_NO_PICTURE || count > 256 || !state_get(ctx, &s)) {
+        return;
+    }
+    for (i = 0; i < count; i++) { /* position and flag, (normal), colour, (what the program makes) */
+        memcpy(v[i], vertices + i * 16, 16);
+        memcpy(v[i] + 4, vertices + i * 16 + 8, 16);
+    }
+    for (i = 0; i < 4; i++) {
+        k[4][i] = 1.0f / 128.0f;
+    }
+    vu_draw(PROG_VU6, ctx, &s, v[0], count, 1, consts, 17, k, 0);
 }
 
 /* A frame's last list has been walked: the picture, scaled into the display's buffer. */
@@ -741,7 +966,7 @@ static void frame_end(unsigned frame) {
     uint32_t off, pitch, w, h, x, y, rw, rh, *px;
     State s;
 
-    pass_picture();
+    surface(AT_PIC);
     run_flush();
     if ((uint32_t)(sCtx->current - sCmdStart) > sStatCmd) {
         sStatCmd = (uint32_t)(sCtx->current - sCmdStart);
@@ -781,7 +1006,8 @@ static void frame_end(unsigned frame) {
         memset(sStatDraws, 0, sizeof(sStatDraws));
         memset(sStatSkip, 0, sizeof(sStatSkip));
     }
-    sVuUsed = sGsUsed = 0;
+    sVuUsed = sGsUsed = sTables = 0;
+    sEdge = 0;
     sHalf ^= 1;
     sFrames++;
 }
@@ -815,28 +1041,39 @@ static void measure_depth(void) {
 
 int GsGpu_Init(void) {
     uint32_t size, i;
-    void *code, *fp;
-    uint32_t *white;
+    void *code, *fp, *work;
+    uint32_t *white, off;
 
     if (!Port_Setting("rsx3d", 1) || (sCtx = Port_Ps3VideoContext()) == NULL) {
         return 0;
     }
-    rsxFragmentProgramGetUCode((const rsxFragmentProgram *)gs_fpo, &code, &size);
     sPic = rsxMemalign(128, PIC_PITCH * PIC_ROWS);
     sDepth = rsxMemalign(128, PIC_PITCH * PIC_ROWS);
     white = rsxMemalign(128, 128);
-    fp = rsxMemalign(128, size);
+    fp = rsxMemalign(128, FPS * 1024);
+    work = rsxMemalign(128, 2 * PIC_PITCH * PIC_ROWS + (256 * 256 + 128 * 128 + 2 * 64 * 64) * 4);
+    sTable = rsxMemalign(128, 2 * TABLES * 1024);
     sVuVerts = rsxMemalign(128, 2 * VU_VERTS * sizeof(VuVtx));
     sGsVerts = rsxMemalign(128, 2 * GS_VERTS * sizeof(GsVtx));
     sPool = rsxMemalign(128, TEX_POOL);
-    if (sPool == NULL || rsxAddressToOffset(sPool, &sPoolOff) != 0 || sPic == NULL || sDepth == NULL || white == NULL || fp == NULL || sVuVerts == NULL || sGsVerts == NULL ||
+    if (sPool == NULL || rsxAddressToOffset(sPool, &sPoolOff) != 0 || sPic == NULL || sDepth == NULL || white == NULL || fp == NULL || work == NULL || sTable == NULL || sVuVerts == NULL || sGsVerts == NULL ||
         rsxAddressToOffset(sPic, &sPicOff) != 0 || rsxAddressToOffset(sDepth, &sDepthOff) != 0 ||
-        rsxAddressToOffset(white, &sWhiteOff) != 0 || rsxAddressToOffset(fp, &sFpOff) != 0 ||
+        rsxAddressToOffset(white, &sWhiteOff) != 0 || rsxAddressToOffset(fp, &sFpOff[0]) != 0 ||
+        rsxAddressToOffset(work, &off) != 0 || rsxAddressToOffset(sTable, &sTableOff) != 0 ||
         rsxAddressToOffset(sVuVerts, &sVuOff) != 0 || rsxAddressToOffset(sGsVerts, &sGsOff) != 0) {
         fprintf(stderr, "bt3: rsx3d: no video memory; the software draws the fights\n");
         return 0;
     }
-    memcpy(fp, code, size);
+    for (i = 0; i < FPS; i++) {
+        rsxFragmentProgramGetUCode((const rsxFragmentProgram *)kFp[i], &code, &size);
+        sFpOff[i] = sFpOff[0] + i * 1024;
+        memcpy((uint8_t *)fp + i * 1024, code, size);
+    }
+    sSurf[AT_PIC].off = sPicOff;
+    for (i = SURFS - 1; i > AT_PIC; i--) { /* the copies of the picture first */
+        sSurf[i].off = off;
+        off += sSurf[i].w * 4u * sSurf[i].rows;
+    }
     white[0] = 0x80808080u; /* 1.0 as in GS memory: a colour alone is written as it is */
     for (i = 0; i < PROGS; i++) {
         rsxVertexProgramGetUCode((const rsxVertexProgram *)kProg[i], &sProgCode[i], &size);
@@ -873,6 +1110,7 @@ int Gs_Rsx3dNext(void) {
         sFresh = 1;
     } else if (!on && sOn) {
         gGs2d = menus;
+        sSurf[AT_SNAP].ok = 0; /* the software's frames are read back out of the PS2's memory */
     }
     sOn = on;
     return on;

@@ -1,12 +1,12 @@
-# Renderer 3D en el RSX (tarea 3.3)
+# Renderer 3D en el RSX (tareas 3.3 y 3.4)
 
-**Hechos los pasos 1 a 4 de la sección 9** (`port/ps3/gs_rsx3d.c`): escenario, luchadores, efectos y HUD se dibujan en el
-RSX. **[medido]**: visto en RPCS3. **[consola]**: RPCS3 no puede decirlo. La referencia de imagen es el rasterizador por
+**Hechos los pasos 1 a 7 de la sección 9** (`port/ps3/gs_rsx3d.c`): la pelea entera y los menús se dibujan en el RSX. **[medido]**: visto en RPCS3. **[consola]**: RPCS3 no puede decirlo. La referencia de imagen es el rasterizador por
 software, salvo en `TEST.DATE` y `FBA`, que no tiene: allí la barra de ki sale siempre llena y el cielo, más claro.
 
 Comparar: `test_rsx3d_pair=N` dibuja una lista de cada N dos veces, por software y en el RSX, y guarda las dos capturas.
-Volver al software: `rsx3d=0`. **[medido]** una lista de pelea: 13 a 25 ms de PPU en una ejecución; 20 a 71 en
-otras dos, con el PC cargado. Por software, de 2,5 a 4,4 s.
+Volver al software: `rsx3d=0`. **[medido]** una lista de pelea: 14 a 18,6 ms de PPU, 16,4 de media, con el PC libre
+(el doble si otro programa lo carga). Por software, de 2,5 a 4,4 s. El PC dibuja la misma pelea de demostración (`test_demo=1`) en el
+contenedor de `referencia/`: `BT3_DEMO=1 BT3_GS=1 BT3_GS_FROM=<fotograma> BT3_SHOT=<cada cuántos>`.
 
 ## 1. Dónde se engancha
 
@@ -25,13 +25,12 @@ otras dos, con el PC cargado. Por software, de 2,5 a 4,4 s.
 | Imagen | A8R8G8B8 + Z24S8 | 512×448 en 512×512 | 1 MB + 1 MB; sustituye al destino del 2D y su Z16 |
 | Página 0x150 | A8R8G8B8 | 256×256 | Sombra de luchadores (programa 6) y primer paso del brillo |
 | 0x170, 0x1F6, 0x1F8 | A8R8G8B8 | 128², 64², 64² | Cadena del brillo |
-| 0x1FF (marca del port) | A8R8G8B8 | 512×448 | Copia de la imagen para el fundido entre planos |
+| Dos copias de la imagen | A8R8G8B8 | 512×448 | Número de objeto de cada píxel (su alfa); fotograma del que parte un fundido |
 
 - Resolución de PS2 primero: comparable con el software. Subirla es la tarea 3.7.
 - Cada destino guarda `cleared`, `stale` y la generación de su página, como `gsTargets` en `gs_draw.c`: así se sabe si una
   textura que apunta a esa dirección es el destino o datos subidos después.
 - Cambiar de destino cuesta: `rsxSetSurface` más `rsxInvalidateTextureCache` antes de leer lo recién dibujado.
-- La presentación (`present()` en `gs_rsx2d.c`) no cambia.
 
 ## 3. Profundidad
 
@@ -57,7 +56,8 @@ otras dos, con el PC cargado. Por software, de 2,5 a 4,4 s.
   caras, así que el sentido no importa. Con marcas de "no dibujar" (programas 6 y 7) la tira se parte en trozos.
 - Capa 4 (programa 7): el cuarto componente es una marca, no un peso; al copiar se escribe 1,0.
 - Anillo en memoria de vídeo, dos mitades (una por fotograma), reiniciado tras `Port_Ps3VideoWaitFlip`. Son 2 × 3 MB (65 536
-  vértices por fotograma). **[medido]** máximo 48 044 vértices y 708 KB de órdenes (tope: 900 KB).
+  vértices por fotograma). **[medido]** máximo 46 781 vértices y 782 KB de órdenes (tope: 1 000 KB). Las dos capas de un
+  luchador comparten vértices y constantes: copiarlos y compararlos era un tercio del tiempo de la lista.
 - El 2D usa su anillo de 16 384 vértices; las primitivas del GS en pelea van a otro de 32 768 con `gs.vp`.
 
 ## 5. Shaders (hechos en 3.2)
@@ -72,11 +72,13 @@ otras dos, con el PC cargado. Por software, de 2,5 a 4,4 s.
 | `vu6` | 20 | 2 | 32 | 2 |
 | `gs` (vértices) | 7 | 0 | 32 | 3 |
 | `gs` (fragmentos) | 10, una lectura de textura | 3 | 0 | 3 interpoladores |
+| `table` (fragmentos) | 5, dos lecturas | 2 | 0 | 2 interpoladores |
+| `edge` (fragmentos) | 33, diez lecturas | 5 | 0 | 3 interpoladores |
 
 - Constantes 0..23 = primeros 24 cuádruples de la memoria de VU1, tal cual: una llamada a
   `rsxLoadVertexProgramParameterBlock` por tira, solo si cambian. 24..30 = estado del dibujo (`scene.cgh`).
-- **Ninguna constante de fragmentos**: en el RSX viven dentro del código y cambiarlas obliga a reescribirlo por dibujo. La
-  función de textura (TFX/TCC) llega por interpoladores.
+- **Ninguna constante de fragmentos**: en el RSX viven dentro del código. La función de textura (TFX/TCC) llega por
+  interpoladores. Tampoco `{literales}`: `cgcomp -a` los quita sin avisar (el contorno salía al revés); `check.py` lo ve.
 - El color va en TEXCOORD1 con 1,0 = 0x80, porque COLOR satura en 1,0 (mismo motivo que en `menu2d`).
 - Diferencia conocida: el GS interpola el color en pantalla y el RSX con perspectiva. Se ve en triángulos grandes y
   cercanos. El PC hace lo mismo que el RSX; solo se corrige si una captura lo pide.
@@ -116,34 +118,32 @@ El PC descarta los que dependen de la memoria de la PS2 (`draw_state`) y los sus
 
 | Pase | En el RSX |
 |---|---|
-| Tablas de color por profundidad (niebla, tinte) | Leer Z24S8 como A8R8G8B8: el byte alto indexa una textura 256×1. Dos lecturas. **[consola]**, paso 7 |
-| Contorno (marca 0x7F, efecto 1) | Copia de los identificadores del alfa y un programa de bordes |
-| Brillo | Cadena 0x150 → 0x170 → 0x1F6 ↔ 0x1F8 con sprites normales; bordes con `CLAMP_TO_EDGE` |
-| Sombra en el suelo | Página 0x150 como textura en `vu6` |
-| Fundido entre planos | `rsxSetTransferImage` de la imagen a 0x1FF |
-| Fotogramas de vídeo | Subida a textura y un cuadro, como hoy |
+| Tablas por profundidad (niebla, brillo, desenfoque) | `table.fp`: Z24S8 leído como A8R8G8B8 indexa 256×1. **[consola]** |
+| Tablas por número de objeto (tinte, máscara del brillo) | `table.fp` sobre la copia de la imagen |
+| Contorno | `edge.fp`: compara el número con los cuatro vecinos y resta 0x64 a la imagen |
+| Brillo y desenfoque | Cadena 0x150 → 0x170 → 0x1F6 ↔ 0x1F8 con sprites normales; bordes con `CLAMP_TO_EDGE` |
+| Sombra en el suelo | Silueta en 0x150, leída como textura por `vu6` con DATE + FBA |
+| Fundido entre planos | `GsGpu_Snapshot` copia la imagen; el juego recibe negro y su sprite dibuja la copia |
 
+Son del juego, no fallos: el filo recto de explosiones y polvo contra el suelo (el PC lo dibuja igual en el mismo
+fotograma) y los triángulos verdes a un lado, que son el muro del borde del escenario (`EftBound_*`, `eft_g.c`).
 No se portan: paquetes de texturas, luz de borde de los mods, muestreo por bloques, interpolación a más de 60.
 
 ## 9. Orden de construcción
 
-1. **Escenario sin textura**: destino Z24S8, anillo, `vu4`, `GsGpu_Draw` solo para borrados.
-2. **Escenario con textura**: caché compartida, repetición, prueba de alfa.
-3. **Luchadores**: `vu0` capas 0 y 1. Valida huesos y empates de profundidad.
-4. **Primitivas del GS con profundidad y HUD**: `gs.vp`. Hasta aquí, hecho.
-5. **Mezclas** y máscaras que falten; capas 2 a 5 de `vu0`. (3.4)
-6. **Sombra en el suelo**: página 0x150 y `vu6`. (3.4)
-7. **Contorno, tablas por profundidad, brillo y fundido.** (3.4 y 3.5)
+1 a 4. Escenario, luchadores, primitivas del GS con profundidad y HUD (3.3).
+5 a 7. Mezclas y máscaras, sombra en el suelo, contorno, tablas, brillo y fundidos (3.4).
 8. **Rendimiento**: `gcmSetTileInfo` y `gcmBindZcull` para la imagen, `rsxClearSurface` en vez del sprite de borrado,
    geometría fija del escenario en memoria de vídeo por contenido (lo hizo Vita), registros de media precisión. (3.7)
 
 ## 10. Memoria de vídeo (256 MB)
 
-Pantalla 2 × 3,5 MB (720p), imagen y profundidad 2 MB, destinos de trabajo 1,5 MB, anillos 9 MB, texturas 64 MB: unos 84 MB.
+Pantalla 2 × 3,5 MB (720p), imagen y profundidad 2 MB, destinos de trabajo 2,4 MB, anillos 9 MB, texturas 64 MB: unos 84 MB.
 Queda margen para la geometría del escenario y más texturas.
 
 ## 11. Riesgos
 
+- La primera vez que corre un EBOOT nuevo, RPCS3 omite dibujos mientras compila sus shaders: comparar desde la segunda.
 - Cielo blanco intermitente: no ha vuelto en 5 ejecuciones desde que la plantilla se borra en cada fotograma.
 - El orden de bytes al leer Z24S8 como color y el comportamiento de la plantilla pueden diferir entre RPCS3 y la consola.
 - `cgcomp` quita la corrección de perspectiva a un `MUL` que lee un interpolador (sale dividido por w): `check.py` lo busca.
