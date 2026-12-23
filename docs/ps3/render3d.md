@@ -5,13 +5,11 @@ no puede decirlo. La referencia de imagen es el rasterizador por software, salvo
 
 Comparar: `test_rsx3d_pair=N` dibuja una lista de cada N dos veces, por software y en el RSX, y guarda las dos capturas (la
 segunda parte de la imagen que dejó la primera, sin el borrado que va antes de la lista). `rsx3d=0` vuelve al software.
-El PC dibuja la misma demostración (`test_demo=1`) en el contenedor de `referencia/`: `BT3_DEMO=1 BT3_GS=1
-BT3_GS_FROM=<fotograma> BT3_SHOT=<cada cuántos>`.
+El PC dibuja la misma demostración en el contenedor de `referencia/`: `BT3_DEMO=1 BT3_GS=1 BT3_GS_FROM=<fotograma> BT3_SHOT=<cada cuántos>`.
 
 ## 1. Dónde se engancha
 
-- Con `sGpu` a 1, `gs_core.c` envía cada primitiva a `GsGpu_Draw` y `gs_vu1.c` cambia los programas de VU1 por
-  `GsGpu_DrawVu0/4/6`. `gs_draw.c` no se compila en PS3: se portó su lógica de estado, no el archivo.
+- Con `sGpu` a 1, `gs_core.c` envía cada primitiva a `GsGpu_Draw` y `gs_vu1.c` cambia los programas de VU1 por `GsGpu_DrawVu0/4/6`.
 - Pelea y menús van por aquí; al software solo los fotogramas con una imagen subida directa a la pantalla (vídeo de
   fondo) y los 8 siguientes. Se decide al acabar cada fotograma (`Gs_Rsx3dNext`): su borrado llega antes que su lista.
 - Los menús difieren del software en 4 a 7 niveles de media: este promedia dos filas de textura; el RSX filtra como el GS.
@@ -40,8 +38,8 @@ BT3_GS_FROM=<fotograma> BT3_SHOT=<cada cuántos>`.
   Las coordenadas de cada pieza se quedan dentro de su recorte de la hoja (`keep_inside`), como `packed2d` en el PC. El
   fundido copia entonces el búfer de pantalla, no la imagen. `hud_720p=0` lo dibuja en la imagen, como antes;
   `test_rsx3d_pair` también, para poder comparar. Las capturas de una pelea salen a 1280×720.
-- Cada destino guarda `cleared`, `stale` y la generación de su página, como `gsTargets` en `gs_draw.c`: así se sabe si una
-  textura que apunta a esa dirección es el destino o datos subidos después. Cambiar de destino vacía la caché de texturas.
+- Cada destino guarda la generación de su página: así se sabe si una textura que apunta a esa dirección es el destino o datos
+  subidos después. Cambiar de destino vacía la caché de texturas.
 
 ## 3. Profundidad
 
@@ -89,12 +87,10 @@ la lista, si no son los que ya estaban.
 (límite de vértices: 512 / 48, y 468 constantes, de las que usan 32): `vu0` 51 / 4, `vu4` 15 / 2, `vu6` 20 / 2, `gs` 7 / 0.
 De fragmentos: `gs` 10 / 3 con una lectura de textura, `table` 5 / 2 con dos, `edge` 34 / 5 con diez.
 
-- Constantes 0..23 = primeros 24 cuádruples de la memoria de VU1, tal cual: una llamada a
-  `rsxLoadVertexProgramParameterBlock` por tira, solo si cambian. 24..30 = estado del dibujo (`scene.cgh`).
+- Constantes 0..23 = primeros 24 cuádruples de la memoria de VU1, solo si cambian. 24..30 = estado del dibujo (`scene.cgh`).
 - **Ninguna constante de fragmentos**: en el RSX viven dentro del código. La función de textura (TFX/TCC) llega por
   interpoladores. Tampoco `{literales}`: `cgcomp -a` los quita sin avisar (el contorno salía al revés); `check.py` lo ve.
 - El color va en TEXCOORD1 con 1,0 = 0x80, porque COLOR satura en 1,0 (mismo motivo que en `menu2d`).
-- Diferencia conocida: el GS interpola el color en pantalla; el RSX y el PC, con perspectiva (triángulos grandes y cercanos).
 
 ## 6. Texturas
 
@@ -129,16 +125,15 @@ El PC descarta los que dependen de la memoria de la PS2 (`draw_state`) y los sus
 | Luchador pegado a la cámara (`GfxAlphaKey`) | Solo escribe su número, 0xF4 a 0xFE, y el tinte lo colorea. Por encima de 0x80 no cabe: se escribe un byte impar, que ningún otro número usa, y `table_get` lo deshace |
 | Fundido entre planos | `GsGpu_Snapshot` copia la imagen; el juego recibe negro y su sprite dibuja la copia |
 
-Son del juego, no fallos: el filo recto de explosiones y polvo contra el suelo (el PC lo dibuja igual en el mismo
-fotograma) y los triángulos verdes a un lado, que son el muro del borde del escenario (`EftBound_*`, `eft_g.c`).
-No se portan: paquetes de texturas, luz de borde de los mods, muestreo por bloques, interpolación a más de 60.
+Son del juego, no fallos: el filo recto de explosiones y polvo contra el suelo (el PC lo dibuja igual) y los triángulos verdes a
+un lado, que son el muro del borde del escenario (`EftBound_*`, `eft_g.c`).
 
 ## 9. Medir
 
 `test_console_log=1` escribe por tramo de pelea las partes del dibujo y «por paso dibujado»: dibujos, vértices, órdenes,
 estados y modelos. `test_demo=1,test_bench=N`: dos peleas de N pasos, iguales en todas las compilaciones, entera y dividida.
-`test_skip=N` salta pasos a propósito. Instrucciones por función de una lista: `port/tests/ps3spu/draw.sh`.
-Por hacer: `gcmSetTileInfo` y `gcmBindZcull` para la imagen, registros de media precisión.
+`test_skip=N` salta pasos a propósito. Instrucciones por función de una lista: `port/tests/ps3spu/draw.sh`. Por hacer:
+`gcmSetTileInfo` y `gcmBindZcull` para la imagen, registros de media precisión.
 
 ## 10. Memoria de vídeo (256 MB)
 
@@ -147,8 +142,9 @@ Pantalla 2 × 3,5 MB (720p) y su plantilla 8 MB (cabe 1080p), imagen y profundid
 
 ## 11. Riesgos
 
+- **RPCS3 pierde franjas finas** junto a los bordes del escenario, porque junta y reordena dibujos. **[medido]** Con el mismo EBOOT
+  difieren 131 de 361 capturas; con `Disable FIFO Reordering: true` (en una copia de su configuración, `run.ps1 -Config`), ninguna, y son
+  iguales a las de `meshes=0`. Usar esa opción para comparar imágenes. La consola no reordena.
 - La primera vez que corre un EBOOT nuevo, RPCS3 omite dibujos mientras compila sus shaders: comparar desde la segunda.
-- Cielo blanco intermitente: no ha vuelto en 5 ejecuciones desde que la plantilla se borra en cada fotograma.
-- El orden de bytes al leer Z24S8 como color y el comportamiento de la plantilla pueden diferir entre RPCS3 y la consola.
 - `cgcomp` quita la corrección de perspectiva a un `MUL` que lee un interpolador (sale dividido por w): `check.py` lo busca.
 - librsx escribe en la posición vieja al acabarse un fragmento de 32 KB de órdenes: `ps3video.c` usa el búfer en una pieza.

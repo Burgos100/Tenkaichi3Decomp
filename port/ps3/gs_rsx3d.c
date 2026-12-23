@@ -1192,6 +1192,7 @@ void GsGpu_MeshKeep(uint32_t count) {
 
 void GsGpu_MeshReset(void) {
     Port_Ps3VideoFinish(); /* the RSX may still be reading them */
+    rsxInvalidateVertexCache(sCtx); /* and has the last ones in its cache */
     sMeshUsed = 0;
 }
 
