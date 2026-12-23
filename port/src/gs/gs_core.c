@@ -4684,6 +4684,8 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
         int same_key, skiphash;
 
         upload_page_range(dbp, dbw, dpsm, gs.tx, gs.ty, gs.tw, gs.th, &first, &last);
+        last += (dbp & 31) != 0; /* from the middle of a page its blocks go on into the next one: another texture there
+                                    broke a quarter of this one, and sent again it was taken for unchanged */
         gen = fast_pages_gen(first, last - first + 1);
         slot = (dbp * 131u) ^ (dbw * 17u) ^ (dpsm * 7u) ^ (gs.tx * 3u) ^ (gs.ty * 5u) ^
                (gs.tw * 11u) ^ (gs.th * 13u) ^ (gs.tpos * 19u) ^ bytes;
