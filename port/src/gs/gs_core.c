@@ -605,6 +605,41 @@ uint32_t Gs_VramRead(uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x, uint32_
     return vram_rw(bp, bw, psm, x, y, 0, 0);
 }
 
+#if defined(PORT_PS3)
+/* An indexed texture through its palette, 16 rows of a block (256 bytes) at a time. 0: another format. */
+int Gs_DecodeIndexed(uint32_t tbp, uint32_t tbw, uint32_t psm, uint32_t tw, uint32_t th, const uint32_t *palette, uint32_t *out, uint32_t pitch) {
+    uint32_t cw = psm == 0x14 ? 32 : 16, x, y, r, c, w = tw < cw ? tw : cw, h = th < 16 ? th : 16;
+
+    if (psm != 0x13 && psm != 0x14) {
+        return 0;
+    }
+    tbw = (tbw != 0 ? tbw : 1) >> 1;
+    for (y = 0; y < th; y += 16) {
+        for (x = 0; x < tw; x += cw) {
+            uint32_t page = psm == 0x14 ? (y >> 7) * tbw : (y >> 6) * tbw;
+            uint32_t blk = (tbp + (page + (x >> 7)) * 32 + (psm == 0x14 ? kBlock16[(y >> 4) & 7][(x >> 5) & 3] : kBlock32[(y >> 4) & 3][(x >> 4) & 7])) & 0x3FFF;
+            const uint8_t *b = (const uint8_t *)&sVram[blk * 64];
+            uint32_t *d = (uint32_t *)((uint8_t *)out + y * pitch) + x;
+
+            blk_fetch(blk);
+            for (r = 0; r < h; r++, d = (uint32_t *)((uint8_t *)d + pitch)) {
+                if (psm == 0x13) {
+                    for (c = 0; c < w; c++) {
+                        d[c] = palette[b[sCol8[r][c] ^ 3]]; /* (a word's lowest byte is its last here) */
+                    }
+                } else {
+                    for (c = 0; c < w; c++) {
+                        uint32_t at = sCol4[r][c];
+                        d[c] = palette[(b[(at >> 1) ^ 3] >> ((at & 1) * 4)) & 15];
+                    }
+                }
+            }
+        }
+    }
+    return 1;
+}
+#endif
+
 /* A hash of one 8 KB page of GS memory, recomputed only after an upload touched the page. The GPU back end keys
    its texture cache on these, so a texture the game uploads again unchanged (it streams the stage's textures to
    one address many times per frame) is recognised instead of decoded again. */
@@ -5501,8 +5536,16 @@ void Gs_Gif(const uint8_t *p, uint32_t qwc, int le) {
    A command's data may continue in the next run (the command word often sits in the DMA tag, its data behind):
    DIRECT data is passed on as it comes, the data of the other commands is collected first. */
 static void vif(const uint32_t *w, uint32_t count, int le) {
+#if defined(PORT_PS3)
+    /* the same, but in registers while a run is read: the PPU waits some 40 cycles for what it has just stored, and that
+       was several times for each of a step's 20000 codes */
+    static struct { uint32_t direct, pend, need, have; } kept;
+    static uint32_t buf[2048];
+    uint32_t direct = kept.direct, pend = kept.pend, need = kept.need, have = kept.have, codes = 0;
+#else
     static uint32_t direct;                    /* quadwords of GIF data still to come */
     static uint32_t pend, need, have, buf[2048]; /* a command waiting for `need` words of data */
+#endif
     uint32_t i = 0;
 
     while (i < count) {
@@ -5532,6 +5575,15 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
                first was a fifth of all the copying of a frame; the vertex data is copied again by the unpack.) */
             const uint32_t *b = &w[i];
             uint32_t c = (pend >> 24) & 0x7F, pn = (pend >> 16) & 0xFF;
+#if defined(PORT_PS3)
+            if (!GS_NO_PICTURE) { /* this and the next vectors on their way into the cache: the PPU does not read ahead */
+                uint32_t k, n = count - i < need + 128 ? count - i : need + 128;
+
+                for (k = 0; k < n; k += 32) {
+                    __builtin_prefetch(b + k);
+                }
+            }
+#endif
             if (c == 0x20) { GsVu1_SetMask(b[0]); }
             else if (c == 0x30) { GsVu1_SetRow(b); }
             else if (c == 0x31) { GsVu1_SetCol(b); }
@@ -5566,7 +5618,11 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
         cmd = (code >> 24) & 0x7F;
         num = (code >> 16) & 0xFF;
         imm = code & 0xFFFF;
+#if defined(PORT_PS3)
+        codes++;
+#else
         sStat[1]++;
+#endif
         pend = code;
         if (sDumpFrame == (int)sFrame && cmd != 0 && cmd != 0x50) {
             fprintf(stderr, "  vif %02x num %3u imm %04x\n", cmd, num, imm);
@@ -5603,6 +5659,13 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
             break;
         }
     }
+#if defined(PORT_PS3)
+    kept.direct = direct;
+    kept.pend = pend;
+    kept.need = need;
+    kept.have = have;
+    sStat[1] += codes;
+#endif
 }
 
 /* ------------------------------------------------------------------------------------------------ DMA and frames */

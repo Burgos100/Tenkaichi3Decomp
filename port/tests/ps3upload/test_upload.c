@@ -79,6 +79,24 @@ int main(void) {
                 hashes[count++] = h;
             }
             printf("page %x: content %u\n", page, i);
+        } else if (what < 87) { /* a texture through its palette */
+            static uint32_t palette[256], out[256 * 256];
+            uint32_t psm = rnd(2) ? 0x13 : 0x14, bp = 0x1000 + rnd(300), bw = rnd(5), tw = 8u << rnd(6), th = 8u << rnd(6), sum = 0;
+
+            for (i = 0; i < 256; i++) {
+                palette[i] = i * 0x01030507u;
+            }
+#if defined(PORT_PS3)
+            Gs_DecodeIndexed(bp, bw, psm, tw, th, palette, out, tw * 4);
+#else
+            for (i = 0; i < tw * th; i++) {
+                out[i] = palette[Gs_VramRead(bp, bw, psm, i % tw, i / tw)];
+            }
+#endif
+            for (i = 0; i < tw * th; i++) {
+                sum = sum * 31 + out[i];
+            }
+            printf("texture %ux%u: %08x\n", tw, th, sum);
         } else if (what < 97) {
             static const uint8_t formats[6] = {0, 1, 2, 0x13, 0x14, 0x1B};
             uint32_t psm = formats[rnd(6)], bp = 0x1000 + rnd(300), bw = 1u << rnd(3), x = rnd(64), y = rnd(64), sum = 0;

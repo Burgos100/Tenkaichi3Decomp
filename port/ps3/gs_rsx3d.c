@@ -450,7 +450,7 @@ static uint32_t table_get(const GsTex0 *t0, int fog) {
 /* The texture of the state in force (gs_draw.c texture_get), decoded if its content was not seen before. */
 static const Tex *tex_get(int ctx) {
     static Tex *last;
-    static uint16_t find[TEX_SLOTS]; /* a slot to look at first, by hash */
+    static uint16_t find[8 * TEX_SLOTS]; /* a slot to look at first, by hash */
     const GsTex0 *d = &gGs.tex0d[ctx];
     uint64_t t0 = gGs.tex0[ctx] & 0x1FFFFFFFFFFFFFFFull, texa = gGs.texa;
     uint32_t tw = 1u << (d->tw < 10 ? d->tw : 10), th = 1u << (d->th < 10 ? d->th : 10), bits = (uint32_t)Gs_PsmBits(d->psm);
@@ -468,7 +468,7 @@ static const Tex *tex_get(int ctx) {
         last->last = sFrames;
         return last;
     }
-    h = (uint32_t)(((t0 ^ (texa * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)gen << 17)) * 0xD6E8FEB86659FD93ull) >> 40) & (TEX_SLOTS - 1);
+    h = (uint32_t)(((t0 ^ (texa * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)gen << 17)) * 0xD6E8FEB86659FD93ull) >> 40) & (8 * TEX_SLOTS - 1);
     t = &sTex[find[h]];
     if (!TEX_IS(t)) {
         Tex *old = NULL; /* the same texture with other content, which no frame uses any more: its place */
@@ -492,7 +492,7 @@ static const Tex *tex_get(int ctx) {
                 lut[i] = argb(Gs_Expand(bits == 8 ? Gs_VramRead(d->cbp, 1, d->cpsm, n & 15, n >> 4) : Gs_VramRead(d->cbp, 1, d->cpsm, n & 7, n >> 3), d->cpsm));
             }
             px = sPool + t->at;
-            for (y = 0; y < th; y++, px += pitch) {
+            for (y = Gs_DecodeIndexed(d->tbp, d->tbw, d->psm, tw, th, lut, (uint32_t *)px, pitch) ? th : 0; y < th; y++, px += pitch) {
                 for (x = 0; x < tw; x++) {
                     uint32_t c = Gs_VramRead(d->tbp, d->tbw, d->psm, x, y);
                     ((uint32_t *)px)[x] = bits <= 8 ? lut[c] : argb(Gs_Expand(c, d->psm));
