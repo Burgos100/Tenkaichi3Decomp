@@ -66,7 +66,7 @@ uint64_t gListPart[16], gListPartAt; /* (ps3parts.h) */
 int gListPartNow;
 void Port_DiagList(int skipped) {}
 int Port_DiagStage(const char *what) { fprintf(stderr, "stage: %s\n", what); return 1; }
-void Port_DiagRead(uint64_t bytes, uint64_t us) {}
+void Port_DiagRead(uint64_t bytes, uint64_t since, int game) {}
 
 int Port_PadConnected(int port) { return 1; } /* (a fight without its pads is paused) */
 int Port_PadRead(int port, unsigned char *data) { return 0; }
@@ -120,6 +120,9 @@ PortLoad *Port_LoadStart(const char *path) {
     fclose(f);
     return l;
 }
+PortLoad *Port_LoadInto(const char *host, uint32_t base, uint32_t size, void *buf) { return NULL; }
+int Port_LoadDone(const PortLoad *load) { return 1; }
+void Port_LoadNap(void) {}
 void Port_LoadDrop(PortLoad *load) {
     if (load != NULL) {
         free(load->buf);

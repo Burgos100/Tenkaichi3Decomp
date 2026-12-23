@@ -67,7 +67,7 @@ def stub_fail(callsites):
 
 
 def link(extra_args, include_stubs=False):
-    cmd = (["ppu-gcc", "-w", "-Wl,--wrap=main", "-Wl,--wrap=Progress_Main", "-Wl,--wrap=__librt_read_r", "-Wl,--no-warn-mismatch",
+    cmd = (["ppu-gcc", "-w", "-Wl,--wrap=main", "-Wl,--wrap=Progress_Main", "-Wl,--wrap=__librt_read_r", "-Wl,--wrap=__librt_open_r", "-Wl,--no-warn-mismatch",
            "-Wl,--defsym=D_3BE71C=0x3BE71C",
            "-Wl,-Map=" + str(MAP), "-o", str(EXE)] + extra_args +
           [str(obj) for obj in objects(include_stubs)] +
