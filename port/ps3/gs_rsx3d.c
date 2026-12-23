@@ -5,8 +5,8 @@
  * it comes; and the picture is made at the PS2's own size, with every pixel sampled where the GS samples it, so that
  * it can be compared with the software rasteriser's, which stays the reference (bt3_settings.txt: rsx3d=0).
  *
- * Taken: the frames of a fight. A frame is one when the frame before it ran vertex programs outside the menus; the
- * first one is still the software's.
+ * Taken: every frame, of a fight and of the menus, but those with a picture uploaded straight into the display's buffer
+ * (a film behind a menu), which only the software shows.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -90,9 +90,7 @@ static unsigned sStatNew, sStatTexels, sStatEvicted;
 static unsigned sStatDraws[PROGS], sStatSkip[SKIPS], sStatVerts, sStatCmd, sStatFrames;
 
 extern int gGsMainFbp;  /* gs_sony.c: the frame buffer the game shows */
-extern int gPortMenuMode;
 int gRsx3dPair; /* 1: the software draws the coming list; 2: the same list again, on the RSX */
-extern unsigned gVu1Calls;
 extern int Port_Setting(const char *name, int def);
 
 static void run_flush(void) {
@@ -839,7 +837,7 @@ int GsGpu_Init(void) {
         return 0;
     }
     memcpy(fp, code, size);
-    white[0] = 0x80FFFFFFu; /* (the alpha as in GS memory) */
+    white[0] = 0x80808080u; /* 1.0 as in GS memory: a colour alone is written as it is */
     for (i = 0; i < PROGS; i++) {
         rsxVertexProgramGetUCode((const rsxVertexProgram *)kProg[i], &sProgCode[i], &size);
     }
@@ -852,12 +850,13 @@ int GsGpu_Init(void) {
 int Gs_Rsx3dNext(void) {
     static Gs2dBackend ours = {"rsx3d", NULL, NULL, NULL, frame_end, NULL, NULL, NULL, NULL};
     static Gs2dBackend *menus;
-    static unsigned seen;
     static int every = -1; /* test_rsx3d_pair=N: one frame in N is drawn twice and kept, by the software and then here */
-    static unsigned frames;
-    int on = sReady && !gPortMenuMode && gVu1Calls != seen;
+    static unsigned frames, film; /* film: frames left to the software, more than one of a film stays on the screen */
+    int on;
 
-    seen = gVu1Calls;
+    film = gGsFbUploads != 0 ? 8 : film > 0 ? film - 1 : 0;
+    gGsFbUploads = 0;
+    on = sReady && film == 0;
     if (every < 0) {
         every = Port_Setting("test_rsx3d_pair", 0);
     }

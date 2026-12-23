@@ -25,7 +25,6 @@
 #undef __builtin_sqrtf
 #define sqrtf __builtin_sqrtf
 #define fabsf __builtin_fabsf
-unsigned gVu1Calls; /* vertex program runs so far: gs_rsx3d.c tells a 3D frame by it */
 #endif
 
 typedef union Reg {
@@ -714,9 +713,6 @@ static int hle_program6(void) {
 
 /* MSCAL / MSCALF (addr = instruction address) or MSCNT (addr < 0: continue where the last run stopped). */
 void GsVu1_Call(int addr) {
-#if defined(PORT_PS3)
-    gVu1Calls++;
-#endif
     vu.top = vu.tops;
     vu.itop = vu.itops;
     if (vu.dbf) {
