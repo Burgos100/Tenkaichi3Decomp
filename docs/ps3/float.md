@@ -1,9 +1,71 @@
-# Float por hardware en el PPU (tarea 2.2)
+# Float por hardware en el PPU (tareas 2.1 a 2.3)
 
-Estudio, sin aplicar al build. Marcas: **[medido]** comprobado aquí con el código del repositorio; **[leído]** visto en
+Marcas: **[medido]** comprobado aquí con el código del repositorio; **[leído]** visto en
 el código de otro proyecto; **[sin comprobar]** pendiente de una consola.
 
-## Conclusión
+## Qué quedó hecho (tarea 2.3)
+
+`BT3_FLOAT` elige al compilar cómo se calculan y se pasan los floats; el valor por defecto está en `port/ps3/env.sh`.
+Cambia la ABI de todos los objetos, así que se recompila todo.
+
+| `BT3_FLOAT` | Qué es | Frente al PC, bajo qemu **[medido]** |
+|---|---|---|
+| `soft` | el build anterior: mismo código máquina | es la referencia |
+| **`exact`** (por defecto) | FPU del PPU con la resta y la división de la PS2 | iguales bit a bit: demo (1.353 tics), KO (447) y los 81 combates del roster (17.942 estados, frente a `soft`) |
+| `fast` | igual, con la resta del PPU | demo y KO: mismos azar, vida, ki y acciones en cada tic; la posición se aparta 0,12 en la pelea y 1,0 al final de la demo |
+
+**Por qué `exact`:** la rápida solo ahorra 0,1 ms por imagen, y la exacta es la única que puede compararse con el PC.
+
+### Después **[medido en RPCS3, que no predice los tiempos de la consola]**
+
+Demo entera, `test_demo=1,test_pads=1,test_draw_every=60`, tres ejecuciones intercaladas; media de `rest`:
+
+| Build | ms de lógica por imagen | Segundo más caro |
+|---|---|---|
+| `soft` | 10,75, 10,85, 10,88 | 14,8 |
+| `exact` | 1,65, 1,65, 1,68 | 2,1 |
+| `fast` | 1,56, 1,56, 1,54 | 1,9 |
+
+(La tabla «De dónde partimos» da 13,7 a 16,3 ms al software; se midió otro rato, con más cosas en marcha en el PC y antes de
+unir los efectos por RSX. No se aisló la causa: la comparación válida es esta, hecha a la vez.)
+
+Reparto bajo qemu con `exact`: las rutinas de float pasan a ser el 3,5 % del trabajo. `vu0_a.c` 12, `vu0_b.c` 12, `stg_a.c` 10,
+`bobj_a.c` 9, `math3d.c` 7, `gs_core.c` 5. Por función: `Mtx_Mul` 7, `StgFrustum_TestPart` 7, `Quat_ToMtx` 5, `draw_sprite` 5.
+Ya no hay un punto caliente único.
+
+### Cómo funciona
+
+- `port/tools/ps2float.py` sustituye en el IR ya optimizado `fadd`, `fsub`, `fdiv` y las conversiones sin signo de `float`
+  por funciones en línea. Se detiene si queda una operación vectorial o una `a*b+c` fundida.
+- `port/ps3/ps2float.h` da a `vu0_a.c` y `vu0_b.c` la aritmética de la VU0, que solo trunca: es igual en las dos variantes.
+- La división redondea al más cercano solo durante el `fdivs`; `x/0`, `0/0` y el desbordamiento van a la rutina entera,
+  así que ninguna división deja un NaN.
+- El hilo del juego trunca (RN=01, `plat_mem.c`). El dibujo (`Port_GsVif1Chain`) y la libm de la consola vuelven al más
+  cercano. Los demás hilos (sonido, carga, textos) solo ejecutan código del port.
+- `ps3link.py` para el enlace si un objeto quedó en la ABI vieja.
+
+### Pruebas
+
+- `port/tests/ps3float/run.sh exact|fast [millones]`: cada operación contra el modelo del PC, casos límite y al azar.
+  Con 20 millones por operación, 0 errores; en `fast` la suma y la resta se apartan 1 ulp en el 37 % de los casos.
+- `port/tests/ps3fight/run.sh`: una pelea con los objetos del build bajo qemu, para comparar con el PC.
+- RPCS3, las dos variantes: demo completa, KO hasta el resultado y 81 combates del roster, sin cierres ni bucles.
+  Sin `fps_unlock=1`: con él RPCS3 se cae a los pocos combates, también con `soft`: según el código, el anillo de
+  órdenes del RSX solo se reinicia al cambiar de imagen (`ps3video.c`).
+
+### En RPCS3 la pelea no es la del PC
+
+Redondea al más cercano y difiere en el último bit desde antes del tic 0. En la demo, las acciones cambian en el tic 812 y
+la vida en el 862: la pelea acaba de otra forma, con las dos variantes. `soft` da ahí el estado del PC en la demo y
+en el KO: es el que sirve para comparar en RPCS3.
+
+### Sin comprobar
+
+- En una consola: la velocidad, que el PPU obedezca RN, y el coste de cambiar el redondeo en cada división.
+- Denormales y operandos con exponente 255 no se imitan. En la demo por software no aparecieron en 330 millones de
+  operaciones, y ni ella ni el roster cambian; otros modos del juego no se han mirado.
+
+## Conclusión del estudio (tarea 2.2)
 
 Se puede y conviene: los 273 archivos del juego compilan con `+hard-float` sin tocar `src/` **[medido]**. La opción
 recomendada es la de Vita (registros de coma flotante en toda la ABI, redondeo a cero, división aparte) con **dos
@@ -123,7 +185,7 @@ Dos trampas que la prueba destapó, ambas silenciosas:
 | Se da por malo un build bueno por mirar RPCS3 | Conservar el build por software, elegible con una opción |
 | Entero↔float pasa por memoria (1.551 `fcfid`, 881 `fctiwz`): paradas en el PPU | Medir antes de optimizar |
 
-## Orden de pasos (tarea 2.3)
+## Orden de pasos que se propuso
 
 1. Corregir los fallos de abajo y cerrar 1.8 con el build por software: es la referencia.
 2. Añadir la opción a `ps3.py` y `halbuild.sh`; variante exacta; comprobar firmas y que no quede ningún `vmaddfp` ni `fmadds`.

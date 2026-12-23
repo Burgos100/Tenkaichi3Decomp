@@ -43,8 +43,8 @@ LOWER271 = ROOT / "port/tools/lower271"
 def compile_one(f, route="game", extra_cpp=(), hard_float=False, altivec=False, vu0=False):
     """route "game": the game's sources (compat header, port_libm forced in).
        route "port": the port's own sources (no compat header; PORT_PS3 defined; flags of undefined.py's
-       port rules minus SF_FAST_CALLS, which stays off for PS3 v1: all soft float).
-       hard_float: use the PPU's own floating-point unit. Only for code whose outside functions take
+       port rules minus SF_FAST_CALLS, the PC's fast paths).
+       hard_float: use the PPU's own floating-point unit even with BT3_FLOAT=soft. Only for code whose outside functions take
        integers (the renderer: Vertex fields are read from memory, so no float ABI crosses an object).
        altivec: let the file use the PPU's vector unit (the renderer's blend loops).
        vu0: the vector library, whose arithmetic (the VU0's) is in its source: port/ps3/ps2float.h."""
