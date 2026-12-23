@@ -30,6 +30,8 @@
 #define SLOW_LINES 60
 
 extern int Port_Setting(const char *name, int def); /* plat_settings.c */
+extern int gRsx3dHeight;
+extern uint32_t gRsx3dSize[2]; /* gs_rsx3d.c */
 extern unsigned Port_HeapUsedKb(void);              /* ps3memory.c */
 extern void Port_AudioStats(unsigned *late, unsigned *worstUs); /* ps3audio.c */
 extern unsigned gPortVBlanks;     /* plat_stub.c */
@@ -182,11 +184,11 @@ static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
     w = (unsigned)((waitNs - waited) / d); /* (part of the list's time: the flip is waited for at its end) */
     g = (unsigned)((rsxNs - rsx) / d);
     w = w < l ? w : l;
-    put("tramo de %s, %u s: %u imagenes, %u saltadas, %u de mas de 36 ms; ms por imagen %u.%u = logica %u.%u + espera al dibujo %u.%u + "
+    put("tramo de %s a %ux%u, %u s: %u imagenes, %u saltadas, %u de mas de 36 ms; ms por imagen %u.%u = logica %u.%u + espera al dibujo %u.%u + "
         "espera %u.%u, peor %u.%u; dibujo %u.%u + pantalla %u.%u; chip grafico %u.%u; "
         "sonido: %u atrasos, mezcla peor %u us; lectura: %u KB en %u ms y %u veces, mejor segundo %u KB, vez peor %u us; "
         "espera pasada de largo %u us; memoria libre %u KB, monton C %u KB; ultimo archivo %s",
-        scene, seconds, (unsigned)n, gPortSkipped - skipped, slow - slowBefore, (h + s + r) / 10, (h + s + r) % 10, r / 10, r % 10,
+        scene, gRsx3dSize[0], gRsx3dSize[1], seconds, (unsigned)n, gPortSkipped - skipped, slow - slowBefore, (h + s + r) / 10, (h + s + r) % 10, r / 10, r % 10,
         h / 10, h % 10, s / 10, s % 10, worst / 10, worst % 10, (l - w) / 10, (l - w) % 10, w / 10, w % 10, g / 10, g % 10, late - lateBefore, mixUs, kb, ms, (unsigned)(sReads - reads), bestSecond / 1024, worstRead,
         gPortOversleepUs, free_kb(), Port_HeapUsedKb(), gPortLastFile);
     put_parts(0, drawn, sizeof(drawn));
@@ -230,6 +232,7 @@ static void put_slow(void) {
 static void watch(void *arg) {
     unsigned blank = 0, still = 0, second = 0, best = 0, scenes = 0;
     unsigned longest = Port_Setting("test_bench", 0) > 0 ? 3600 : STRETCH_S; /* (its fights are compared whole) */
+    int ab = Port_Setting("test_scene_ab", 0); /* the scene at 448 and at 720 lines, a stretch each (gs_rsx3d.c scene_size) */
     uint64_t bytes = 0;
     char scene[48] = "arranque";
 
@@ -254,6 +257,9 @@ static void watch(void *arg) {
         second++;
         if (sScenes != scenes || second == longest) {
             stretch(scene, second, best);
+            if (ab) {
+                gRsx3dHeight = gRsx3dHeight > 448 ? 448 : 720;
+            }
             best = second = 0;
             scenes = sScenes;
             snprintf(scene, sizeof(scene), sMenu ? "menus" : sSplit ? "combate a pantalla dividida en fase %d" : "combate en fase %d", sBattle);
