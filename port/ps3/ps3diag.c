@@ -22,6 +22,7 @@
 #include <ppu-lv2.h>
 #include "ps3_config.h"
 #include "ps3diag.h"
+#include "ps3panel.h"
 #include "ps3parts.h"
 
 #define STALL_S 8
@@ -205,7 +206,15 @@ static const char *options(int on, char *text, size_t size) {
     return text;
 }
 
-static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
+/* What a stretch is drawn with, noted as it begins: by its end the panel has changed it. */
+static void note(char *text, size_t size) {
+    char on[80];
+
+    snprintf(text, size, "%s; escena a %d lineas; 60 fps %s; efectos quitados %d", options(gRsxOptions, on, sizeof(on)), gRsx3dHeight,
+             gPanelFps60 ? "si" : "no", gPanelFxOff);
+}
+
+static void stretch(const char *scene, const char *with, unsigned seconds, unsigned bestSecond) {
     static uint64_t frames, list, held, slept, rest, reads, bytes, us, waited, rsx;
     static unsigned skipped, lateBefore, slowBefore, picturesBefore;
     uint64_t n = sFrames - frames, d = n != 0 ? n * 100000u : ~0ull;
@@ -216,7 +225,7 @@ static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
     unsigned worstRead = __atomic_exchange_n(&sWorstReadUs, 0, __ATOMIC_RELAXED);
     unsigned kb = (unsigned)((sReadBytes - bytes) / 1024), ms = (unsigned)((sReadUs - us) / 1000);
     unsigned late = 0, mixUs = 0, slow = sLate, w, g;
-    char drawn[260], skippedOnes[260], on[80], no[80];
+    char drawn[260], skippedOnes[260], no[80];
 
     Port_AudioStats(&late, &mixUs);
     Port_Ps3VideoTimes(&waitNs, &rsxNs, &pictures);
@@ -235,7 +244,7 @@ static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
     put("  dibujo por paso: dibujados %s; saltados %s", drawn, skippedOnes);
     put_counts();
     put_sections();
-    put("  opciones del chip: %s; rechazadas por el sistema: %s", options(gRsxOptions, on, sizeof(on)), options(gRsxRefused, no, sizeof(no)));
+    put("  opciones del chip: %s; rechazadas por el sistema: %s", with, options(gRsxRefused, no, sizeof(no)));
     frames += n;
     list = sListNs;
     held = sHeldNs;
@@ -280,9 +289,11 @@ static void watch(void *arg) {
     int ab = Port_Setting("test_scene_ab", 0); /* the scene at 448 and at 720 lines, a stretch each (gs_rsx3d.c scene_size) */
     unsigned longest = !ab && Port_Setting("test_bench", 0) > 0 ? 3600 : turns ? 10 : STRETCH_S; /* (its fights are compared whole) */
     uint64_t bytes = 0;
-    char scene[48] = "arranque";
+    char scene[48] = "arranque", with[160];
 
     (void)arg;
+    sysUsleep(1000000);
+    note(with, sizeof(with));
     for (;;) {
         sysUsleep(1000000);
         put_slow();
@@ -302,7 +313,7 @@ static void watch(void *arg) {
         }
         second++;
         if (sScenes != scenes || second == longest) {
-            stretch(scene, second, best);
+            stretch(scene, with, second, best);
             if (ab) {
                 gRsx3dHeight = gRsx3dHeight > 448 ? 448 : 720;
             }
@@ -311,6 +322,7 @@ static void watch(void *arg) {
                 turn = kTurns[turns > 1][turn + 1] < 0 ? 0 : turn + 1;
                 gRsxOptions ^= was ^ kTurns[turns > 1][turn];
             }
+            note(with, sizeof(with));
             best = second = 0;
             scenes = sScenes;
             snprintf(scene, sizeof(scene), sMenu ? "menus" : sSplit ? "combate a pantalla dividida en fase %d" : "combate en fase %d", sBattle);
@@ -409,6 +421,11 @@ void Port_DiagBlank(void) {
         put("escena: %s, combate en fase %d; memoria libre %u KB, monton C %u KB, ultimo archivo %s", m ? "menus" : "juego", b, free_kb(),
             Port_HeapUsedKb(), gPortLastFile);
     }
+}
+
+void Port_DiagPanel(const char *setting, int on) {
+    put("panel: %s, %s", setting, on ? "si" : "no");
+    sScenes++;
 }
 
 /* Before a step's list is handed over: the times since the one before it was, which are all of that one's. */

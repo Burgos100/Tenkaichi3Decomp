@@ -24,6 +24,7 @@
 #include <string.h>
 #include <io/pad.h>
 #include "ps3_config.h"
+#include "ps3panel.h"
 
 extern int Port_Setting(const char *name, int def); /* plat_settings.c */
 
@@ -124,7 +125,7 @@ int Port_PadConnected(int socket) {
 }
 
 /* One pad's reading, as the 18-byte frame. Returns 0 when the pad is not attached. */
-int Port_PadRead(int socket, unsigned char *data) {
+static int pad_read(int socket, unsigned char *data) {
     padInfo2 info;
     padData d;
 
@@ -180,6 +181,15 @@ int Port_PadRead(int socket, unsigned char *data) {
     }
     memcpy(sLast[socket], data, 18);
     return 18;
+}
+
+int Port_PadRead(int socket, unsigned char *data) {
+    int there = pad_read(socket, data);
+
+    if (there) {
+        Panel_Pad(socket, data);
+    }
+    return there;
 }
 
 /* The game's motor command (plat_stub.c's sceVibSetActParam): small = the small motor's on/off,

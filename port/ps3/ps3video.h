@@ -13,6 +13,7 @@ gcmContextData *Port_Ps3VideoContext(void);
 void Port_Ps3VideoPictureRect(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h);
 int Port_Ps3VideoBeginRsx(uint32_t *offset, uint32_t *pitch, uint32_t *width, uint32_t *height,
                           uint32_t **pixels);
+int Port_Ps3VideoFps60(int on);
 int Port_Ps3VideoBetween(uint32_t *offset); /* fps60 */
 #define VIDEO_SPARE_SIZE (1024u * 1024u)
 uint32_t *Port_Ps3VideoSpare(uint32_t *offset);

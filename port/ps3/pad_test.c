@@ -2,9 +2,10 @@
  * ps3pad.c with a made-up libpad in place of the console's: what each controller says reaches its own player and no
  * other, a controller pulled out, the console's menu, and the motors. Big-endian, as the console, for the fields of
  * padData: with a powerpc64 compiler and qemu, and PSL1GHT's headers ($PS3DEV/ppu/include),
- *   powerpc64-linux-gnu-gcc -static -Iport/include -idirafter $PS3DEV/ppu/include port/ps3/pad_test.c && qemu-ppc64 a.out
+ *   powerpc64-linux-gnu-gcc -static -Iport/include -Iport/ps3 -idirafter $PS3DEV/ppu/include port/ps3/pad_test.c && qemu-ppc64 a.out
  */
 #include "ps3pad.c"
+#include "ps3panel.c"
 #include <assert.h>
 
 unsigned gPortVBlanks;
@@ -13,13 +14,52 @@ static padData sPad[PD_PORTS];
 static padActParam sAct[PD_PORTS];
 static int sActs;
 
+int gRsx3dHeight = 448, gRsxOptions;
+static int sSaved, sWritten;
+const char *Port_GamePath(const char *name) { return name; }
+s64 sysGetSystemTime(void) { return 0; }
 int Port_Setting(const char *name, int def) { (void)name; return def; }
+void Port_SettingSave(const char *name, int value) { (void)name; sSaved = value; }
+void Port_SettingsWrite(void) { sWritten++; }
+void Port_DiagPanel(const char *setting, int on) { (void)setting; (void)on; }
+void Port_Ps3VideoTimes(uint64_t *waitNs, uint64_t *rsxNs, uint32_t *pictures) { *waitNs = *rsxNs = *pictures = 0; }
 s32 ioPadInit(u32 max) { assert(max == PD_PORTS); return 0; }
 s32 ioPadGetInfo2(padInfo2 *info) { *info = sInfo; return 0; }
 s32 ioPadClearBuf(u32 port) { (void)port; return 0; }
 s32 ioPadSetPortSetting(u32 port, u32 setting) { (void)port; assert(setting == 2); return 0; }
 s32 ioPadGetData(u32 port, padData *data) { *data = sPad[port]; sPad[port].len = 0; return 0; } /* (told once) */
 u32 ioPadSetActDirect(u32 port, padActParam *act) { sAct[port] = *act; sActs++; return 0; }
+
+/* The bits a pad says are down in a frame that is idle but for them, and what the game is told of it. */
+static unsigned told(int socket, unsigned bits) {
+    unsigned char d[18] = {(unsigned char)~(bits >> 8), (unsigned char)~bits, 1, 2, 3, 4};
+    Panel_Pad(socket, d);
+    assert(d[2] == 1 || (d[2] == 0x80 && d[0] == 0xFF && d[1] == 0xFF));
+    return ((unsigned)(d[0] << 8 | d[1]) ^ 0xFFFF) | (d[2] == 1 ? 0 : 0x10000); /* bit 16: the game does not have the pad */
+}
+
+static void panel(void) {
+    int i;
+
+    assert(told(0, 0x40) == 0x40 && told(0, 0) == 0 && gPanelFps60 == 0);
+    assert(told(0, 0x0400) == 0x0400 && told(0, 0x0600) == 0x10000);       /* opens */
+    assert(told(1, 0x80) == 0x10000 && told(1, 0) == 0x10000);              /* nobody plays */
+    assert(told(0, 0) == 0x10000 && told(0, 0x40) == 0x10000 && gPanelFps60 == 1 && sSaved == 1);
+    assert(told(0, 0x40) == 0x10000 && gPanelFps60 == 1);                   /* held: once */
+    told(0, 0x4000); told(0, 0); told(0, 0x2000);
+    assert(gRsx3dHeight == 720 && sSaved == 720);
+    told(0, 0); told(0, 0x4000); told(0, 0); told(0, 0x40);
+    assert(gRsxOptions == RSX_SMOOTH && sSaved == 1);
+    told(0, 0); told(0, 0x4000); told(0, 0); told(0, 0x40);
+    assert(Port_FxOff(8) && !Port_FxOff(16) && sSaved == 8);
+    for (i = 0; i < 3 + ROWS; i++) { /* up, past the first to the last */
+        told(0, 0); told(0, 0x1000);
+    }
+    assert(sRow == 0 && sWritten == 0);
+    told(0, 0);
+    assert(told(0, 0x20) == 0x10000 && sWritten == 1);                      /* closes; the circle is not for the game */
+    assert(told(0, 0x20) == 0x10000 && told(0, 0) == 0 && told(0, 0x20) == 0x20 && told(1, 0x80) == 0x10000 && told(1, 0) == 0);
+}
 
 int main(void) {
     static const unsigned char idle[6] = {0xFF, 0xFF, 0x80, 0x80, 0x80, 0x80};
@@ -56,6 +96,7 @@ int main(void) {
     assert(sActs == 2 && sAct[1].large_motor == 255 && sAct[1].small_motor == 1);
     motors_off();
     assert(sActs == 3 && sAct[1].large_motor == 0 && sAct[1].small_motor == 0);
+    panel();
     puts("ps3pad: ok");
     return 0;
 }

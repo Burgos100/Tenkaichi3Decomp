@@ -20,6 +20,7 @@
 #include "gs/gs_internal.h"
 #include "gs/gs_2d.h"
 #include "gs_interp3d.h"
+#include "ps3panel.h"
 #include "ps3video.h"
 #include "ps3parts.h"
 #include "rsx_swizzle.h"
@@ -146,7 +147,9 @@ static unsigned sStatDraws[PROGS], sStatSkip[SKIPS], sStatVerts, sStatCmd, sStat
 /* fps60: after a step's picture the RSX is called to a copy of its commands, with the constants of gs_interp3d.c and
    into another of the display's buffers: the picture between that step and the last one. The commands are in two
    stretches, the scene and what goes over it; those of the display's queue, between the two, must not come twice. */
-static uint32_t *sCopy; /* NULL: there is no fps60 */
+static uint32_t *sCopy; /* NULL: fps60 is off */
+static uint32_t *sCopyRoom; /* NULL: it cannot be on */
+static InterpMemory *sInterp;
 static uint32_t sCopyOff;
 static u32 *sStretch[2][2];      /* where each begins and ends */
 static u32 *sOutAt[4];           /* in the second, the offset of the display's buffer, each time it is made the target */
@@ -158,6 +161,7 @@ extern int gGsMainFbp;  /* gs_sony.c: the frame buffer the game shows */
 int gRsx3dPair; /* 1: the software draws the coming list; 2: the same list again, on the RSX */
 extern int Port_Setting(const char *name, int def);
 extern int Port_PageAspectMilli(void); /* plat_stub.c: the shape of the page shown now */
+extern int Port_FxOff(int bit);         /* ps3panel.c */
 
 static void run_flush(void) {
     if (sClear.what != 0) { /* flat: nothing has been drawn since */
@@ -881,6 +885,12 @@ static int state_make(int ctx, State *s) {
     if (sc->x0 >= x1 || sc->y0 >= y1) {
         return 0;
     }
+    /* a work page put back over the picture, switched off as on the PC (gs_draw.c draw_state): the glow is added, the
+       distance's blur goes by the alpha of the picture */
+    if (at == AT_PIC && from >= AT_150 && from < AT_IDS && gGs.primd.abe &&
+        (((uint8_t)gGs.alpha[ctx] == 0x68 && Port_FxOff(8)) || ((uint8_t)gGs.alpha[ctx] == 0x54 && Port_FxOff(16)))) {
+        return 0;
+    }
     if (!room()) {
         return 0;
     }
@@ -1568,6 +1578,34 @@ static uint32_t between(void) {
     return off;
 }
 
+static void panel_rect(float x0, float y0, float x1, float y1, unsigned rgba) {
+    const uint8_t c[4] = {(uint8_t)(rgba >> 24), (uint8_t)(rgba >> 16), (uint8_t)(rgba >> 8), (uint8_t)rgba};
+
+    if (sGsUsed + 12 <= GS_VERTS) {
+        gs_rect(x0, y0, x1, y1, 0.0f, c, 0.0f, 0.0f, 0.0f, 0.0f);
+    }
+}
+
+static void panel(void) {
+    State s = plain_state(sOut[0], sOut[1]);
+
+    s.at = AT_OUT;
+    s.blend = blend_key(0x44, 1);
+    gs_state(&s, PIC_W, PIC_H);
+    Panel_Draw(panel_rect);
+}
+
+/* fps60 as the panel wants it, between two pictures. */
+static void fps60(void) {
+    if (gPanelFps60 != (sCopy != NULL)) {
+        gPanelFps60 = Port_Ps3VideoFps60(gPanelFps60 && sCopyRoom != NULL);
+        sCopy = gPanelFps60 ? sCopyRoom : NULL;
+        if (sCopy != NULL) {
+            Interp_Init(sInterp);
+        }
+    }
+}
+
 /* A frame's last list has been walked. */
 static void frame_end(unsigned frame) {
     uint32_t mid = 0;
@@ -1577,6 +1615,7 @@ static void frame_end(unsigned frame) {
         ListPart(part);
         return;
     }
+    panel();
     run_flush();
     sStretch[1][1] = sCtx->current;
     wanted = Port_Ps3VideoTestWantsFrame();
@@ -1597,6 +1636,7 @@ static void frame_end(unsigned frame) {
         }
     }
     Port_Ps3VideoEndRsx();
+    Panel_Picture(1 + (mid != 0));
     sSurf[AT_OUT].ok = sHud;
     sHud = 0;
     sSection = -1;
@@ -1626,6 +1666,7 @@ static void frame_end(unsigned frame) {
     sStateGen++;
     scene_size();
     options();
+    fps60();
     sFade = sKeyed = 0;
     ListPart(part);
 }
@@ -1658,7 +1699,6 @@ static void measure_depth(void) {
 }
 
 int GsGpu_Init(void) {
-    InterpMemory *interp;
     uint32_t size, i;
     void *code, *fp, *work, *outDepth, *big;
     uint32_t *white, off;
@@ -1702,7 +1742,7 @@ int GsGpu_Init(void) {
     sSizeOff[0][2] = sSurf[AT_SNAP].off;
     sSizeOff[0][3] = sDepthOff;
     gRsx3dHeight = Port_Setting("scene_height", PIC_H);
-    if ((gRsx3dHeight > PIC_H || Port_Setting("test_scene_ab", 0)) && (big = rsxMemalign(VIDEO_TILE_ALIGN, 4 * BIG_SIZE)) != NULL &&
+    if ((big = rsxMemalign(VIDEO_TILE_ALIGN, 4 * BIG_SIZE)) != NULL &&
         rsxAddressToOffset(big, &off) == 0) {
         for (i = 0; i < 4; i++) {
             sSizeOff[1][i] = off + i * BIG_SIZE;
@@ -1714,12 +1754,9 @@ int GsGpu_Init(void) {
     }
     measure_depth();
     scene_size();
-    sCopy = Port_Ps3VideoSpare(&sCopyOff);
-    if (sCopy != NULL && (interp = malloc(Interp_MemorySize())) != NULL) {
-        Interp_Init(interp);
-    } else {
-        sCopy = NULL;
-    }
+    sInterp = malloc(Interp_MemorySize());
+    sCopyRoom = sInterp != NULL ? Port_Ps3VideoSpare(&sCopyOff) : NULL;
+    Panel_Init();
     sScratch = memalign(128, SCRATCH * 4);
     gRsxOptions = (Port_Setting("rsx_tile", 1) ? RSX_TILE : 0) |
                   (Port_Setting("rsx_swizzle", 1) ? RSX_SWIZZLE : 0) | (Port_Setting("rsx_clear", 1) ? RSX_CLEAR : 0) | (Port_Setting("rsx_short", 1) ? RSX_SHORT : 0) |

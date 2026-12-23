@@ -48,6 +48,7 @@ echo "== gs_rsx2d, gs_rsx3d, gs_interp3d (hard float: librsx uses the hard-float
 ppu-gcc $FLAGS -mhard-float port/ps3/gs_rsx2d.c -o port/build/ps3/gs_rsx2d.o
 ppu-gcc $FLAGS -mhard-float port/ps3/gs_rsx3d.c -o port/build/ps3/gs_rsx3d.o
 ppu-gcc $FLAGS -mhard-float port/ps3/gs_interp3d.c -o port/build/ps3/gs_interp3d.o
+ppu-gcc $FLAGS -mhard-float port/ps3/ps3panel.c -o port/build/ps3/ps3panel.o
 echo "== ps3memory"
 ppu-gcc $FLAGS $FLOATS -DPORT_PS3 -I. port/ps3/ps3memory.c -o port/build/ps3/ps3memory.o
 echo "== le (disc files to native order)"

@@ -204,7 +204,7 @@ s32 videoGetState(s32 v, s32 d, videoState *s) {
     return 0;
 }
 s32 videoGetResolution(s32 id, videoResolution *r) { (void)id; r->width = 1280; r->height = 720; return 0; }
-int Port_Setting(const char *name, int def) { return strcmp(name, "fps60") == 0 ? sSetting : def; }
+int Port_Setting(const char *name, int def) { (void)name; return def; }
 void Port_BootLog(const char *msg) { (void)msg; }
 int Port_AspectMilli(void) { return 1778; }
 int Port_Widescreen(void) { return 1; }
@@ -221,8 +221,8 @@ static double some(void) { return (double)rand() / RAND_MAX; }
    jitter: how much the first may vary; late: once in so many steps it takes three blanks. */
 static void play(const Case *c, int steps, int warm) {
     static long due;
-    static int had;
-    int i, blanks = 2;
+    static int had, played;
+    int i, blanks = 2, first = played++ == 0;
     uint32_t off, pitch, w, h;
 
     for (i = 0; i < steps; i++) {
@@ -260,6 +260,13 @@ static void play(const Case *c, int steps, int warm) {
             had = 0;
         }
         Port_Ps3VideoEndRsx();
+        if (first && i < 30) { /* the panel turns it on and off as the game goes on, and leaves it as the case has it */
+            int on = i < 20 ? (i / 3) & 1 : sSetting;
+            if (Port_Ps3VideoFps60(on) != on) {
+                bad("fps60 is not as it was asked for");
+            }
+            sTries = 0; /* (turned on, it tries again at once) */
+        }
     }
 }
 

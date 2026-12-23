@@ -141,10 +141,14 @@ de la otra forma, lo que explicaría los desgarros que se vieron.
 `test_rsx_ab=1`: cada 10 s, con y sin `smooth_edges`. `test_rsx_ab=2`: sin texturas, sin mezcla o con un píxel por dibujo (se ve mal): qué
 frena al chip. Si algo lee el alfa que no se escribió, 300 imágenes se dibujan con todo («alpha»).
 
+**Panel** (`ps3panel.c`): L3 y R3 a la vez lo abren sobre el juego. Cambia en marcha, entre dos imágenes, `fps60`, `scene_height`
+(448 o 720), `smooth_edges`, el resplandor, los desenfoques y la neblina (`fx_off`, los mismos bits que en PC) y un medidor (`meter`). Al
+cerrarse guarda en `bt3_settings.txt`. Cada cambio abre un tramo nuevo en el registro, que dice con qué se dibujó.
+
 ## 10. Memoria de vídeo (256 MB)
 
-Pantalla 2 × 3,5 MB (720p) y su plantilla 8 MB (cabe 1080p), imagen y profundidad 2 MB, copias y páginas de trabajo 2,4 MB, vértices
-38 MB (24 de los modelos), texturas 64 MB, 2D 69 MB: unos 191 de los 249 que da el sistema. Con `scene_height=720` quedan 44 MB.
+Pantalla 4 × 3,5 MB (720p; dos son de `fps60`) y su plantilla 8 MB (cabe 1080p), imagen y profundidad 2 MB, copias y páginas de trabajo 2,4 MB, vértices
+38 MB (24 de los modelos), texturas 64 MB, 2D 69 MB: unos 198 de los 249 que da el sistema. La escena a 720 pide otros 14, siempre reservados: el panel la enciende en marcha.
 
 ## 11. Riesgos
 

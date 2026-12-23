@@ -64,7 +64,6 @@ void PortA11y_GameTick(void) {}
 void PortA11y_FontText(int kind, int arg, int flags) { (void)kind; (void)arg; (void)flags; }
 
 /* ---- the PC's settings of the picture and the pad, each at its default (gs/gs_draw.c, gs/gs_input.c) ---- */
-int Port_FxOff(int bit) { (void)bit; return 0; }
 int Port_HudLayout(void) { return 0; }
 int Port_ClashSquare(void) { return 0; }
 void Port_WallMesh(void) {} /* only for in-between pictures */

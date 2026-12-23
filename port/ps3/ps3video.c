@@ -37,6 +37,7 @@
 static gcmContextData *sContext;
 static void *sIoBuffer;
 static uint32_t *sDisplay[4]; /* (two, four with fps60) */
+static int sFps60Room;        /* there are four, so fps60 can be */
 static uint32_t sDisplayOffset[4];
 static uint32_t sWidth, sHeight, sPitch;
 static uint8_t sFront;
@@ -45,6 +46,7 @@ static uint8_t sFlipPending;
 /* fps60: a step of the game can have two pictures, the one between it and the last (gs_interp3d.c) and, a blank later,
    its own. It is the RSX that waits for the display, among its commands, and the PPU goes on: what is on the screen and
    what comes next are the last two flipped, and there are two buffers more to draw in. */
+extern int Port_Setting(const char *name, int def);
 static int sFps60;
 static int sSteady;        /* the game's steps last two blanks: there is room for a picture between */
 static uint8_t sBefore;    /* flipped before sFront */
@@ -475,13 +477,14 @@ static int video_try_mode(uint8_t id, uint32_t width, uint32_t height, int confi
         }
         video_logf("vid: mode %u state=%u after %u ms", (unsigned)id, (unsigned)check.state, i * 10u);
     }
-    for (i = 0; i < (sFps60 ? 4u : 2u); i++) {
+    sFps60Room = 1;
+    for (i = 0; i < 4; i++) {
         sDisplay[i] = (uint32_t *)rsxMemalign(VIDEO_TILE_ALIGN, ((size_t)pitch * height + VIDEO_TILE_ALIGN - 1) & ~(size_t)(VIDEO_TILE_ALIGN - 1));
         if (sDisplay[i] == NULL || rsxAddressToOffset(sDisplay[i], &offset) != 0 ||
             gcmSetDisplayBuffer((uint8_t)i, offset, pitch, width, height) != 0) {
             video_logf("vid: display buffer %u setup failed", i);
             ok = i >= 2; /* (without fps60, then) */
-            sFps60 = sFps60 && !ok;
+            sFps60Room = 0;
             break;
         }
         sDisplayOffset[i] = offset;
@@ -578,7 +581,6 @@ int Port_Ps3VideoInit(void) {
         /* Read the bench flag here, once the settings file is definitely available: a lazy
            -1 sentinel in a static has proven unreliable in the console's data layout. */
         sFpsLog = Port_Setting("test_fps_log", 0);
-        sFps60 = Port_Setting("fps60", 0) != 0 && Port_Setting("fps_unlock", 0) == 0;
         sSectionsOn = Port_Setting("test_console_log", 0);
         LABEL(LABEL_DRAWN) = LABEL(LABEL_FLIPPED) = 0;
     }
@@ -1017,7 +1019,7 @@ int Port_Ps3VideoTile(int index, uint32_t offset, uint32_t size, uint32_t pitch,
 int Port_Ps3VideoTileScreens(int on) {
     int i, r = 0;
 
-    for (i = 0; i < (sFps60 ? 4 : 2); i++) {
+    for (i = 0; i < (sFps60Room ? 4 : 2); i++) {
         r |= Port_Ps3VideoTile(i, sDisplayOffset[i], sPitch * sHeight, on ? sPitch : 0, 0);
     }
     return r;
@@ -1145,11 +1147,36 @@ int Port_Ps3VideoBeginRsx(uint32_t *offset, uint32_t *pitch, uint32_t *width, ui
     return 0;
 }
 
-/* fps60: VIDEO_SPARE_SIZE bytes that the RSX reaches, for commands it is called to. NULL: there is no fps60. */
+/* Turns fps60 on or off, between two pictures, with nothing left to show. What it is now. */
+int Port_Ps3VideoFps60(int on) {
+    int i;
+
+    on = on && sFps60Room && Port_Setting("fps_unlock", 0) == 0;
+    if (on == sFps60) {
+        return on;
+    }
+    Port_Ps3VideoWaitFlip();
+    for (i = 0; sFps60 && video_flips_left() != 0 && i < 1000; i++) {
+        usleep(200);
+    }
+    gcmResetFlipStatus();
+    sFps60 = on;
+    sBefore = sFront;
+    sBetween = -1;
+    sSteady = sHadBetween = 0;
+    sRestUs = 0;
+    sStepUs = 33367;
+    sSentAt = sysGetSystemTime();
+    sAloneTo = 0;
+    sAloneUs = 2000000;
+    return on;
+}
+
+/* fps60: VIDEO_SPARE_SIZE bytes that the RSX reaches, for commands it is called to. NULL: there can be no fps60. */
 uint32_t *Port_Ps3VideoSpare(uint32_t *offset) {
     uint32_t *at = (uint32_t *)((uint8_t *)sIoBuffer + RSX_CMD_SIZE);
 
-    return sFps60 && gcmAddressToOffset(at, offset) == 0 ? at : NULL;
+    return sFps60Room && gcmAddressToOffset(at, offset) == 0 ? at : NULL;
 }
 
 /* fps60: a buffer for the picture between the last step and this one, which is shown before the one that
