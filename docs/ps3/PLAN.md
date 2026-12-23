@@ -163,3 +163,17 @@ Definidos en `.claude/agents/`. El modelo y el esfuerzo dependen de lo que cuest
 | Los efectos de memoria de la PS2 no caben en el RSX | 3.5 se atasca | Versión propia de cada efecto, como hizo el PC |
 | RPCS3 oculta fallos de la consola | Va en RPCS3 y no en PS3 | Adelantar 6.1 en cuanto haya pelea |
 | La memoria no alcanza | 6.2 | Texturas en memoria de vídeo y soltar copias |
+
+## Tiempos en la consola
+
+PS3 Slim con HEN, 2026-12-22, carpeta en USB con webMAN, versión de 6a32ccf (cálculos por software, efectos por RSX).
+Tres peleas, sin cierres; 0 atrasos de sonido; 18,9 MB libres. Pelea en fase 3, media por paso del juego, contando los
+que no se dibujan:
+
+| Pelea | Pasos/s (de 30) | Sin dibujar | Total | Lógica | Dibujo (PPU) | RSX a 512x448 |
+|---|---|---|---|---|---|---|
+| 1 | 13,9 | 180 de 277 | 74,8 ms | 31,6 | 37,5 | 5,1 |
+| 2 | 10,4 | 97 de 207 | 96,9 ms | 47,3 | 40,8 | 9,1 |
+
+Menús: 55-60 pasos/s, pero hasta 4 de cada 5 sin dibujar (dibujo 12-16 ms). Vídeos: 23 ms por imagen. El límite es la
+CPU, no el RSX. Falta medir la versión con 2.3 y separar el coste de los pasos dibujados.
