@@ -74,6 +74,7 @@ typedef struct State {
 typedef struct Tex {
     uint64_t tex0, texa;
     uint32_t gen, at, size, dim;
+    uint32_t key;  /* the alpha of its whole palette if that is one of GfxAlphaKey's, 0xF4..0xFE */
     unsigned last; /* the frame that last used it */
 } Tex;
 
@@ -86,6 +87,7 @@ static uint32_t sSizeOff[2][4]; /* the picture, its two copies and its depth: at
 int gRsx3dHeight;               /* scene_height, in lines; ps3diag.c changes it with test_scene_ab */
 uint32_t gRsx3dSize[2] = {PIC_W, PIC_H}; /* what came of it: the picture's width and height */
 static int sFade;               /* AT_SNAP was made or used in this frame */
+static int sKeyed;              /* a fighter the camera is too near to was drawn as a key (state_make) in this frame */
 static uint32_t *sTable;
 static uint32_t sTables; /* used in this frame */
 static uint32_t sEdge;   /* the table of the outline that is due, 0: none */
@@ -459,10 +461,10 @@ static uint32_t argb(uint32_t c) { /* Gs_Expand's order to the RSX's; the alpha 
 }
 
 /* A palette of 256 colours as a row of texels, by the byte the RSX has: of an alpha, 255 for 0x80 (gs.fcg), so an
-   object's number is about half of it. 0: there is no room. */
+   object's number is about half of it, and the odd ones are free for the keys. 0: there is no room. */
 static uint32_t table_get(const GsTex0 *t0, int fog) {
     static uint32_t key[4], last;
-    uint32_t k[4] = {t0->cbp << 8 | t0->cpsm, clut_hash(t0->cbp, t0->cpsm, 256), (uint32_t)fog, sFrames}, i, *px;
+    uint32_t k[4] = {t0->cbp << 8 | t0->cpsm, clut_hash(t0->cbp, t0->cpsm, 256), (uint32_t)(fog | sKeyed << 1), sFrames}, i, *px;
 
     if (last != 0 && memcmp(k, key, sizeof(k)) == 0) {
         return last;
@@ -475,7 +477,7 @@ static uint32_t table_get(const GsTex0 *t0, int fog) {
     sTables++;
     memcpy(key, k, sizeof(k));
     for (i = 0; i < 256; i++) {
-        uint32_t id = fog || i == 255 ? i : (i * 128 + 127) / 255, c, a;
+        uint32_t id = fog || i == 255 ? i : sKeyed && (i & 1) && i <= 21 ? 0xF4 + i / 2 : (i * 128 + 127) / 255, c, a;
         id = (id & 0xE7) | (id & 8) << 1 | (id & 0x10) >> 1; /* the GS's order of a palette */
         c = argb(Gs_Expand(Gs_VramRead(t0->cbp, 1, t0->cpsm, id & 15, id >> 4), t0->cpsm));
         a = c >> 24;
@@ -540,6 +542,10 @@ static const Tex *tex_get(int ctx) {
                     uint32_t c = Gs_VramRead(d->tbp, d->tbw, d->psm, x, y);
                     ((uint32_t *)px)[x] = bits <= 8 ? lut[c] : argb(Gs_Expand(c, d->psm));
                 }
+            }
+            t->key = bits <= 8 && lut[0] >> 24 >= 0xF4 && lut[0] >> 24 != 0xFF ? lut[0] >> 24 : 0;
+            for (i = 1; t->key != 0 && i < (1u << bits); i++) {
+                t->key = lut[i] >> 24 == t->key ? t->key : 0;
             }
             t->tex0 = t0;
             t->texa = texa;
@@ -865,6 +871,13 @@ static int state_make(int ctx, State *s) {
         s->func[1] = t0->tcc && t0->tfx != 0 ? k : 0.0f;
         s->func[2] = !t0->tcc || t0->tfx == 2 ? 1.0f : 0.0f;
         s->func[3] = t0->tfx >= 2 ? 128.0f / 255.0f : 0.0f;
+        if (t != NULL && t->key != 0 && s->mask == GCM_COLOR_MASK_A) {
+            /* gfxm_d_c.c ObjDraw_AddClutPass: only its number, for GfxAlphaKey_Draw's tint. It is above 0x80, which is
+               the most there is here: one of the bytes that no number up to 0x80 comes to instead (table_get) */
+            s->func[0] = s->func[2] = 0.0f;
+            s->func[1] = (float)(2 * (t->key - 0xF4) + 1) / (float)t->key;
+            sKeyed = 1;
+        }
     }
     if (at == AT_PIC) { /* or the same place in the display's buffer; there is no depth there, and nothing asks for it */
         s->at = sHud ? AT_OUT : AT_PIC;
@@ -1326,7 +1339,7 @@ static void frame_end(unsigned frame) {
     sFrames++;
     sStateGen++;
     scene_size();
-    sFade = 0;
+    sFade = sKeyed = 0;
     ListPart(part);
 }
 
