@@ -181,6 +181,7 @@ Dos trampas que la prueba destapó, ambas silenciosas:
 | Un objeto olvidado en la ABI vieja: argumentos basura, sin error al enlazar | Un solo cambio para todos; comparar firmas `define`/`declare` del IR tras compilar |
 | Declaraciones que no casan. 7.566 funciones revisadas, 4 usos malos: `EftBodyFx_Start` y tres de `newlib_libm` | Corregidos (abajo). Las llamadas por puntero no están revisadas |
 | NaN o infinito en bucles del juego | Proteger el divisor en toda división |
+| Una variable local que el juego no escribe: en la PS2, 0 por ella es 0; aquí puede ser un NaN. La máscara de los indicadores (`HudSprite_DrawAlphaClear`, la z) salía torcida según lo que hubiera en la pila | El código del juego se compila con `-ftrivial-auto-var-init=zero`. Se comprueba compilando con `=pattern` y comparando la pelea |
 | Los `double` truncarían (en la PS2 redondean al más cercano) | Solo los usan `menu_za_d.c` y `vu0_b.c`; dejar ahí las rutinas actuales |
 | Se da por malo un build bueno por mirar RPCS3 | Conservar el build por software, elegible con una opción |
 | Entero↔float pasa por memoria (1.551 `fcfid`, 881 `fctiwz`): paradas en el PPU | Medir antes de optimizar |

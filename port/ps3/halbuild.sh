@@ -34,6 +34,12 @@ ppu-gcc $FLAGS $FLOATS port/ps3/ps3paths.c -o port/build/ps3/ps3paths.o
 ppu-gcc $FLAGS $FLOATS port/ps3/ps3diag.c -o port/build/ps3/ps3diag.o
 echo "== ps3draw"
 ppu-gcc $FLAGS $FLOATS port/ps3/ps3draw.c -o port/build/ps3/ps3draw.o
+echo "== ps3bench, and its SPU program"
+ppu-gcc $FLAGS $FLOATS port/ps3/ps3bench.c -o port/build/ps3/ps3bench.o
+"$PS3DEV/spu/bin/spu-gcc" -O2 -I"$PS3DEV/spu/include" port/ps3/spu/bench.c -o port/build/ps3/bench.elf -L"$PS3DEV/spu/lib" -lsputhread
+bin2s -a 128 port/build/ps3/bench.elf | ppu-as - -o port/build/ps3/bench_spu.o
+echo "== ps3memcpy"
+ppu-gcc $FLAGS $FLOATS -fno-builtin -fno-tree-loop-distribute-patterns port/ps3/ps3memcpy.c -o port/build/ps3/ps3memcpy.o
 echo "== ps3compat"
 ppu-gcc $FLAGS $FLOATS port/ps3/ps3compat.c -o port/build/ps3/ps3compat.o
 echo "== ps3absent"
