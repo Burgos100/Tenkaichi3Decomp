@@ -2,7 +2,7 @@
  * The PS3 build's hardware floats against the PC's integer routines (softfloat_ps2.c), bit for bit: game.c through the
  * build's own pipeline, the vector library's primitives (port/ps3/ps2float.h) and the square root of plat_libm.c.
  * Every pair of the edge values, then random ones. run.sh runs it under qemu, whose float unit obeys the rounding mode.
- *   test [millions]
+ *   test exact|fast [millions]     fast: an addition or subtraction may be one unit off in the last place
  * Numbers no operation of the PS2 gives (exponent 255, denormals) and results under 2^-126 (0 on the PS2) are counted
  * apart: there the float unit may differ.
  */
@@ -27,16 +27,19 @@ int __ltsf2(uint32_t, uint32_t);
 enum { ADD, SUB, MUL, DIV, MUL_ADD, INT, UNSIGNED, FROM_INT, FROM_UNSIGNED, ORDER, VU_ADD, VU_SUB, VU_MUL, VU_DIV, VU_SQRT, VU_ITOF, VU_LESS, SQRT, KINDS };
 static const char *const kNames[KINDS] = {"a + b", "a - b", "a * b", "a / b", "a * b + c", "(int)a", "(unsigned)a", "(float)int", "(float)unsigned",
                                           "comparisons", "vu add", "vu sub", "vu mul", "vu div", "vu sqrt", "vu itof", "vu less", "sqrtf"};
-static struct { unsigned long done, bad, odd, oddBad; } sSum[KINDS];
+static struct { unsigned long done, bad, unit, odd, oddBad; } sSum[KINDS];
+static int sFast;
 
 static void check(int kind, uint32_t a, uint32_t b, uint32_t got, uint32_t want, int odd) {
+    int unit = kind <= SUB || kind == MUL_ADD ? sFast && (got - want == 1 || want - got == 1) : 0;
     if (odd) {
         sSum[kind].odd++;
         sSum[kind].oddBad += got != want;
         return;
     }
     sSum[kind].done++;
-    if (got != want && sSum[kind].bad++ < 5) {
+    sSum[kind].unit += unit;
+    if (got != want && !unit && sSum[kind].bad++ < 5) {
         printf("%s: %08x %08x gives %08x, expected %08x\n", kNames[kind], a, b, got, want);
     }
 }
@@ -90,9 +93,10 @@ int main(int argc, char **argv) {
     static uint32_t edge[2000];
     static const int kExp[] = {1, 2, 24, 63, 90, 102, 103, 104, 125, 126, 127, 128, 129, 149, 150, 151, 152, 157, 158, 159, 160, 191, 253, 254};
     static const uint32_t kMant[] = {0, 1, 2, 0x3FFFFF, 0x400000, 0x400001, 0x555555, 0x7FFFFE, 0x7FFFFF};
-    long i, k, n = 0, millions = argc > 1 ? atol(argv[1]) : 20;
+    long i, k, n = 0, millions = argc > 2 ? atol(argv[2]) : 20;
     unsigned long bad = 0;
 
+    sFast = strcmp(argv[1], "fast") == 0;
     __asm__ volatile("mtfsb1 31");
     if (__subsf3(0x3F800000, sf_bits(1e-30f)) != 0x3F800000 || __addsf3(0x3F800000, sf_bits(1e-30f)) != 0x3F800000) {
         printf("1 -+ 1e-30 is not 1: the square root's reference does not hold\n");
@@ -127,8 +131,11 @@ int main(int argc, char **argv) {
         one(a);
     }
     for (i = 0; i < KINDS; i++) {
-        printf("%-16s %10lu checked, %lu wrong; outside the PS2's range %lu, %lu of them different\n", kNames[i],
-               sSum[i].done, sSum[i].bad, sSum[i].odd, sSum[i].oddBad);
+        printf("%-16s %10lu checked, %lu wrong", kNames[i], sSum[i].done, sSum[i].bad);
+        if (sSum[i].unit) {
+            printf(", %lu one unit off", sSum[i].unit);
+        }
+        printf("; outside the PS2's range %lu, %lu of them different\n", sSum[i].odd, sSum[i].oddBad);
         bad += sSum[i].bad;
     }
     puts(bad ? "WRONG" : "OK");

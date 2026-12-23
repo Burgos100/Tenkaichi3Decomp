@@ -18,8 +18,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "port/tools"))
 import portsrc, eeconst, ptr32, irfix, ps2float
 
-FLOAT = os.environ["BT3_FLOAT"] # how the game's floats are done and passed: soft or exact (port/ps3/env.sh)
-assert FLOAT in ("soft", "exact"), f"BT3_FLOAT={FLOAT}?"
+FLOAT = os.environ["BT3_FLOAT"] # how the game's floats are done and passed: soft, exact or fast (port/ps3/env.sh)
+assert FLOAT in ("soft", "exact", "fast"), f"BT3_FLOAT={FLOAT}?"
 FPU = FLOAT != "soft"
 
 OBJ = ROOT / "port/build/obj_ps3"
@@ -143,7 +143,7 @@ def compile_one(f, route="game", extra_cpp=(), hard_float=False, altivec=False, 
         return None, "opt: " + (r.stderr or r.stdout)[-600:]
     if FPU and not hard_float and not vu0:
         try:
-            opt_ll.write_text(ps2float.convert(opt_ll.read_text()))
+            opt_ll.write_text(ps2float.convert(opt_ll.read_text(), FLOAT == "exact"))
         except ValueError as e:
             return None, f"ps2float: {e}"
         r = subprocess.run(["opt", "-passes=always-inline,function(instsimplify,simplifycfg),globaldce", "-S", str(opt_ll), "-o", str(opt_ll)],

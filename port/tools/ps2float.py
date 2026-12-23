@@ -4,7 +4,7 @@ The unit rounds toward zero (Port_GameEnter), and then its product, its conversi
 of the same sign are the PS2's as they are. The rest is replaced here, after the optimiser, so that it sees the same
 code as in the software build:
   - a subtraction: the PS2 keeps one bit of the smaller operand below the last place of the larger one, and drops the
-    rest. In doubles, adding and taking away 2^28 times the larger operand cuts the smaller one there;
+    rest. In doubles, adding and taking away 2^28 times the larger operand cuts the smaller one there ("exact" only);
   - a division rounds to nearest; x / 0 goes to the software routine, which gives the largest number;
   - unsigned <-> float from 2^31 on, as the PS2's compiler does them.
 Test: port/tests/ps3float."""
@@ -82,12 +82,13 @@ declare i32 @__divsf3(i32 zeroext, i32 zeroext)
 """
 
 
-def convert(text):
+def convert(text, exact):
     """The module with the PS2's arithmetic in place of the plain instructions."""
-    text = re.sub(r"= (fadd|fsub|fdiv) float ([^,\n]+), ([^,\n]+)$", r"= call float @ps2.\1(float \2, float \3)", text, flags=re.M)
+    arithmetic = "fadd|fsub|fdiv" if exact else "fdiv"
+    text = re.sub(rf"= ({arithmetic}) float ([^,\n]+), ([^,\n]+)$", r"= call float @ps2.\1(float \2, float \3)", text, flags=re.M)
     text = re.sub(r"= fptoui float ([^,\n]+) to i32$", r"= call i32 @ps2.fptoui(float \1)", text, flags=re.M)
     text = re.sub(r"= uitofp i32 ([^,\n]+) to float$", r"= call float @ps2.uitofp(i32 \1)", text, flags=re.M)
-    left = re.search(r"= (?:fadd|fsub|fdiv) [^\n]*float[^\n]*|= (?:fadd|fsub|fmul|fdiv|fptoui|uitofp|fptosi|sitofp) [^\n]*<\d+ x [^\n]*|"
+    left = re.search(rf"= (?:{arithmetic}) [^\n]*float[^\n]*|= (?:fadd|fsub|fmul|fdiv|fptoui|uitofp|fptosi|sitofp) [^\n]*<\d+ x [^\n]*|"
                      r"[^\n]*@llvm\.fmuladd[^\n]*", text)
     if left:
         raise ValueError("arithmetic that is not the PS2's: " + left[0])

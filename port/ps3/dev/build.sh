@@ -2,7 +2,7 @@
 # Builds this checkout in Docker, for Git Bash on Windows (or Linux). Every checkout (git worktree) has its own
 # volume of objects, and only two builds run at a time: each takes 8 processes.
 #   port/ps3/dev/build.sh [rpcs3|usb|usb-update|pkg]      the log is port/build/ps3-build.log
-#   BT3_FLOAT=soft|exact port/ps3/dev/build.sh            the game's float arithmetic (port/ps3/env.sh)
+#   BT3_FLOAT=soft|exact|fast port/ps3/dev/build.sh       the game's float arithmetic (port/ps3/env.sh)
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 command -v cygpath > /dev/null && ROOT="$(cygpath -m "$ROOT")"
