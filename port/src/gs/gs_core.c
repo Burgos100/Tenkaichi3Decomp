@@ -486,6 +486,24 @@ uint32_t Gs_BlocksHash(uint32_t blk, uint32_t count) {
     return ((w[0] * 0x9E3779B1u ^ w[1]) * 0x85EBCA77u ^ w[2]) * 0xC2B2AE3Du ^ w[3];
 }
 #define BLK_USE(w, write) if (write) { blk_change((uint32_t)((w) - sVram) / 64); } else { blk_fetch((uint32_t)((w) - sVram) / 64); }
+
+/* What a DMA block holds, from its tag's last two words on: a sum, which any one change alters, and a sum of those sums,
+   for the order. */
+uint32_t Gs_BlockSum(const uint32_t *w, uint32_t words) {
+    const v4u *v = (const v4u *)(const void *)(w + 2);
+    v4u a = V4U(w[0], w[1], words, 0), c = a;
+    uint32_t n = (words - 2) / 4, i, s[4] __attribute__((aligned(16)));
+
+    for (i = 0; i < n; i++) {
+        if ((i & 7) == 0) {
+            __builtin_prefetch(v + i + 32);
+        }
+        a += v[i];
+        c += a;
+    }
+    *(v4u *)(void *)s = a ^ (c << V4U(11, 11, 11, 11) | c >> V4U(21, 21, 21, 21));
+    return ((s[0] * 0x9E3779B1u ^ s[1]) * 0x85EBCA77u ^ s[2]) * 0xC2B2AE3Du ^ s[3];
+}
 #else
 #define BLK_USE(w, write)
 #endif
@@ -5535,13 +5553,16 @@ void Gs_Gif(const uint8_t *p, uint32_t qwc, int le) {
 /* One run of VIF data (32-bit words): GIF data (DIRECT) goes to the GS, everything else to VU1 (gs_vu1.c).
    A command's data may continue in the next run (the command word often sits in the DMA tag, its data behind):
    DIRECT data is passed on as it comes, the data of the other commands is collected first. */
+#if defined(PORT_PS3)
+static struct { uint32_t direct, pend, need, have; } sVif;
+#endif
+
 static void vif(const uint32_t *w, uint32_t count, int le) {
 #if defined(PORT_PS3)
     /* the same, but in registers while a run is read: the PPU waits some 40 cycles for what it has just stored, and that
        was several times for each of a step's 20000 codes */
-    static struct { uint32_t direct, pend, need, have; } kept;
     static uint32_t buf[2048];
-    uint32_t direct = kept.direct, pend = kept.pend, need = kept.need, have = kept.have, codes = 0;
+    uint32_t direct = sVif.direct, pend = sVif.pend, need = sVif.need, have = sVif.have, codes = 0;
 #else
     static uint32_t direct;                    /* quadwords of GIF data still to come */
     static uint32_t pend, need, have, buf[2048]; /* a command waiting for `need` words of data */
@@ -5660,10 +5681,10 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
         }
     }
 #if defined(PORT_PS3)
-    kept.direct = direct;
-    kept.pend = pend;
-    kept.need = need;
-    kept.have = have;
+    sVif.direct = direct;
+    sVif.pend = pend;
+    sVif.need = need;
+    sVif.have = have;
     sStat[1] += codes;
 #endif
 }
@@ -6274,6 +6295,16 @@ static void chain_block(const uint32_t *tag, const uint32_t *data, uint32_t qwc,
     sStat[0]++;
 #if defined(PORT_PS3)
     if (sFrame == 0 && sStat[0] <= 8) { fprintf(stderr, "bt3: VIF block[%u] begin qwc=%u tte=%d le=%d\n", sStat[0], qwc, tte, le); fflush(stderr); }
+#endif
+#if defined(PORT_PS3)
+    if (((tag[0] >> 28) & 7) == 6 && tte && !le && sVif.direct == 0 && sVif.need == 0) { /* RET: what a model's CALL led to */
+        int was = ListPart(PART_VU), drawn = GsVu1_Mesh(tag + 2, 2 + qwc * 4);
+
+        ListPart(was);
+        if (drawn) {
+            return;
+        }
+    }
 #endif
     if (tte && !le) {
         vif(tag + 2, 2, 0);

@@ -25,6 +25,7 @@
 #define PIC_PITCH (PIC_W * 4)
 #define VU_VERTS 131072       /* vertices of the vertex programs, and of the GS, in one frame */
 #define GS_VERTS 32768
+#define MESH_VERTS 524288     /* and those that stay from picture to picture (gs_vu1.c's meshes) */
 #define Z_LEAD 2.0            /* gs_draw.c GS_Z_LEAD */
 #define CMD_WORDS (2000u * 1024u / 4u) /* of commands in one frame: ps3video.c starts its 7 MB over with 2 MB left */
 #define TEX_SLOTS 1024        /* a power of two */
@@ -80,7 +81,7 @@ static int sFog;         /* the byte the depth page's tables are read by: from t
 static uint32_t sAt;     /* the surface that is bound */
 static VuVtx *sVuVerts;
 static GsVtx *sGsVerts;
-static uint32_t sVuOff, sGsOff, sVuUsed, sGsUsed;
+static uint32_t sVuOff, sGsOff, sVuUsed, sGsUsed, sMeshUsed; /* (the meshes come after the two halves) */
 static unsigned sHalf; /* of the vertex memory: one frame writes a half while the RSX reads the other */
 static float sBias;    /* scene.cgh offset.z, in depth steps */
 
@@ -159,7 +160,7 @@ static void set_prog(int prog) {
             rsxBindVertexArrayAttrib(sCtx, GCM_VERTEX_ATTRIB_COLOR0, 0, at + offsetof(GsVtx, c), sizeof(GsVtx), 4, GCM_VERTEX_DATA_TYPE_U8, GCM_LOCATION_RSX);
             rsxBindVertexArrayAttrib(sCtx, GCM_VERTEX_ATTRIB_TEX0, 0, at + offsetof(GsVtx, s), sizeof(GsVtx), 3, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
         } else {
-            uint32_t at = sVuOff + sHalf * VU_VERTS * (uint32_t)sizeof(VuVtx);
+            uint32_t at = sVuOff;
             rsxBindVertexArrayAttrib(sCtx, GCM_VERTEX_ATTRIB_POS, 0, at, sizeof(VuVtx), 4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
             rsxBindVertexArrayAttrib(sCtx, GCM_VERTEX_ATTRIB_NORMAL, 0, at + offsetof(VuVtx, nrm), sizeof(VuVtx), 4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
             rsxBindVertexArrayAttrib(sCtx, GCM_VERTEX_ATTRIB_TEX0, 0, at + offsetof(VuVtx, st), sizeof(VuVtx), 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
@@ -849,18 +850,11 @@ void GsGpu_Draw(int type, int ctx, const GsVertex *v) {
     }
 }
 
-/* A strip of a vertex program. With `flags`, the low half of a position's last word says "no triangle ends here": the
-   strip is drawn in pieces. `k`: scene.cgh's constants from `scale` on, k[3] and k[4] with the colour as the program
-   makes it; those of the depth, the picture and the state are filled in here. `again`: what this returned for the same
-   batch, whose vertices and constants are in place then; 0 for a new one. */
-static uint32_t vu_draw(int prog, int ctx, const State *s, const float *v, uint32_t count, int flags, const float *consts, uint32_t nconsts, float k[7][4],
-                        uint32_t again) {
-    typedef uint32_t Quad __attribute__((vector_size(16), may_alias));
-    float zmax = zmax_of(ctx);
-    uint32_t first = again != 0 ? again - 1 : sVuUsed, i, from = 0;
-    VuVtx *o = sVuVerts + sHalf * VU_VERTS + first;
-
-    float w = sSurf[s->at].w, h = sSurf[s->at].h;
+/* Everything of a vertex program's draw but its vertices. `k`: scene.cgh's constants from `scale` on, k[3] and k[4] with
+   the colour as the program makes it; those of the depth, the picture and the state are filled in here. */
+static void vu_state(int prog, int ctx, const State *s, const float *consts, uint32_t nconsts, float k[7][4]) {
+    float zmax = zmax_of(ctx), w = sSurf[s->at].w, h = sSurf[s->at].h;
+    int i;
 
     k[0][0] = 2.0f / w;
     k[0][1] = -2.0f / h;
@@ -882,10 +876,22 @@ static uint32_t vu_draw(int prog, int ctx, const State *s, const float *v, uint3
     run_flush();
     set_prog(prog);
     apply(s);
-    if (again == 0 || (sConstKnown & 0xFFFFFF) != 0xFFFFFF) {
+    if (consts != NULL) {
         set_consts(0, nconsts, consts);
     }
     set_consts(24, 7, k[0]);
+}
+
+/* A strip of a vertex program. With `flags`, the low half of a position's last word says "no triangle ends here": the
+   strip is drawn in pieces. `again`: what this returned for the same batch, whose vertices and constants are in place
+   then; 0 for a new one. */
+static uint32_t vu_draw(int prog, int ctx, const State *s, const float *v, uint32_t count, int flags, const float *consts, uint32_t nconsts, float k[7][4],
+                        uint32_t again) {
+    typedef uint32_t Quad __attribute__((vector_size(16), may_alias));
+    uint32_t first = again != 0 ? again - 1 : sVuUsed, i, from = 0;
+    VuVtx *o = sVuVerts + sHalf * VU_VERTS + first;
+
+    vu_state(prog, ctx, s, again == 0 || (sConstKnown & 0xFFFFFF) != 0xFFFFFF ? consts : NULL, nconsts, k);
     if (again == 0) {
         if (((uintptr_t)v & 15) == 0) { /* video memory: the widest store there is, it is not cached */
             for (i = 0; i < count * 3; i++) {
@@ -909,7 +915,7 @@ static uint32_t vu_draw(int prog, int ctx, const State *s, const float *v, uint3
             }
         }
         if (i - from >= 3) { /* the triangles that end before vertex i */
-            rsxDrawVertexArray(sCtx, GCM_TYPE_TRIANGLE_STRIP, first + from, i - from);
+            rsxDrawVertexArray(sCtx, GCM_TYPE_TRIANGLE_STRIP, sHalf * VU_VERTS + first + from, i - from);
             sStatDraws[prog]++;
         }
         from = i - 1;
@@ -931,23 +937,14 @@ void GsGpu_DrawVu4(int ctx, const float *vertices, uint32_t count, const float *
     ListPart(part);
 }
 
-void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, const float *consts) {
+static void vu0_layer(int layer, const float *consts, float k[7][4]) {
     /* vu0.vcg's table: stsel.xyz, mode.xyz, the quadword with the colour (0: none), what of a vertex's colour counts */
     static const struct { float st[3], mode[3]; uint8_t colour, rgb, a; } kLayer[6] = {
         {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 22, 0, 0}, {{0.0f, 0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}, 23, 0, 0},
         {{1.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 1.0f}, 22, 0, 0}, {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 0, 1, 1},
         {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 22, 1, 0}, {{0.0f, 0.5f, 0.5f}, {0.0f, 0.0f, 0.0f}, 23, 0, 0}};
-    static uint32_t before; /* gs_vu1.c hle_program0, 1: the second layer comes right after the first, with its batch */
-    uint32_t again = layer == 1 || layer == 5 ? before : 0;
-    float k[7][4] = {{0}};
-    State s;
-    int i, part = ListPart(PART_RSX);
+    int i;
 
-    before = 0;
-    if (!state_get(ctx, &s)) {
-        ListPart(part);
-        return;
-    }
     for (i = 0; i < 4; i++) {
         int own = i < 3 ? kLayer[layer].rgb : kLayer[layer].a;
         k[3][i] = own || kLayer[layer].colour == 0 ? 0.0f : consts[kLayer[layer].colour * 4 + i] / 128.0f;
@@ -955,8 +952,56 @@ void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, co
     }
     memcpy(k[5], kLayer[layer].st, 12);
     memcpy(k[6], kLayer[layer].mode, 12);
-    before = vu_draw(PROG_VU0, ctx, &s, vertices, count, layer == 4, consts, 24, k, again);
+}
+
+void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, const float *consts) {
+    static uint32_t before; /* gs_vu1.c hle_program0, 1: the second layer comes right after the first, with its batch */
+    uint32_t again = layer == 1 || layer == 5 ? before : 0;
+    float k[7][4] = {{0}};
+    State s;
+    int part = ListPart(PART_RSX);
+
+    before = 0;
+    if (state_get(ctx, &s)) {
+        vu0_layer(layer, consts, k);
+        before = vu_draw(PROG_VU0, ctx, &s, vertices, count, layer == 4, consts, 24, k, again);
+    }
     ListPart(part);
+}
+
+/* The same for vertices that are in place (gs_vu1.c GsVu1_Mesh). */
+void GsGpu_DrawMesh(int layer, int ctx, uint32_t first, uint32_t count, const float *consts) {
+    float k[7][4] = {{0}};
+    State s;
+    int i, part = ListPart(PART_RSX), prog = layer < 0 ? PROG_VU4 : PROG_VU0;
+
+    if (state_get(ctx, &s)) {
+        if (layer >= 0) {
+            vu0_layer(layer, consts, k);
+        } else {
+            for (i = 0; i < 4; i++) {
+                k[4][i] = 1.0f / 128.0f;
+            }
+        }
+        vu_state(prog, ctx, &s, consts, layer < 0 ? 4 : 24, k);
+        rsxDrawVertexArray(sCtx, GCM_TYPE_TRIANGLE_STRIP, 2 * VU_VERTS + first, count);
+        sStatDraws[prog]++;
+    }
+    ListPart(part);
+}
+
+float *GsGpu_MeshRoom(uint32_t count, uint32_t *first) {
+    *first = sMeshUsed;
+    return sMeshUsed + count <= MESH_VERTS ? (float *)(sVuVerts + 2 * VU_VERTS + sMeshUsed) : NULL;
+}
+
+void GsGpu_MeshKeep(uint32_t count) {
+    sMeshUsed += count;
+}
+
+void GsGpu_MeshReset(void) {
+    Port_Ps3VideoFinish(); /* the RSX may still be reading them */
+    sMeshUsed = 0;
 }
 
 /* A fighter's shadow on the stage: the page with its silhouette as a texture. */
@@ -1081,7 +1126,7 @@ int GsGpu_Init(void) {
     fp = rsxMemalign(128, FPS * 1024);
     work = rsxMemalign(128, 2 * PIC_PITCH * PIC_ROWS + (256 * 256 + 128 * 128 + 2 * 64 * 64) * 4);
     sTable = rsxMemalign(128, 2 * TABLES * 1024);
-    sVuVerts = rsxMemalign(128, 2 * VU_VERTS * sizeof(VuVtx));
+    sVuVerts = rsxMemalign(128, (2 * VU_VERTS + MESH_VERTS) * sizeof(VuVtx));
     sGsVerts = rsxMemalign(128, 2 * GS_VERTS * sizeof(GsVtx));
     sPool = rsxMemalign(128, TEX_POOL);
     if (sPool == NULL || rsxAddressToOffset(sPool, &sPoolOff) != 0 || sPic == NULL || sDepth == NULL || white == NULL || fp == NULL || work == NULL || sTable == NULL || sVuVerts == NULL || sGsVerts == NULL ||
