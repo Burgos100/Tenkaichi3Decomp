@@ -110,7 +110,6 @@ int Port_Ps3VideoBeginRsx(uint32_t *offset, uint32_t *pitch, uint32_t *width, ui
     return 0;
 }
 void Port_Ps3VideoPictureRect(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) { *x = *y = 0, *w = 1280, *h = 720; }
-void rsxFlushBuffer(void *context) {}
 int Port_Ps3VideoTestWantsFrame(void) { return 0; }
 void Port_Ps3VideoTestDumpRsx(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height) {}
 static uint64_t hash(uint64_t h, const uint64_t *p, uint32_t size) {
@@ -142,6 +141,7 @@ void Port_Ps3VideoEndRsx(void) {
     sGcm.current = sGcm.begin;
 }
 uint32_t Port_Ps3VideoFinish(void) { return 0; }
+void rsxFlushBuffer(void *context) {}
 
 /* the drawing's thread. test_draw_late=1: there is none, and a list is drawn when the game waits for it, the latest
    there is; with draw_thread=0 it is drawn at once. What comes out the same both ways does not depend on when. */

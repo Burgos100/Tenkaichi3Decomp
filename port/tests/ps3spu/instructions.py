@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
-"""Counts what the console's PPU would carry out to draw a list: every instruction between lists.c's trace_on() and
-trace_off(), by function, out of qemu's log (draw.sh with TRACE=1), and the events the Cell is slow at:
-  store->load   a load of bytes stored less than 50 instructions before (by register and offset, so a lower bound)
-  mispredicted  conditional branches a table of 4096 two-bit counters with 6 bits of history gets wrong; bctr's jumps
-  microcoded    shifts and rotates by a register, lwa/lha with update, lmw..., which the PPU takes from a slow table
-  mul/div       64-bit products and all divisions
-  cycles        what they take in order, two at a time if of different units, each when what it reads is there (GCC's
-                cell.md has the latencies), with every load found in the first cache and every jump foreseen: to compare
-                compilers. A store->load is some 40 more, a mispredicted jump 23, a load from memory 400
-It knows nothing of the caches: that part is the bytes a list moves.
-  instructions.py <program> <log> [lines]
-  instructions.py --filter <program> <map>      qemu's -dfilter for the renderer's code: without it the log is endless"""
-import collections
+"""What each instruction of a program needs and takes, for ppe.c: its unit, the cycles until its result can be used (GCC's
+cell.md has them), those it keeps the unit for, the registers and the memory it touches.
+  instructions.py <program> <out>
+  instructions.py --filter <program> <map>      qemu's -dfilter for the renderer's code: without it all else is printed too"""
 import re
+import struct
 import subprocess
 import sys
 
 MICRO = {"slw", "srw", "sld", "srd", "sraw", "srad", "rlwnm", "rotlw", "rldcl", "rldcr", "rotld", "lmw", "stmw", "lswi", "stswi", "lhau", "lwaux", "lhaux", "mtcrf"}
-MULDIV = {"mulld", "mulhd", "mulhdu", "divd", "divdu", "divw", "divwu", "fdiv", "fdivs", "fsqrt", "fsqrts"}
 LONG = {"mullw": 9, "mulli": 6, "mulhw": 9, "mulhwu": 9, "mulld": 15, "mulhd": 15, "mulhdu": 15, "divw": 32, "divwu": 32, "divd": 64, "divdu": 64,
         "fdiv": 74, "fdivs": 74, "fsqrt": 84, "fsqrts": 84, "mfcr": 34}
 
@@ -64,13 +55,51 @@ def ranges(program, link_map):
     return ",".join(f"{a:#x}..{b - 1:#x}" for a, b in out)
 
 
+SIZES = {"b": 1, "h": 2, "w": 4, "d": 8, "s": 4, "v": 16}
+
+
+def number(reg):
+    return 96 + int(reg[2:]) if reg[0] == "c" else int(reg[1:]) + {"r": 0, "f": 32, "v": 64}[reg[0]]
+
+
+def table(code, out):
+    """ppe.c's Op for each instruction, and the functions' names."""
+    first, last = min(code), max(code)
+    names = {}
+    for c in code.values():
+        names.setdefault(c[0], len(names))
+    on, off = (next(a for a, c in code.items() if c[0] == n) for n in ("trace_on", "trace_off"))
+    with open(out, "wb") as f:
+        f.write(struct.pack("<5I", first, (last - first) // 4 + 1, len(names), on, off))
+        for at in range(first, last + 4, 4):
+            name, op, kind, m, jump, reads, wrote, (which, late, busy), args = code.get(at) or ("", "", "", None, False, [], [], (2, 1, 1), "")
+            ahead, zero = op.startswith("dcbt"), op.startswith("dcbz")
+            flags = (kind == "load") | (kind == "store") << 1 | jump << 2 | (op == "bctr") << 3 | ahead << 4 | zero << 5
+            base = index = 255
+            offset = size = 0
+            if kind or ahead or zero:
+                plain = op.rstrip("x").rstrip("u").lstrip("l").replace("st", "", 1).lstrip("f")
+                size = 4 if op == "stfiwx" else 1 if ahead or zero else SIZES.get(plain[:1], 4)
+                if m:
+                    base, offset = int(m.group(2)[1:]), int(m.group(1))
+                else:
+                    two = args.split(",")[-2:] if not (ahead or zero) else args.split(",")[:2]
+                    base, index = (int(r[1:]) if r[0] == "r" else 255 for r in two)
+                if base == 0 and not (m and op.rstrip("x").endswith("u")):
+                    base = 255
+            pad = lambda regs, n: bytes((sorted({number(r) for r in regs}) + [255] * n)[:n])
+            wrote = [number(r) for r in wrote][:3]
+            f.write(struct.pack("<7B6s3sHxxi", which, late, busy, flags, size, base, index, pad(reads, 6), bytes(wrote + [255] * (3 - len(wrote))),
+                                names.get(name, 0), offset))
+        for n in names:
+            f.write(n.encode()[:63].ljust(64, b"\0"))
+
+
 def main():
     if sys.argv[1] == "--filter":
         return print(ranges(sys.argv[2], sys.argv[3]))
-    program, log = sys.argv[1], sys.argv[2]
-    lines = int(sys.argv[3]) if len(sys.argv) > 3 else 45
     code, name = {}, "?"
-    for l in subprocess.Popen(["powerpc64-linux-gnu-objdump", "-d", "--no-show-raw-insn", program], stdout=subprocess.PIPE, text=True).stdout:
+    for l in subprocess.Popen(["powerpc64-linux-gnu-objdump", "-d", "--no-show-raw-insn", sys.argv[1]], stdout=subprocess.PIPE, text=True).stdout:
         if l.endswith(">:\n"):
             name = l[l.index("<") + 1:-3].lstrip(".")
         elif ":\t" in l:
@@ -78,94 +107,18 @@ def main():
             op, _, args = text.strip().partition(" ")
             op = op.rstrip("+-")
             args = args.split("<")[0].split("#")[0].strip()
-            m = MEM.search(args)
-            kind = "store" if op.startswith("st") else "load" if op[0] == "l" and op not in ("li", "lis", "lwsync") else ""
-            size = 16 if "v" in op[:3] else 8 if op[-1] == "d" or op.endswith("du") else 1 if "b" in op[1:3] else 2 if "h" in op[1:3] else 4
-            jump = op[0] == "b" and op not in ("b", "bl", "blr", "bctrl") and op != "bctr"
-            dest = args.split(",")[0] if kind != "store" and op[0] not in "bc" else ""
+            kind = "store" if op.startswith("st") else "load" if op[0] == "l" and op not in ("li", "lis", "lwsync", "lvsl", "lvsr") else ""
+            jump = op[0] == "b" and op not in ("b", "bl", "blr", "bctr", "bctrl")
             regs = REG.findall(args)
             if (op.startswith("cmp") and "cr" not in args) or (jump and "cr" not in args):
                 regs.insert(0, "cr0")
             wrote = [] if kind == "store" or op[0] == "b" or not regs else [regs[0]]
             reads = regs if not wrote else regs[1:]
+            m = MEM.search(args)
             if kind and op.rstrip("x").endswith("u"):
                 wrote = wrote + [m.group(2) if m else regs[1]]
-            code[int(at, 16)] = (name, op, kind, (m.group(2), int(m.group(1)), size) if m and kind else None, jump, dest, reads, wrote, unit(op, kind, args))
-    on = {a for a, c in code.items() if c[0] == "trace_on"}
-    off = {a for a, c in code.items() if c[0] == "trace_off"}
-    total, events, fn, ops = 0, collections.defaultdict(collections.Counter), collections.Counter(), collections.Counter()
-    table, history, before = [2] * 4096, 0, None
-    stored = {}
-    counting = False
-    clock, used, free, ready = 0, 0, [0] * 4, {} # of the pipeline: the cycle, its units taken, when each is free, and each register
-    find = re.compile(rb"\[\w+/(\w+)/")
-    # (sed throws away what comes before, hundreds of millions of lines, many times faster than this would)
-    part = "/%s/,/%s/p" % tuple("|".join(f"/{a:016x}/".replace("/", r"\/") for a in s) for s in (on, off))
-    for l in subprocess.Popen(["sed", "-n", "-E", part, log], stdout=subprocess.PIPE).stdout:
-        m = find.search(l)
-        if m is None:
-            continue
-        pc = int(m.group(1), 16)
-        if not counting:
-            counting = pc in on
-            continue
-        if pc in off:
-            counting = False
-            continue
-        c = code.get(pc)
-        if before is not None: # the jump before this instruction: taken?
-            taken, slot = pc != before + 4, ((before >> 2) ^ (history << 6)) & 4095
-            if (table[slot] >= 2) != taken:
-                events["mispredicted"][code[before][0]] += 1
-            table[slot] = min(3, table[slot] + 1) if taken else max(0, table[slot] - 1)
-            history = (history << 1 | taken) & 63
-            before = None
-        if c is None:
-            continue
-        name, op, kind, mem, jump, dest, reads, wrote, (which, late, busy) = c
-        at = max(clock, free[which])
-        for r in reads:
-            if ready.get(r, 0) > at:
-                at = ready[r]
-        if at == clock and used == 2:
-            at += 1
-        used = used + 1 if at == clock else 1
-        events["cycles"][name] += at - clock
-        clock = at
-        free[which] = at + busy
-        for r in wrote:
-            ready[r] = at + late
-        total += 1
-        fn[name] += 1
-        ops[op] += 1
-        if jump:
-            before = pc
-        elif op == "bctr":
-            events["mispredicted"][name] += 1
-        if op in MICRO or (op.endswith(".") and op[:-1] in MICRO):
-            events["microcoded"][name] += 1
-        elif op in MULDIV:
-            events["mul/div"][name] += 1
-        if kind:
-            events[kind][name] += 1
-        if mem is not None:
-            base, offset, size = mem
-            if kind == "store":
-                for b in range(offset & ~7, offset + size, 8):
-                    stored[base, b] = total
-            elif any(total - stored.get((base, b), -99) < 50 for b in range(offset & ~7, offset + size, 8)):
-                events["store->load"][name] += 1
-        if dest and dest[0] == "r" and stored:
-            for k in [k for k in stored if k[0] == dest]:
-                del stored[k]
-        if len(stored) > 400:
-            stored = {k: v for k, v in stored.items() if total - v < 50}
-    names = ["cycles", "load", "store", "store->load", "mispredicted", "microcoded", "mul/div"]
-    print(f"{total} instructions; " + ", ".join(f"{n} {sum(events[n].values())}" for n in names))
-    print(f"{'instr.':>9} {'%':>5} " + " ".join(f"{n:>12}" for n in names) + "  function")
-    for f, n in fn.most_common(lines):
-        print(f"{n:9} {100 * n / total:5.1f} " + " ".join(f"{events[k][f]:12}" for k in names) + f"  {f}")
-    print("most used:", ", ".join(f"{o} {n}" for o, n in ops.most_common(24)))
+            code[int(at, 16)] = (name, op, kind, m, jump, reads, wrote, unit(op, kind, args), args)
+    table(code, sys.argv[2])
 
 
 main()

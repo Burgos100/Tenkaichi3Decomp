@@ -3,8 +3,8 @@
  * librsx), big-endian under qemu, into an RSX that is only memory. draw.sh links it with port/tests/ps3fight's
  * linux.c, which is the rest of the console, and runs it.
  *   program <work folder> <the disc's folder> <file.list>...
- * Each list is drawn twice: the textures are made in the first. The second is between trace_on() and
- * trace_off(), for instructions.py to count, and its commands are left in <file.list>.rsx.
+ * Each list is drawn four times: the textures and the meshes are made in the first ones. The last is between trace_on()
+ * and trace_off(), for instructions.py to count, and its commands are left in <file.list>.rsx.
  */
 #include <malloc.h>
 #include <stdint.h>
@@ -109,10 +109,10 @@ int __wrap_main(int argc, char **argv) {
         FILE *f;
 
         gsSkipFrame = i == 3; /* the first frame is the software's: not drawn */
-        for (k = i == 3 ? -1 : 0; k < 2; k++) {
-            if (k == 1) { trace_on(); }
+        for (k = i == 3 ? -1 : 0; k < 4; k++) {
+            if (k == 3) { trace_on(); }
             Port_GsVif1Chain(tadr, tte);
-            if (k == 1) { trace_off(); }
+            if (k == 3) { trace_off(); }
             gsSkipFrame = 0;
         }
         snprintf(path, sizeof(path), "%s.rsx", argv[i]);

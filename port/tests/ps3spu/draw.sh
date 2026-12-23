@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Draws captured lists (capture.sh) again with this checkout's build, see lists.c.
-#   draw.sh <the disc's folder> <capture's work folder> [NNNNN.list...]     TRACE=1: counts the instructions of each part
+#   draw.sh <the disc's folder> <capture's work folder> [NNNNN.list...]     TRACE=1: what they take, by function (ppe.c)
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"; root="$(cd "$here/../../.." && pwd)"; disc="$1"; work="$2"; shift 2
 [ $# -gt 0 ] || set -- $(cd "$work/lists" && ls *0.list)
@@ -30,9 +30,13 @@ ps3dat.HAL, ps3dat.EXE, ps3dat.MAP = pathlib.Path(\"/w/draw\"), pathlib.Path(\"/
 raise SystemExit(ps3dat.main())"' > "$work/draw/dat.txt" || { tail "$work/draw/dat.txt"; exit 1; }
 for l in "$@"; do
     if [ -n "$TRACE" ]; then
-        run bt3-test-be bash -c "mkfifo /tmp/t; f=\$(python3 -B /repo/port/tests/ps3spu/instructions.py --filter /w/draw/fight.elf /w/draw/fight.map)
-            python3 -B /repo/port/tests/ps3spu/instructions.py /w/draw/fight.elf /tmp/t > /w/lists/$l.cost &
-            qemu-ppc64 -cpu power8 -one-insn-per-tb -d nochain,exec -dfilter \$f -D /tmp/t /w/draw/fight.elf /w/draw /disc /w/lists/$l > /w/draw/log.txt 2>&1; wait"
+        run -e PPE_COST bt3-test-be bash -e -c "
+            gcc -O2 -shared -fPIC -o /tmp/ppe.so /repo/port/tests/ps3spu/ppe.c -ldl
+            tool='python3 -B /repo/port/tests/ps3spu/instructions.py'
+            \$tool /w/draw/fight.elf /tmp/table
+            LD_PRELOAD=/tmp/ppe.so PPE_TABLE=/tmp/table PPE_OUT=/w/lists/$l.cost qemu-ppc64 -cpu power8 -one-insn-per-tb -d nochain,cpu \
+                -dfilter \$(\$tool --filter /w/draw/fight.elf /w/draw/fight.map) -D /tmp/log /w/draw/fight.elf /w/draw /disc /w/lists/$l > /w/draw/log.txt 2>&1"
+        head -30 "$work/lists/$l.cost"
     else
         run bt3-test-be qemu-ppc64 -cpu power8 /w/draw/fight.elf /w/draw /disc "/w/lists/$l" > "$work/draw/log.txt" 2>&1 || echo "exit code $?"
     fi
