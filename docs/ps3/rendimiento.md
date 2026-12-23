@@ -59,6 +59,10 @@ líneas «medidas» de la próxima prueba en la consola dirán los de verdad.
 
 ## Diseño: imagen intermedia para 60 (`fps60`, 0 por defecto)
 
+**Estado.** Hecho y probado fuera del juego: la mezcla (`gs_interp3d.c`, `port/tests/ps3interp`) y el paso de dos imágenes por
+paso a la pantalla (`ps3video.c`, `port/tests/ps3video`). **Falta** engancharlos en `gs_rsx3d.c`: hoy `fps60=1` solo usa los
+cuatro búferes, sin intermedia. Nada de esto ha corrido en una consola.
+
 **Qué es.** El juego sigue calculando 30 pasos por segundo. Entre las imágenes n-1 y n se enseña otra con los modelos y la
 cámara a medio camino. No se inventa el futuro: hay que tener n antes de enseñar la intermedia.
 
@@ -72,7 +76,9 @@ lista se anota dónde cae cada bloque de constantes y de qué malla es. Al acaba
 1. n se dibuja como hoy, pero en un búfer que espera;
 2. sus órdenes se copian a un búfer aparte, se cambian en la copia las constantes por las mezcladas y el destino, y el RSX
    las ejecuta con una llamada (`rsxSetCallCommand`). Ni lista, ni estados, ni texturas, ni vértices otra vez;
-3. el RSX enseña la intermedia y, un refresco después, n. Las esperas van en sus órdenes, no en el PPU.
+3. el RSX enseña la intermedia y, un refresco después, n. Las esperas van en sus órdenes (`gcmSetWaitFlip` antes de cada
+   `gcmSetFlip`), no en el PPU, que solo espera a que el paso anterior esté dibujado. `gcmSetFlipImmediate` no sirve: la
+   libgcm del sistema lo rechaza (visto en RPCS3, que la ejecuta tal cual).
 
 **Emparejar.** Una malla que se queda en memoria de vídeo tiene ahí un lugar fijo: ese es su nombre. Lo que se hace nuevo en
 cada imagen (programas 94, 104 y la sombra), por la firma del PC. Cada mitad de la pantalla dividida, con su cámara.
@@ -95,9 +101,12 @@ de lógica, 7 de dibujo y 7 de chip; nada de esto está medido en la consola):
 | `fps60=1`, la intermedia (medio movimiento) | 50 ms | 33 ms |
 | `fps60=1`, la imagen completa | **67 ms** | **50 ms** |
 
-Es decir, **un refresco más, 16,7 ms**, en cualquier caso. `late_input` («Low input lag» del PC: el mando se lee al final de la espera
-y no al principio) lo compensa: las dos cosas juntas quedan como hoy. En PS3 `late_input` está sin probar. Si dibujo y
-chip no caben en un refresco, con `late_input=0` son 83 ms.
+Es decir, un refresco más, contando refrescos enteros. **De media son 24 ms** (`port/tests/ps3video`, pantalla y chip
+simulados, los mismos 7 ms: de 22,4 a 46,4 ms desde que empieza el dibujo), porque la intermedia también se dibuja antes.
+`late_input` («Low input lag» del PC: el mando se lee al final de la espera y no al principio) lo compensa: las dos cosas
+juntas quedan como hoy. En PS3 da la misma pelea y quita los 33 ms de espera entre el mando y la lista
+(`port/tests/ps3fight/late.sh`); en la consola está sin probar. Si dibujo y chip no caben en un refresco, con
+`late_input=0` son 83 ms.
 
 **Coste por paso.**
 - PPU: menos de 1 ms (calculado: 280 KB de órdenes copiadas y unos 1000 bloques de 128 bytes mezclados).
@@ -105,9 +114,10 @@ chip no caben en un refresco, con `late_input=0` son 83 ms.
   veces los píxeles: solo cabe si una imagen baja de unos 14 ms, y eso está sin medir.
 - Memoria: 2 MB de la principal (quedan 17,5) y dos búferes de pantalla más, 7 MB de vídeo a 720p (quedan 58).
 
-**Cuándo se apaga sola.** No hay intermedia en los pasos que duran un refresco (menús), tras un paso saltado, ni si el dibujo del
-último paso pasó de 30 ms en el PPU o las dos imágenes de 30 en el chip; vuelve a probar un par de segundos después. Sin
-intermedia, n sale en su lugar y nunca se espera por ella: el suelo son los 30 de hoy.
+**Cuándo se apaga sola.** No hay intermedia en los pasos que duran un refresco (menús) ni, durante cuatro segundos, cuando los pasos
+salen a más de 37 ms de media con ella; así vuelve a los 30 de hoy sea cual sea el motivo. Un paso suelto que llega tarde
+atrasa a los siguientes un refresco: el primero que iría sobrado sale sin intermedia y los adelanta. Falta: tras un paso
+saltado.
 
 ## Cómo medir
 
