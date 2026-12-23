@@ -5,10 +5,7 @@
   "type": "port",
   "original": {
     "region": "USA",
-    "serial": "SLUS-21678",
-    "files": [
-      { "name": "DBZP.BIN", "sha1": "4f910969e05d9b25c83af7642b60da9949a4348b" }
-    ]
+    "serial": "SLUS-21678"
   },
   "project": "Tenkaichi3Decomp",
   "status": "in-progress",
@@ -21,5 +18,5 @@
     { "label": "PC port it is based on", "url": "https://github.com/z3xox/Tenkaichi3Decomp" },
     { "label": "Decompilation", "url": "https://github.com/z3xox/BT3-Decompiled" }
   ],
-  "notes": "Fork of the PS3 port, made with the help of AI. Measured on a PS3 Slim: menus, sound and fights run, at a steady 30 frames per second in single and split screen, with the scene at 512x448 and the fight's HUD at 720p. Being tested: the scene at 1280x720, and 60 frames per second. No game data included: your own USA disc is needed."
+  "notes": "Fork of the PS3 port, made with the help of AI. Measured on a PS3 Slim: menus, sound and fights run, at a steady 30 frames per second in single and split screen, with the scene at 512x448 and the fight's HUD at 720p. Being tested: the scene at 1280x720, and 60 frames per second."
 }
