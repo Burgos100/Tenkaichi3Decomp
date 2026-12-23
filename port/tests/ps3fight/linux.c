@@ -62,6 +62,9 @@ const char *volatile gPortLastFile;
 unsigned gPortOversleepUs;
 void Port_DiagBlank(void) {}
 void Port_DiagFrame(unsigned long long a, unsigned long long b, unsigned long long c) {}
+uint64_t gListPart[PARTS], gListPartAt;
+int gListPartNow;
+void Port_DiagList(int skipped) {}
 int Port_DiagStage(const char *what) { fprintf(stderr, "stage: %s\n", what); return 1; }
 void Port_DiagRead(uint64_t bytes, uint64_t us) {}
 

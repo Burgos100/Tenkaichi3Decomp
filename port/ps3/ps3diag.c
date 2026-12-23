@@ -4,7 +4,8 @@
  * on the USB drive (Port_LogPath), says how far the program got and how it ran:
  *   - a line for each stage and scene, closed on the drive before the game goes on, so that it outlives a hang;
  *   - a line for each stretch of one scene, every STRETCH_S at the most: the picture's time and its parts, what the
- *     sound and the reading took, the memory;
+ *     sound and the reading took, the memory; and a second one with the drawing's own parts, for a step whose picture
+ *     is drawn and for one whose picture is skipped;
  *   - if the game stands still for STALL_S: the last file it read and the last it printed.
  * It is written with LV2's own calls: the C library's locks are the game thread's.
  */
@@ -20,6 +21,7 @@
 #include <ppu-lv2.h>
 #include "ps3_config.h"
 #include "ps3diag.h"
+#include "ps3parts.h"
 
 #define STALL_S 8
 #define STRETCH_S 20
@@ -49,6 +51,11 @@ static unsigned sWorstFrameNs, sWorstReadUs; /* of the stretch */
 static volatile unsigned sLate; /* pictures that took more than the two blanks of a fight's */
 static volatile unsigned sScenes; /* scenes so far; what the present one is: */
 static int sMenu, sBattle = -1;
+
+/* The lists' parts (ps3parts.h), of the drawn ones and of the skipped ones, and how many there were. */
+uint64_t gListPart[PARTS], gListPartAt;
+int gListPartNow = PART_NONE;
+static volatile uint64_t sPart[2][PARTS], sLists[2];
 
 static unsigned free_kb(void) {
     struct { u32 total, available; } memory = {0, 0};
@@ -109,6 +116,26 @@ static void put_tail(void) {
     put("ultimos mensajes: %s", text);
 }
 
+/* A step's drawing in microseconds and its parts, since the last call. */
+static void put_parts(int skipped, char *text, size_t size) {
+    static const char *const kName[PART_WAIT] = {"VIF", "programas VU", "GIF", "subidas", "resumen", "texturas", "RSX"};
+    static uint64_t before[2][PARTS], lists[2];
+    uint64_t n = sLists[skipped] - lists[skipped], d = (n != 0 ? n : 1) * sysGetTimebaseFrequency();
+    unsigned us[PART_WAIT], all = 0, i, at;
+
+    lists[skipped] += n;
+    for (i = 0; i < PART_WAIT; i++) {
+        uint64_t now = sPart[skipped][i];
+        us[i] = (unsigned)((now - before[skipped][i]) * 1000000u / d);
+        before[skipped][i] = now;
+        all += us[i];
+    }
+    at = (unsigned)snprintf(text, size, "%u a %u us:", (unsigned)n, all);
+    for (i = 0; i < PART_WAIT && at < size; i++) {
+        at += (unsigned)snprintf(text + at, size - at, "%s %s %u", i == 0 ? "" : " +", kName[i], us[i]);
+    }
+}
+
 static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
     static uint64_t frames, list, slept, rest, reads, bytes, us, waited, rsx;
     static unsigned skipped, lateBefore, slowBefore;
@@ -119,6 +146,7 @@ static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
     unsigned worstRead = __atomic_exchange_n(&sWorstReadUs, 0, __ATOMIC_RELAXED);
     unsigned kb = (unsigned)((sReadBytes - bytes) / 1024), ms = (unsigned)((sReadUs - us) / 1000);
     unsigned late = 0, mixUs = 0, slow = sLate, w, g;
+    char drawn[200], skippedOnes[200];
 
     Port_AudioStats(&late, &mixUs);
     Port_Ps3VideoTimes(&waitNs, &rsxNs);
@@ -132,6 +160,9 @@ static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
         scene, seconds, (unsigned)n, gPortSkipped - skipped, slow - slowBefore, (l + s + r) / 10, (l + s + r) % 10, r / 10, r % 10,
         (l - w) / 10, (l - w) % 10, s / 10, s % 10, w / 10, w % 10, worst / 10, worst % 10, g / 10, g % 10, late - lateBefore, mixUs, kb, ms, (unsigned)(sReads - reads), bestSecond / 1024, worstRead,
         gPortOversleepUs, free_kb(), Port_HeapUsedKb(), gPortLastFile);
+    put_parts(0, drawn, sizeof(drawn));
+    put_parts(1, skippedOnes, sizeof(skippedOnes));
+    put("  dibujo por paso: dibujados %s; saltados %s", drawn, skippedOnes);
     frames += n;
     list = sListNs;
     slept = sSleptNs;
@@ -283,6 +314,17 @@ void Port_DiagFrame(unsigned long long listNs, unsigned long long sleptNs, unsig
     if (all > sWorstFrameNs) {
         sWorstFrameNs = all < 4000000000ull ? (unsigned)all : 4000000000u;
     }
+}
+
+void Port_DiagList(int skipped) {
+    int i;
+
+    ListPart(PART_NONE);
+    for (i = 0; i < PARTS; i++) {
+        sPart[skipped != 0][i] += gListPart[i];
+        gListPart[i] = 0;
+    }
+    sLists[skipped != 0]++;
 }
 
 void Port_DiagRead(uint64_t bytes, uint64_t us) {

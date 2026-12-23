@@ -158,7 +158,7 @@ static uint64_t sSlowTest, sSlowAlpha, sSlowZbuf, sSlowFrame, sSlowPrim, sSlowTe
 static uint64_t sSlow2Test, sSlow2Alpha, sSlow2Zbuf, sSlow2Frame, sSlow2Prim, sSlow2Tex0, sSlow2Clamp;
 static uint64_t sProfTest, sProfAlphaReg, sProfZbuf, sProfFrame, sProfPrim0, sProfTex0, sProfClamp;
 static uint64_t sTriTest, sTriAlpha, sTriZbuf, sTriFrame, sTriPrim, sTriTex0, sTriClamp;
-static uint64_t sProfRasterNs, sProfUploadNs, sProfWalkNs, sProfStoreNs, sProfPresentNs, sProfDecodeNs, sProfHashNs;
+static uint64_t sProfRasterNs, sProfWalkNs, sProfStoreNs, sProfPresentNs, sProfDecodeNs;
 static uint64_t sProfBeginNs, sProfGpuListNs; /* temporary: walk phases */
 static unsigned sProfWalkCalls;
 static uint64_t sProfTriNs, sProfSprNs; /* the raster's two fast paths, to see which one to attack */
@@ -170,7 +170,6 @@ static int32_t sMspDu[5][4];        /* the u steps (16.16 texels) each loop saw,
 static unsigned sMspDuPix[5][4];
 /* The menu triangles the fast spans take, and those their state almost fits (to see what keeps them out). */
 static uint32_t sMenuTri, sMenuPix, sMenuNear, sMenuNearCol;
-static uint64_t sProfVifNs, sProfGifNs, sProfUnpackNs; /* (the first two include the raster and uploads) */
 static unsigned sGifIters, sGifPacked, sGifReglist, sGifImage, sGifNop; /* the GIF parser's work */
 static unsigned sFastTexDecodes, sFastTexPals, sFastTexHits, sFastTexTexels, sFastTexStale, sFastTexFresh; /* textures decoded into the fast path's cache, palettes re-read, and index-buffer hits */
 static unsigned sFastTexReject[5]; /* why fasttex_get refused a texture: psm, palette, size, frame pages, depth pages */
@@ -179,6 +178,7 @@ static int sUpDbgDone;
 /* the dumps' file names (local `name`), numbered */
 #if defined(PORT_PS3)
 #include "ps3_config.h"
+#include "ps3parts.h"
 #define UPDUMP_NAME(fmt, n) snprintf(name, sizeof name, "%s" fmt, Port_WritePath(""), n)
 #else
 #define UPDUMP_NAME(fmt, n) snprintf(name, sizeof name, fmt, n)
@@ -4623,7 +4623,8 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
     uint32_t bits, total, i;
     int skipMirror = 0; /* N2: this upload's mirror write is deferred to the native path */
 #if defined(PORT_PS3)
-    uint64_t ut0, h = 0, content = 0;
+    uint64_t h = 0, content = 0;
+    int part;
     UpKey *upEntry = NULL;
     uint32_t upFirst = 0, upLast = 0, upTpos0;
     int fbpic; /* a picture straight into a display buffer (the menus' background movie): never cached */
@@ -4648,7 +4649,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
     if (sTexDumpArmed && sFrame > sTexDumpFrame) {
         sTexDumpArmed = 0;
     }
-    ut0 = now_ns();
+    part = ListPart(PART_UPLOAD);
     upTpos0 = gs.tpos;
 #endif
     /* A picture uploaded straight into a display buffer (the movies: page 0, 512 wide, the second buffer 448 lines
@@ -4719,18 +4720,18 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
         } else if (fbpic) {
             h = page_mix((uint64_t)sFrame * 0x9E3779B97F4A7C15ull, bytes);
         } else {
-            uint64_t ht0 = now_ns();
+            ListPart(PART_HASH);
             h = hash_bytes64(p, bytes);
-            sProfHashNs += now_ns() - ht0;
+            ListPart(PART_UPLOAD);
         }
         /* The texture cache keys an expansion by the bytes themselves, not by this upload event: several
            static pictures take turns in the menus' scratch block, and any one of them re-sent unchanged must
            keep its expansion. A skipped mirror write still needs the real hash for that identity. */
         content = h;
         if ((skipMirror || skiphash) && !fbpic) {
-            uint64_t ct0 = now_ns();
+            ListPart(PART_HASH);
             content = hash_bytes64(p, bytes);
-            sProfHashNs += now_ns() - ct0;
+            ListPart(PART_UPLOAD);
         }
         if (same_key) {
             /* N1: the record's serial is the texture-slot identity. The page generation also moves when a
@@ -4772,7 +4773,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
                     fflush(stderr);
                     sUpDbg3000++;
                 }
-                sProfUploadNs += now_ns() - ut0;
+                ListPart(part);
                 return;
             }
             if (skiphash || e->hash != h) {
@@ -5045,7 +5046,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
 #endif
     }
 #if defined(PORT_PS3)
-    sProfUploadNs += now_ns() - ut0;
+    ListPart(part);
 #endif
 }
 
@@ -5279,13 +5280,11 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
             }
             sStat[2] += qwc;
 #if defined(PORT_PS3)
-            {
-                uint64_t gt0 = now_ns();
-                Gs_Gif((const uint8_t *)&w[i], qwc, le);
-                sProfGifNs += now_ns() - gt0;
-            }
-#else
+            ListPart(PART_GIF);
+#endif
             Gs_Gif((const uint8_t *)&w[i], qwc, le);
+#if defined(PORT_PS3)
+            ListPart(PART_VIF);
 #endif
             i += qwc * 4;
             direct -= qwc;
@@ -5296,17 +5295,11 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
                first was a fifth of all the copying of a frame; the vertex data is copied again by the unpack.) */
             const uint32_t *b = &w[i];
             uint32_t c = (pend >> 24) & 0x7F, pn = (pend >> 16) & 0xFF;
-#if defined(PORT_PS3)
-            uint64_t ut0 = now_ns();
-#endif
             if (c == 0x20) { GsVu1_SetMask(b[0]); }
             else if (c == 0x30) { GsVu1_SetRow(b); }
             else if (c == 0x31) { GsVu1_SetCol(b); }
             else if (c == 0x4A) { GsVu1_Program(pend & 0xFFFF, b, need); }
             else { GsVu1_Unpack(c, pn, pend & 0xFFFF, b); }
-#if defined(PORT_PS3)
-            sProfUnpackNs += now_ns() - ut0;
-#endif
             i += need;
             need = 0;
             continue;
@@ -5321,17 +5314,11 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
             if (have == need) {
                 uint32_t c = (pend >> 24) & 0x7F, pn = (pend >> 16) & 0xFF;
                 if (need <= 2048) {
-#if defined(PORT_PS3)
-                    uint64_t ut0 = now_ns();
-#endif
                     if (c == 0x20) { GsVu1_SetMask(buf[0]); }
                     else if (c == 0x30) { GsVu1_SetRow(buf); }
                     else if (c == 0x31) { GsVu1_SetCol(buf); }
                     else if (c == 0x4A) { GsVu1_Program(pend & 0xFFFF, buf, need); }
                     else { GsVu1_Unpack(c, pn, pend & 0xFFFF, buf); }
-#if defined(PORT_PS3)
-                    sProfUnpackNs += now_ns() - ut0;
-#endif
                 }
                 need = have = 0;
             }
@@ -5353,6 +5340,13 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
         case 0x03: GsVu1_SetBase(imm); break;
         case 0x04: GsVu1_SetItop(imm); break;
         case 0x05: GsVu1_SetMode(imm); break;
+#if defined(PORT_PS3)
+        case 0x14: case 0x15: case 0x17:
+            ListPart(PART_VU);
+            GsVu1_Call(cmd == 0x17 ? -1 : (int)imm);
+            ListPart(PART_VIF);
+            break;
+#else
         case 0x14: case 0x15: case 0x17: { /* (BT3_DRAW_LOG: the time in vertex programs, their draws in it) */
             extern uint64_t gDrawVuNs;
             uint64_t t0 = now_ns();
@@ -5360,6 +5354,7 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
             gDrawVuNs += now_ns() - t0;
             break;
         }
+#endif
         case 0x20: need = 1; break;
         case 0x30: case 0x31: need = 4; break;
         case 0x4A: need = (num ? num : 256) * 2; break;
@@ -5834,7 +5829,10 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
                 extern int Port_Setting(const char *name, int def);
                 sDrawEvery = Port_Setting("test_draw_every", 1);
             }
+            int skipped = gsSkipFrame; /* (the end of the list decides about the coming one) */
+
             gPortSleptNs = 0;
+            ListPart(PART_VIF);
             if (sDrawEvery <= 1 || sLists++ % (unsigned)sDrawEvery == 0) {
                 extern int gRsx3dPair; /* port/ps3/gs_rsx3d.c */
                 run_chain(tadr, tte);
@@ -5843,6 +5841,7 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
                 }
             }
             list = now_ns() - e0;
+            Port_DiagList(skipped);
             gap = prevStart != 0 ? e0 - prevStart : 0;
             prevStart = e0;
             rest = gap > list + slept ? gap - list - slept : 0;
@@ -5971,9 +5970,6 @@ static void chain_block(const uint32_t *tag, const uint32_t *data, uint32_t qwc,
        numerically and must not be swapped. Only REF blocks marked Dma_AddRefLe() come straight
        from a little-endian PS2 file. */
     int le = tag[2] == GS_REF_LE_MARKER;
-#if defined(PORT_PS3)
-    uint64_t vt0 = now_ns();
-#endif
     sStat[0]++;
 #if defined(PORT_PS3)
     if (sFrame == 0 && sStat[0] <= 8) { fprintf(stderr, "bt3: VIF block[%u] begin qwc=%u tte=%d le=%d\n", sStat[0], qwc, tte, le); fflush(stderr); }
@@ -5987,7 +5983,6 @@ static void chain_block(const uint32_t *tag, const uint32_t *data, uint32_t qwc,
     vif(data, qwc * 4, le);
 #if defined(PORT_PS3)
     if (sFrame == 0 && sStat[0] <= 8) { fprintf(stderr, "bt3: VIF block[%u] done\n", sStat[0]); fflush(stderr); }
-    sProfVifNs += now_ns() - vt0;
 #endif
 }
 
@@ -6181,6 +6176,12 @@ static void run_chain(uint32_t tadr, int tte) {
 #endif
 }
 
+#if defined(PORT_PS3)
+static double part_ms(int part) { /* of the list that ends (without what it calls, unlike the others) */
+    return (double)gListPart[part] * 1e3 / (double)sysGetTimebaseFrequency();
+}
+#endif
+
 static void chain_end(void) {
 #if defined(PORT_PS3)
     extern void Port_StageTrace(const char *what);
@@ -6321,7 +6322,6 @@ static void chain_end(void) {
     sMissingTex = 0;
 #if defined(PORT_PS3)
     if (perf_log_on() && (sFrame % 10) == 0) {
-        extern uint64_t gDrawVuNs;
         {
             /* Once: what this emulator gives us for a plain integer loop, to tell a slow loop from slow
                emulation. About four instructions an iteration. */
@@ -6371,14 +6371,14 @@ static void chain_end(void) {
         fprintf(stderr, "bt3: PROF frame=%u walk=%.1fms raster=%.1fms dec=%.1fms upload=%.1fms hash=%.1fms store=%.1fms present=%.1fms "
                         "begin=%.1fms list=%.1fms calls=%u "
                         "tri=%.1fms spr=%.1fms span=%.1fms sspan=%.1fms fill=%.1fms menu(t=%u p=%u near=%u col=%08x) msp(r=%u,%u o=%u,%u f=%u,%u g=%u,%u c=%u,%u) "
-                        "vif=%.1fms gif=%.1fms unpack=%.1fms vu=%.1fms "
+                        "vif=%.1fms gif=%.1fms vu=%.1fms tex=%.1fms rsx=%.1fms wait=%.1fms "
                         "prims=%u sprites=%u pix(w=%u out=%u) tri(t=%u p=%u f=%u s=%u) spr(f=%u s=%u) tex(4=%u 8=%u 16=%u 32=%u) blend=%u depth=%u alpha=%u mask=%u "
                         "dfunc=%u,%u,%u,%u dwrite=%u tgts=%u,%u,%u,%u,%u miss=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u "
                         "stat(t=%u v=%u d=%u g=%u r=%u vt=%u i=%u) gifit=%u p=%u rl=%u im=%u nop=%u "
                         "ftx(dec=%u/%u/%u pal=%u hit=%u tex=%u rej=%u,%u,%u,%u,%u) m2d(hit=%u miss=%u norec=%u stale=%u map=%u/%u mapkb=%u) up(calls=%u hits=%u new=%u chg=%u gen=%u bytes=%llu hitbytes=%llu) "
                         "upfmt(4=%llu 8=%llu 16=%llu 32=%llu big=%u/%llu)\n",
                 sFrame, (double)sProfWalkNs / 1e6, (double)sProfRasterNs / 1e6, (double)sProfDecodeNs / 1e6,
-                (double)sProfUploadNs / 1e6, (double)sProfHashNs / 1e6,
+                part_ms(PART_UPLOAD), part_ms(PART_HASH),
                 (double)sProfStoreNs / 1e6, (double)sProfPresentNs / 1e6,
                 (double)sProfBeginNs / 1e6, (double)sProfGpuListNs / 1e6, sProfWalkCalls,
                 (double)sProfTriNs / 1e6, (double)sProfSprNs / 1e6,
@@ -6387,8 +6387,7 @@ static void chain_end(void) {
                 sMenuPathPix[0], sMenuPathSpans[0], sMenuPathPix[1], sMenuPathSpans[1],
                 sMenuPathPix[2], sMenuPathSpans[2], sMenuPathPix[3], sMenuPathSpans[3],
                 sMenuPathPix[4], sMenuPathSpans[4],
-                (double)sProfVifNs / 1e6,
-                (double)sProfGifNs / 1e6, (double)sProfUnpackNs / 1e6, (double)gDrawVuNs / 1e6,
+                part_ms(PART_VIF), part_ms(PART_GIF), part_ms(PART_VU), part_ms(PART_TEXTURE), part_ms(PART_RSX), part_ms(PART_WAIT),
                 sProfPrims, sProfSprites,
                 sPix[3], sPix[0], sTriTested, sTriPassed, sFastTri, sSlowTri, sFastSpr, sSlowSpr,
                 sProfTex[0], sProfTex[1], sProfTex[2], sProfTex[3],
@@ -6440,13 +6439,12 @@ static void chain_end(void) {
     memset(sFastTexReject, 0, sizeof(sFastTexReject));
     sProfBlend = sProfDepth = sProfAlpha = sProfMask = sProfPrims = sProfSprites = sProfDepthWrite = 0;
     sFastTri = sSlowTri = sFastSpr = sSlowSpr = 0;
-    sProfRasterNs = sProfUploadNs = sProfWalkNs = sProfStoreNs = sProfPresentNs = sProfDecodeNs = sProfHashNs = 0;
+    sProfRasterNs = sProfWalkNs = sProfStoreNs = sProfPresentNs = sProfDecodeNs = 0;
     sProfBeginNs = sProfGpuListNs = 0;
     sProfWalkCalls = 0;
     sProfTriNs = sProfSprNs = 0;
     sProfSpanNs = sProfSprSpanNs = sProfFillNs = 0;
     sMenuTri = sMenuPix = sMenuNear = 0;
-    sProfVifNs = sProfGifNs = sProfUnpackNs = 0;
     sGifIters = sGifPacked = sGifReglist = sGifImage = sGifNop = 0;
     sFastTexDecodes = sFastTexPals = sFastTexHits = sFastTexTexels = sFastTexStale = sFastTexFresh = 0;
     sMenu2dHits = sMenu2dMisses = sMenu2dNoRec = sMenu2dStale = 0;

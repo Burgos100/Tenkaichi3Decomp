@@ -24,5 +24,7 @@ void Port_Ps3VideoPresent(const uint32_t *xrgb, uint32_t width, uint32_t height)
 int sysGetTimebaseFrequency(void) { return 79800000; }
 long long sysGetSystemTime(void) { return 0; }
 int gRsx3dPair;
+uint64_t gListPart[PARTS], gListPartAt;
+int gListPartNow;
 int Gs_Rsx3dNext(void) { return 0; }
 #endif
