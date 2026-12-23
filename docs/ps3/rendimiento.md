@@ -40,10 +40,9 @@ líneas «medidas» de la próxima prueba en la consola dirán los de verdad.
 | | Cuesta hoy | Por qué se ganaría | Esfuerzo | Riesgo |
 |---|---|---|---|---|
 | 1. Medir otra vez en la consola | | lo de arriba cambia el reparto entero | nada | nada |
-| 2. Imagen intermedia para 60 | una imagen más por paso | la lógica sigue a 30 y va en su hilo: en 33,3 ms caben dos imágenes si cada una baja de 16; el PC lo hace (`GsGpu_Interp*`) | alto | medio, y un refresco más de retraso |
-| 3. Juntar en memoria las funciones del dibujo | 0,6-0,9 ms de 5-7 (modelo) son fallos de la caché de instrucciones | hoy caen según el orden de los objetos | bajo | bajo |
-| 4. Resumir menos veces los mismos bloques | `blk_id` y `Gs_PageHash`, 0,7-1 ms (modelo) | lo más caro que queda | medio | medio |
-| 5. Reiniciar el anillo de órdenes sin esperar al chip | hasta 6,5 ms una de cada muchas imágenes (calculado) | lo siguiente cabe delante de lo que el chip lee | bajo | medio |
+| 2. Imagen intermedia para 60 | una imagen más por paso | abajo, «Diseño» | alto | medio |
+| 3. Resumir menos veces los mismos bloques | `blk_id` y `Gs_PageHash`, 0,7-1 ms (modelo) | lo más caro que queda | medio | medio |
+| 4. Reiniciar el anillo de órdenes sin esperar al chip | hasta 6,5 ms una de cada muchas imágenes (calculado) | lo siguiente cabe delante de lo que el chip lee | bajo | medio |
 
 ## Lo que no merece la pena
 
@@ -55,6 +54,60 @@ líneas «medidas» de la próxima prueba en la consola dirán los de verdad.
   funciones llenas de decisiones, que es lo que peor hace un SPU. Volver a mirarlo si la consola dice otra cosa.
 - **Juntar dibujos con el mismo estado**: el de Vita no ganó; aquí casi todos cambian de textura.
 - **El chip gráfico**: no es el límite.
+- **Juntar en memoria las funciones del dibujo**: el código que toca una lista ocupa 70 KB y la caché de instrucciones, 32.
+  Puestas en el mejor orden, de 5,29 a 5,18 ms (modelo), y en la consola la comparte además el hilo del juego.
+
+## Diseño: imagen intermedia para 60 (`fps60`, 0 por defecto)
+
+**Qué es.** El juego sigue calculando 30 pasos por segundo. Entre las imágenes n-1 y n se enseña otra con los modelos y la
+cámara a medio camino. No se inventa el futuro: hay que tener n antes de enseñar la intermedia.
+
+**Cómo lo hace el PC** (`gs_draw.c`, `interp_*`). Guarda la lista de dibujos, empareja cada bloque de constantes de n con el de
+n-1 que dibuja la misma malla (firma de sus primeros vértices; entre iguales, los huesos más parecidos), mezcla las matrices
+y vuelve a dibujar todo dos veces. La cámara va por la raíz cuadrada de su cambio, no por la media de las matrices, que
+encoge el escenario en los giros. Los efectos, que el juego ya transforma él mismo, se emparejan pieza a pieza.
+
+**Aquí, lo más barato.** No hay lista de dibujos que repetir: están las órdenes del RSX, ya hechas. Mientras se recorre la
+lista se anota dónde cae cada bloque de constantes y de qué malla es. Al acabar:
+1. n se dibuja como hoy, pero en un búfer que espera;
+2. sus órdenes se copian a un búfer aparte, se cambian en la copia las constantes por las mezcladas y el destino, y el RSX
+   las ejecuta con una llamada (`rsxSetCallCommand`). Ni lista, ni estados, ni texturas, ni vértices otra vez;
+3. el RSX enseña la intermedia y, un refresco después, n. Las esperas van en sus órdenes, no en el PPU.
+
+**Emparejar.** Una malla que se queda en memoria de vídeo tiene ahí un lugar fijo: ese es su nombre. Lo que se hace nuevo en
+cada imagen (programas 94, 104 y la sombra), por la firma del PC. Cada mitad de la pantalla dividida, con su cámara.
+
+| Caso | Qué hace |
+|---|---|
+| Corte de cámara | sin intermedia: n sale en su lugar. Se sabe por el cambio de la cámara (más de 300 píxeles) o, sin escenario, por los luchadores |
+| Teletransporte | la pieza que salta más de media pantalla se queda en n: aparece ya en su destino |
+| Malla que no estaba en n-1 | del escenario, con la cámara; de un luchador, en n |
+| HUD y textos | los de n en las dos: a 30, como hoy |
+| Efectos (polvo, auras, rayos, agua) | primera versión: los de n. **Se verán temblar respecto a lo que rodean** al mover la cámara; la segunda los empareja por piezas, como el PC |
+| Cámara que cruza el suelo entre n-1 y n | el PC lo mira triángulo a triángulo; aquí esos vértices están en memoria de vídeo, lentísima de leer. No se mira |
+
+**Retraso del mando: lo decide el usuario.** Desde que se lee el mando hasta que se ve la imagen que responde (calculado con 7 ms
+de lógica, 7 de dibujo y 7 de chip; nada de esto está medido en la consola):
+
+| | `late_input=0` (hoy) | `late_input=1` |
+|---|---|---|
+| `fps60=0` | 50 ms | 33 ms o menos |
+| `fps60=1`, la intermedia (medio movimiento) | 50 ms | 33 ms |
+| `fps60=1`, la imagen completa | **67 ms** | **50 ms** |
+
+Es decir, **un refresco más, 16,7 ms**, en cualquier caso. `late_input` («Low input lag» del PC: el mando se lee al final de la espera
+y no al principio) lo compensa: las dos cosas juntas quedan como hoy. En PS3 `late_input` está sin probar. Si dibujo y
+chip no caben en un refresco, con `late_input=0` son 83 ms.
+
+**Coste por paso.**
+- PPU: menos de 1 ms (calculado: 280 KB de órdenes copiadas y unos 1000 bloques de 128 bytes mezclados).
+- Chip: el doble. 13-16 de 33,3 ms con la escena a 448 líneas (6,2-7,8 por imagen, consola). Con `scene_height=720`, cuatro
+  veces los píxeles: solo cabe si una imagen baja de unos 14 ms, y eso está sin medir.
+- Memoria: 2 MB de la principal (quedan 17,5) y dos búferes de pantalla más, 7 MB de vídeo a 720p (quedan 58).
+
+**Cuándo se apaga sola.** No hay intermedia en los pasos que duran un refresco (menús), tras un paso saltado, ni si el dibujo del
+último paso pasó de 30 ms en el PPU o las dos imágenes de 30 en el chip; vuelve a probar un par de segundos después. Sin
+intermedia, n sale en su lugar y nunca se espera por ella: el suelo son los 30 de hoy.
 
 ## Cómo medir
 
