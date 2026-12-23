@@ -104,10 +104,8 @@ la lista, si no son los que ya estaban.
 | C = As, Ad, FIX | SRC_ALPHA, DST_ALPHA, CONSTANT_ALPHA (`rsxSetBlendColor`) |
 | As > 0x80 | `stsel.w = 1`: el shader multiplica por el alfa y el factor de origen es ONE |
 | `TEST.ATE` | `rsxSetAlphaFunc` con referencia (AREF − 0,5)·255/128. Solo AFAIL = KEEP, como el PC. **[medido]** |
-| `TEST.ZTST`, `ZBUF.ZMSK` | `rsxSetDepthFunc`, `rsxSetDepthWriteEnable` |
 | `FRAME.FBMSK` | `rsxSetColorMask` por canal completo. Máscaras parciales: contar y omitir |
 | `TEST.DATE`, `FBA` | **Bit 0 de la plantilla** = bit 7 del alfa, como en Vita. **[medido]** |
-| `SCISSOR` | `rsxSetScissor` |
 
 - **Por qué plantilla y no un segundo destino de color como el PC:** el bit 7 no cabe en un alfa donde 0x80 ya es 1,0. Un
   segundo destino (MRT) doblaría la escritura de cada píxel; la plantilla ya viene en Z24S8.
