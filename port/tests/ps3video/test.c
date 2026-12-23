@@ -264,8 +264,9 @@ int main(int argc, char **argv) {
         {{"a fight, fps60=0", 0, 2, 0, 0, 7000, 7000}, 30.0, 22.4, 34},
         {{"a fight, fps60=1", 1, 2, 0, 0, 7000, 7000}, 60.0, 46.4, 58},
         {{"a fight, the drawing takes 3 to 10 ms", 1, 2, 7000, 0, 3000, 7000}, 58.5, 46.4, 60},
-        {{"a fight, one step in 50 comes three blanks late", 1, 2, 3000, 50, 5000, 7000}, 57.7, 49.6, 110},
-        {{"a fight, a picture takes the chip 14 ms", 1, 2, 2000, 0, 5000, 14000}, 57.7, 75.6, 85},
+        {{"a fight, one step in 50 comes three blanks late", 1, 2, 3000, 50, 5000, 7000}, 56.8, 49.6, 110},
+        {{"a fight, a picture takes the chip 14 ms", 1, 2, 2000, 0, 5000, 14000}, 31.0, 60.0, 135}, /* 30, if the flips stop it */
+        {{"a fight, a picture takes the chip 18 ms", 1, 2, 2000, 0, 5000, 18000}, 30.0, 60.0, 135},
         {{"menus, fps60=0", 0, 1, 0, 0, 5000, 5000}, 59.9, 33.3, 34},
         {{"menus, fps60=1", 1, 1, 0, 0, 5000, 5000}, 59.9, 33.3, 34},
         {{"menus and fights by turns, late ones and cuts", 1, 0, 3000, 40, 4000, 6000}, 55.0, 42.0, 110},

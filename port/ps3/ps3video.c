@@ -51,6 +51,9 @@ static int sHadBetween;    /* the last step had */
 static uint32_t sPicture;  /* the steps handed to the RSX */
 static uint32_t sFlips;    /* the flips among its commands */
 static int64_t sRestUs;    /* what the RSX takes for the last part of a step with two pictures */
+static uint64_t sSentAt;   /* when the last step was handed to the RSX, */
+static int64_t sStepUs;    /* and how long one takes of late: with two pictures it must still be two blanks, */
+static uint64_t sAloneTo;  /* or there is none between until then */
 #define LABEL(i) (*(vu32 *)gcmGetLabelAddress(i))
 #define LABEL_FLIP 1       /* the system's own: not 0 from a flip's command until it is on the screen */
 #define LABEL_DRAWN 64     /* sPicture, once the RSX has drawn it */
@@ -961,7 +964,15 @@ static int video_flip(uint8_t back) {
     if (sFps60) {
         extern unsigned gPortVBlanks; /* plat_stub.c */
         static unsigned blank[3];
+        uint64_t now = sysGetSystemTime();
+        int64_t took = (int64_t)(now - sSentAt);
 
+        sSentAt = now;
+        sStepUs = sSteady ? (sStepUs * 7 + (took < 50000 ? took : 50000)) / 8 : 33367;
+        if (sHadBetween && sStepUs > 37000) {
+            sAloneTo = now + 4000000;
+            sStepUs = 33367;
+        }
         video_stamp(sStampPair * 2 + 1);
         rsxSetWriteBackendLabel(sContext, LABEL_DRAWN, ++sPicture);
         if (sBetween >= 0) {
@@ -1045,7 +1056,7 @@ int Port_Ps3VideoBeginRsx(uint32_t *offset, uint32_t *pitch, uint32_t *width, ui
 int Port_Ps3VideoBetween(uint32_t *offset) {
     uint32_t left;
 
-    if (!sFps60 || !sSteady) {
+    if (!sFps60 || !sSteady || sSentAt < sAloneTo) {
         return 0;
     }
     /* A step that comes late moves all that follow by a blank. If this picture would be ready even before the last one

@@ -15,4 +15,4 @@ cat > /tmp/test.o; powerpc64-linux-gnu-objcopy -R .gnu.attributes /tmp/test.o
       sysUtilUnregisterCallback; do echo "long $f(void) { return 0; }"; done; } > /tmp/absent.c
 powerpc64-linux-gnu-gcc -mabi=elfv1 -static -Wl,-z,muldefs -Wl,--no-warn-mismatch /tmp/absent.c /tmp/test.o -o /tmp/test
 failed=0; for stalls in 0 1; do echo "the chip waits for the blank in a flip'"'"'s command: $stalls"
-    for i in 0 1 2 3 4 5 6 7; do qemu-ppc64 -cpu power8 /tmp/test $i $stalls || failed=1; done; done; exit $failed'
+    for i in 0 1 2 3 4 5 6 7 8; do qemu-ppc64 -cpu power8 /tmp/test $i $stalls || failed=1; done; done; exit $failed'
