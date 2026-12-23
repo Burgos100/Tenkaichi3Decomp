@@ -73,10 +73,10 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 
 | Id | Tarea | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|
-| 2.1 | Medir: ms por tick de lógica, por módulo | `ps3-runtime` | 1.7 | Tabla con las 20 funciones más caras | en curso, con la 2.3 |
+| 2.1 | Medir: ms por tick de lógica, por módulo | `ps3-runtime` | 1.7 | Tabla con las 20 funciones más caras | hecha (`docs/ps3/float.md`) |
 | 2.2 | Estudio del float por hardware en el PPU: qué cambia respecto a la PS2 (truncado, sin infinitos) y qué hizo Vita | `ps3-runtime` | — | Informe con opción recomendada y prueba pequeña que compila | hecha |
-| 2.3 | Aplicarlo al juego (ABI de todos los objetos a la vez) | `ps3-runtime` | 1.8, 2.2 | Pelea completa; divergencia frente al PC medida y aceptada | en curso |
-| 2.4 | VU0 (matrices y vectores) con AltiVec | `ps3-runtime` | 2.3 | Solo si hace falta: la lógica ya usa 11-15 ms de los 33 de cada imagen en RPCS3 | bloqueada |
+| 2.3 | Aplicarlo al juego (ABI de todos los objetos a la vez) | `ps3-runtime` | 1.8, 2.2 | Pelea completa; divergencia frente al PC medida y aceptada | hecha: `BT3_FLOAT=exact`; lógica de la demo de 10,8 a 1,7 ms en RPCS3, idéntica al PC bajo qemu. Falta la consola. En RPCS3 la pelea se aparta del PC (redondea distinto): comparar estados allí con `soft` |
+| 2.4 | VU0 (matrices y vectores) con AltiVec | `ps3-runtime` | 2.3 | Solo si hace falta: la lógica ya usa 11-15 ms de los 33 de cada imagen en RPCS3 | sin urgencia: tras 2.3 la lógica usa 2-3 ms |
 
 ### Fase 3 — Gráficos 3D
 
@@ -88,7 +88,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | 3.4 | Mezclas, máscaras, contorno, sombras y transparencias | `ps3-render` | 3.3 | Capturas equivalentes a las del PC en 6 escenas | hecha: contorno, sombra y transparencias; comparadas con el PC en la pelea de demostración, no en 6 escenas. Solo en RPCS3 |
 | 3.5 | Posprocesado: profundidad como textura, brillo, desenfoque | `ps3-render` | 3.4 | Igual, en escenas con ataques especiales | hecha en RPCS3: niebla, brillo, desenfoque y fundidos. Falta la consola: leer la profundidad como color es lo que más puede fallar allí |
 | 3.6 | HUD, pantalla dividida y panorámica | `ps3-render` | 3.4 | Barra, retratos y textos en su sitio en 4:3 y 16:9 | pendiente: 16:9 visto en pelea y pausa; faltan 4:3 y pantalla dividida |
-| 3.7 | Rendimiento gráfico: lotes, SPU para vértices y texturas | `ps3-render` | 3.5, 2.3 | 30 imágenes por segundo en pelea 1 contra 1, como el original | bloqueada por 2.3; dibujo 15-18 ms por imagen en RPCS3 con todos los efectos |
+| 3.7 | Rendimiento gráfico: lotes, SPU para vértices y texturas | `ps3-render` | 3.5, 2.3 | 30 imágenes por segundo en pelea 1 contra 1, como el original | pendiente, es lo siguiente: dibujo 15-17 ms por imagen en RPCS3. Mirar también las imágenes que pasan de 36 ms aunque sobran 15 ms de espera, y el cierre de RPCS3 con `fps_unlock=1` (el anillo de órdenes solo se reinicia al cambiar de imagen) |
 | 3.8 | Pelea a 1280x720 (hoy 512x448) y 60 imágenes por segundo estables, meta pedida por el usuario: imágenes intermedias como en PC y la preparación del dibujo en los SPU | `ps3-render` + `ps3-runtime` | 3.4, 6.1 | Medido en la consola: primero 30 estables, luego 720p, luego 60 | bloqueada: faltan los tiempos de la consola |
 
 ### Fase 4 — Sonido y vídeo
