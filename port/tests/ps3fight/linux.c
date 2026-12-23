@@ -63,6 +63,7 @@ unsigned gPortOversleepUs;
 void Port_DiagBlank(void) {}
 void Port_DiagFrame(unsigned long long a, unsigned long long b, unsigned long long c) {}
 uint64_t gListPart[16], gListPartAt; /* (ps3parts.h) */
+uint32_t gListCount[16];
 int gListPartNow;
 void Port_DiagList(int skipped) {}
 int Port_DiagStage(const char *what) { fprintf(stderr, "stage: %s\n", what); return 1; }
@@ -96,6 +97,7 @@ int Port_Ps3VideoTestWantsFrame(void) { return 0; }
 void Port_Ps3VideoTestDumpRsx(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height) {}
 void Port_Ps3VideoEndRsx(void) { sGcm.current = sGcm.begin; }
 uint32_t Port_Ps3VideoFinish(void) { return 0; }
+void rsxFlushBuffer(void *context) {}
 
 /* a sound port nobody mixes for: the files are read, for the length of the voices the game waits for */
 extern int Port_AfsLookup(const char *path, char *host, int size, long *base, long *length); /* plat_file.c */

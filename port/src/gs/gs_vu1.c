@@ -18,6 +18,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "gs_internal.h"
+#if defined(PORT_PS3)
+#include "ps3parts.h"
+#endif
 
 #if defined(PORT_PS3)
 /* Compiled for the float unit (ps3port.py, hard_float): port_libm.h's functions take a float in an integer register. */
@@ -973,6 +976,7 @@ static Mesh *mesh_get(const uint32_t *w, uint32_t words, uint32_t head) {
         return m; /* (without a picture only how many calls it has counts) */
     }
     sum = Gs_BlockSum(w, words);
+    gListCount[COUNT_SUMMED] += words * 4;
     if (m != NULL) {
         int moved = m->due == 1;
 
@@ -1014,6 +1018,7 @@ static Mesh *mesh_get(const uint32_t *w, uint32_t words, uint32_t head) {
     }
     sMeshRuns += m->runs;
     GsGpu_MeshKeep(used);
+    gListCount[COUNT_MADE] += used != 0;
     return m;
 }
 
@@ -1041,6 +1046,7 @@ int GsVu1_Mesh(const uint32_t *w, uint32_t words) {
     }
     r = &sMeshRun[m->run];
     end = r + m->runs;
+    gListCount[COUNT_MESHES]++;
     if (stage) {
         sP4Batches = (int)m->calls;
         for (; r < end; r++) {

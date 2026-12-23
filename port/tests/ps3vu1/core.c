@@ -25,6 +25,7 @@ int sysGetTimebaseFrequency(void) { return 79800000; }
 long long sysGetSystemTime(void) { return 0; }
 int gRsx3dPair;
 uint64_t gListPart[PARTS], gListPartAt;
+uint32_t gListCount[COUNTS];
 int gListPartNow;
 int Gs_Rsx3dNext(void) { return 0; }
 #endif

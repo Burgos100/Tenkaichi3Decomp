@@ -70,6 +70,9 @@ Gs2dBackend *gGs2d; /* the accelerated 2D backend, or NULL for the software refe
 int gGs2dPresented; /* the backend has presented this frame; skip the software present */
 int gGs2dFrameClaimed; /* the previous frame was a fully claimed menu frame (N2: the native path owns its uploads) */
 uint32_t gGsPageGen[512];
+#if defined(PORT_PS3)
+uint32_t gGsUploads; /* bumped whenever one of those is */
+#endif
 static uint64_t gGsPageHash[512]; /* what each page holds, as far as the uploads have written it */
 
 static uint64_t page_mix(uint64_t h, uint64_t v) {
@@ -615,6 +618,9 @@ void Gs_StateBack(void) {
     for (i = 0; i < 512; i++) {
         gGsPageGen[i] = sKept.gen[i] != 0 ? sKept.gen[i] + sMoved : 0;
     }
+#if defined(PORT_PS3)
+    gGsUploads++;
+#endif
     GsVu1_StateKeep(1);
     if (sGpu) {
         extern void GsGpu_PagesMoved(uint32_t delta); /* gs_gpu.c */
@@ -4759,6 +4765,7 @@ static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
                     for (b = 0; b < 64; b++) {
                         blk_change((fb * 32 + b) & 0x3FFF);
                     }
+                    gGsUploads++;
 #endif
                     draw_sprite(sf, ctx, &vv[0], &vv[1]);
                     gGsPageGen[fb]++;
@@ -4908,6 +4915,7 @@ static void up_note(const uint8_t *p, uint32_t bytes, uint32_t dbp, uint32_t dbw
     for (i = first; i <= last; i++) {
         gGsPageGen[i & 511]++;
     }
+    gGsUploads++;
 }
 #endif
 
@@ -5319,6 +5327,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
         for (i = first; i <= last; i++) {
             gGsPageGen[i & 511]++;
 #if defined(PORT_PS3)
+            gGsUploads++;
             /* The page's content hash: the hash of the last upload that covered it. (A rolling mix made the
                hash depend on the history: an overlapping 32-bit upload followed by the same 8-bit texture
                produced a new hash every frame, so every decoded texture was thrown away. Last-writer-wins

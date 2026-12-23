@@ -170,6 +170,7 @@ typedef struct GsState {
 
 extern GsState gGs;
 extern uint32_t gGsPageGen[512]; /* bumped whenever an upload writes into that 8 KB page of GS memory */
+extern uint32_t gGsUploads;      /* (PS3) and this one with any of them */
 extern unsigned gGsFrame;
 
 uint32_t Gs_PageHash(uint32_t page); /* content hash of an 8 KB page of GS memory */

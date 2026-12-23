@@ -107,6 +107,7 @@ static uint8_t *sPool;
 static uint32_t sPoolOff, sPoolAt;
 static int sTexNew;      /* texels were written since the RSX's texture cache was last emptied */
 static unsigned sFrames; /* pictures shown: one's memory is free again two later */
+static uint32_t sStateGen = 1; /* what state_get remembers holds no longer: a new frame, a page drawn in, the HUD, an outline */
 static uint32_t sDrawn[512]; /* page + 1's upload count when something was last drawn there: a picture, not a texture */
 
 static u32 *sCmdStart; /* the ring where ps3video.c last looked for the room of CMD_WORDS */
@@ -121,6 +122,7 @@ static void run_flush(void) {
     if (sRunCount != 0) {
         rsxDrawVertexArray(sCtx, sRunType, sRunFirst, sRunCount);
         sStatDraws[PROG_GS]++;
+        gListCount[COUNT_DRAWS]++;
         sRunCount = 0;
     }
 }
@@ -140,6 +142,7 @@ static int differ(const float *a, const float *b, uint32_t vectors) {
 /* Vertex constants, eight at a time: as many as one command takes. */
 static void set_consts(uint32_t base, uint32_t count, const float *v) {
     uint32_t i, n;
+    int part = ListPart(PART_CONSTS);
 
     for (i = 0; i < count; i += n) {
         uint32_t bits;
@@ -152,6 +155,7 @@ static void set_consts(uint32_t base, uint32_t count, const float *v) {
             rsxLoadVertexProgramParameterBlock(sCtx, base + i, n, sConst[base + i]);
         }
     }
+    ListPart(part);
 }
 
 static void set_prog(int prog) {
@@ -655,8 +659,20 @@ static uint32_t out_edge(int axis, uint32_t v) {
     return sOut[2 + axis] + (v * sOut[4 + axis] + size / 2) / size;
 }
 
-/* The GS's state for a primitive as the RSX's (gs_draw.c draw_state, pipeline_get). 0: it is not drawn. */
-static int state_get(int ctx, State *s) {
+/* Whether a frame's memory has room for another draw. */
+static int room(void) {
+    if (sVuUsed + 1024 > VU_VERTS || sGsUsed + 12 > GS_VERTS || (sPass && (uint32_t)(sCtx->current - sCmdStart) > CMD_WORDS)) {
+        sStatSkip[SKIP_ROOM]++; /* the frame before is still being drawn: there is nothing to wait for but it */
+        return 0;
+    }
+    return 1;
+}
+
+static int sCopied; /* the first of the strips of a copy has made it */
+
+/* The GS's state for a primitive as the RSX's (gs_draw.c draw_state, pipeline_get). 0: it is not drawn; 2: it is as long
+   as the registers and sStateGen are the same (a texture of GS memory, or none, into the picture). */
+static int state_make(int ctx, State *s) {
     static const uint32_t zf[4] = {GCM_NEVER, GCM_ALWAYS, GCM_GEQUAL, GCM_GREATER};
     const GsFrame *fr = &gGs.framed[ctx];
     const GsTest *te = &gGs.testd[ctx];
@@ -664,14 +680,15 @@ static int state_get(int ctx, State *s) {
     const GsTex0 *t0 = &gGs.tex0d[ctx];
     uint32_t zbp = gGs.zbufd[ctx].zbp, m = fr->fbmsk, x1, y1, at, from = AT_IDS;
     int tme = gGs.primd.texture, table, fade;
-    static int sCopied; /* the first of the strips of a copy has made it */
 
     for (at = fr->fbp == (uint32_t)gGsMainFbp ? AT_PIC : AT_150; at < AT_IDS; at++) {
         if (at == AT_PIC || (sSurf[at].fbp == fr->fbp && sSurf[at].w == fr->fbw * 64u)) {
             break;
         }
     }
+    gListCount[COUNT_STATES]++;
     if (fr->fbp != zbp) {
+        sStateGen += sDrawn[fr->fbp] != gGsPageGen[fr->fbp] + 1;
         sDrawn[fr->fbp] = gGsPageGen[fr->fbp] + 1;
     } else if (tme && Gs_PsmBits(fr->psm) != 16) { /* the depth page's spare byte: a fog out of the depth, or the picture's alpha */
         sFog = t0->psm == 0x1B;
@@ -682,6 +699,7 @@ static int state_get(int ctx, State *s) {
     }
     if (fr->fbp == sSurf[AT_150].fbp && tme && t0->psm == 0x1B && Gs_PsmBits(fr->psm) == 16) { /* the outline's own (below) */
         sEdge = table_get(t0, 0);
+        sStateGen++;
     }
     /* passes that only mean something in the PS2's memory: a 16-bit view of the picture, the depth page drawn into or
        read, the top byte of a buffer as an index. But that byte of the depth page, through a palette, is a table */
@@ -720,8 +738,7 @@ static int state_get(int ctx, State *s) {
     if (sc->x0 >= x1 || sc->y0 >= y1) {
         return 0;
     }
-    if (sVuUsed + 1024 > VU_VERTS || sGsUsed + 12 > GS_VERTS || (sPass && (uint32_t)(sCtx->current - sCmdStart) > CMD_WORDS)) {
-        sStatSkip[SKIP_ROOM]++; /* the frame before is still being drawn: there is nothing to wait for but it */
+    if (!room()) {
         return 0;
     }
     memset(s, 0, sizeof(*s));
@@ -807,7 +824,35 @@ static int state_get(int ctx, State *s) {
         s->sw = out_edge(0, x1) - s->sx;
         s->sh = out_edge(1, y1) - s->sy;
     }
-    return 1;
+    return at == AT_PIC && from == AT_IDS && s->fp == FP_GS ? 2 : 1;
+}
+
+/* The same, remembered: a model's strips have few states between them, and to work one out takes the hashes of all the
+   pages of its texture. */
+static int state_get(int ctx, State *s) {
+    static struct { uint64_t reg[11]; uint32_t gen; State s; } memo[128], *m;
+    const uint64_t reg[11] = {gGs.tex0[ctx], gGs.prim, gGs.clamp[ctx], gGs.tex1[ctx], gGs.alpha[ctx], gGs.test[ctx],
+                              gGs.scissor[ctx], gGs.frame[ctx], gGs.zbuf[ctx], gGs.fba[ctx], gGs.texa};
+    uint32_t gen = gGsUploads + sStateGen, key = (uint32_t)reg[0] ^ (uint32_t)(reg[0] >> 32) * 31 ^ (uint32_t)reg[1] << 14 ^ (uint32_t)reg[4] << 5, i;
+    uint64_t other;
+    int part = ListPart(PART_STATE), made;
+
+    m = &memo[key * 2654435761u >> 25];
+    other = m->gen ^ gen;
+    for (i = 0; i < 11; i++) {
+        other |= m->reg[i] ^ reg[i];
+    }
+    if (other == 0) {
+        sCopied = 0;
+        *s = m->s;
+        made = room();
+    } else if ((made = state_make(ctx, s)) == 2 && gGsUploads + sStateGen == gen) {
+        memcpy(m->reg, reg, sizeof(reg));
+        m->gen = gen;
+        m->s = *s;
+    }
+    ListPart(part);
+    return made;
 }
 
 static float zmax_of(int ctx) {
@@ -961,7 +1006,10 @@ static uint32_t vu_draw(int prog, int ctx, const State *s, const float *v, uint3
     VuVtx *o = sVuVerts + sHalf * VU_VERTS + first;
 
     vu_state(prog, ctx, s, again == 0 || (sConstKnown & 0xFFFFFF) != 0xFFFFFF ? consts : NULL, nconsts, k);
+    gListCount[COUNT_STRIPS] += again == 0;
     if (again == 0) {
+        int part = ListPart(PART_VERTS);
+
         if (((uintptr_t)v & 15) == 0) { /* video memory: the widest store there is, it is not cached */
             for (i = 0; i < count * 3; i++) {
                 ((Quad *)o)[i] = ((const Quad *)v)[i];
@@ -973,6 +1021,7 @@ static uint32_t vu_draw(int prog, int ctx, const State *s, const float *v, uint3
             o[i].pos[3] = 1.0f;
         }
         sVuUsed += count;
+        ListPart(part);
     }
     for (i = 2; i <= count; i++) {
         uint32_t flag = 1;
@@ -986,6 +1035,7 @@ static uint32_t vu_draw(int prog, int ctx, const State *s, const float *v, uint3
         if (i - from >= 3) { /* the triangles that end before vertex i */
             rsxDrawVertexArray(sCtx, GCM_TYPE_TRIANGLE_STRIP, sHalf * VU_VERTS + first + from, i - from);
             sStatDraws[prog]++;
+            gListCount[COUNT_DRAWS]++;
         }
         from = i - 1;
     }
@@ -1055,6 +1105,7 @@ void GsGpu_DrawMesh(int layer, int ctx, uint32_t first, uint32_t count, const fl
         vu_state(prog, ctx, &s, consts, layer < 0 ? 4 : 24, k);
         rsxDrawVertexArray(sCtx, GCM_TYPE_TRIANGLE_STRIP, 2 * VU_VERTS + first, count);
         sStatDraws[prog]++;
+        gListCount[COUNT_DRAWS]++;
     }
     ListPart(part);
 }
@@ -1108,6 +1159,7 @@ static int out_begin(void) {
     if ((uint32_t)(sCtx->current - sCmdStart) > sStatCmd) {
         sStatCmd = (uint32_t)(sCtx->current - sCmdStart);
     }
+    gListCount[COUNT_WORDS] += (uint32_t)(sCtx->current - sCmdStart);
     rsxFlushBuffer(sCtx); /* the RSX draws the picture while this waits for the display */
     ListPart(PART_WAIT);
     none = Port_Ps3VideoBeginRsx(&sSurf[AT_OUT].off, &pitch, &sOut[0], &sOut[1], NULL) != 0;
@@ -1143,6 +1195,7 @@ void GsGpu_HudBegins(void) {
     }
     if (sharp && !sHud && gRsx3dPair == 0) {
         sHud = out_begin();
+        sStateGen++;
     }
     ListPart(part);
 }
@@ -1168,6 +1221,7 @@ static void frame_end(unsigned frame) {
     sHud = 0;
     gGs2dPresented = 1;
     sPass = 0;
+    gListCount[COUNT_VERTS] += sVuUsed + sGsUsed;
     if (sStatVerts < sVuUsed) {
         sStatVerts = sVuUsed;
     }
@@ -1188,6 +1242,7 @@ static void frame_end(unsigned frame) {
     sEdge = 0;
     sHalf ^= 1;
     sFrames++;
+    sStateGen++;
     ListPart(part);
 }
 
