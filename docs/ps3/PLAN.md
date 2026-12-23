@@ -213,3 +213,15 @@ Las dos cosas están hechas en c9397e9; la versión entregada para la prueba 4 e
 en la consola. En RPCS3,
 misma pelea: un paso dibujado baja de 9,8 a 4,6 ms, con 1079 dibujos y 267 KB de órdenes por imagen; 0 bloques cambiados
 sin carga y 0 atrasos de sonido. Con `test_scene_ab=1` la pelea alterna 448 y 720 líneas sin fallos a la vista.
+
+Prueba 4 en la consola (8978959), 2026-12-23: **30 imágenes por segundo estables, entera y dividida**, ninguna saltada en
+fase 3, 0 bloques cambiados sin carga, 0 atrasos de sonido, 14,7 MB libres, imagen correcta según el usuario:
+
+| Pelea (448) | Imágenes/s | Lógica | Dibujo (PPU, en su hilo) | RSX |
+|---|---|---|---|---|
+| Entera | 30 | 8,5-9,2 ms | 17,1-17,6 ms | 23,3-23,6 ms |
+| Dividida | 30 | 8,0-9,0 ms | 15,8-17,9 ms | 19,7-19,8 ms |
+
+El RSX de la prueba 3 no eran 6,5 ms: el registro divide entre todas las imágenes, también las saltadas. Por imagen
+dibujada eran 15-18. Con `fps60=1` se apagaba solo cada 4 s (unas 17 intermedias en 600 pasos): dos imágenes no caben en
+33 ms. El freno para 60 fps y para 720p es ahora el RSX. La escena a 720p quedó sin medir (faltaba `test_scene_ab`).
