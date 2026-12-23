@@ -362,8 +362,12 @@ static uint32_t clut_hash(uint32_t cbp, uint32_t cpsm, uint32_t count) {
     if (memo[slot].key == key + 1 && memo[slot].gen0 == g0 && memo[slot].gen1 == g1) {
         return memo[slot].hash;
     }
-    for (i = 0; i < count; i++) {
-        h = (h ^ Gs_VramRead(cbp, 1, cpsm, i & 15, i >> 4)) * 16777619u;
+    if (count == 256 && cpsm == 0) { /* 16 x 16 words: four blocks */
+        h = Gs_BlocksHash(cbp, 4);
+    } else {
+        for (i = 0; i < count; i++) {
+            h = (h ^ (count == 256 ? Gs_VramRead(cbp, 1, cpsm, i & 15, i >> 4) : Gs_VramRead(cbp, 1, cpsm, i & 7, i >> 3))) * 16777619u;
+        }
     }
     memo[slot].key = key + 1;
     memo[slot].gen0 = g0;

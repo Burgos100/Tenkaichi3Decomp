@@ -173,6 +173,7 @@ extern uint32_t gGsPageGen[512]; /* bumped whenever an upload writes into that 8
 extern unsigned gGsFrame;
 
 uint32_t Gs_PageHash(uint32_t page); /* content hash of an 8 KB page of GS memory */
+uint32_t Gs_BlocksHash(uint32_t blk, uint32_t count); /* (PS3) the same of some 256-byte blocks */
 uint32_t Gs_VramRead(uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x, uint32_t y);
 /* The 256-byte block of GS memory that holds the pixel (x, y) of that buffer (formats 0x00, 0x13, 0x14). */
 const uint8_t *Gs_BlockPtr(uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x, uint32_t y);

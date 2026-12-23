@@ -332,6 +332,164 @@ static void tables_init(void) {
     }
 }
 
+typedef unsigned char v16u8 __attribute__((vector_size(16)));
+typedef unsigned short v8u16 __attribute__((vector_size(16)));
+typedef uint32_t v4u __attribute__((vector_size(16)));
+typedef uint64_t v2u64 __attribute__((vector_size(16)));
+typedef int v4s __attribute__((vector_size(16)));
+
+#if defined(PORT_PS3)
+/* ---- The uploads while the RSX draws (sGpu). A step sends some 2 MB of textures, several to one address in turn, and
+   GS memory is only read where the RSX meets a texture or a palette it has not seen. So an upload is only noted, by the
+   256-byte block: the bytes are put in place when something reads them (blk_fetch) and, for the blocks still waiting
+   when the list ends and its data is the game's to change, there (up_settle), if they are not the ones in place.
+   What tells one content from another is a block's identity, 128 bits made out of its bytes, wherever they lie. ---- */
+static struct { uint32_t src, stride; } sBlkNew[0x4000]; /* the address of the block's first row (0: it is in place) and
+                                                            the bytes from one to the next; bit 0: sBlkNewId is known */
+static v4u sBlkNewId[0x4000], sBlkId[0x4000]; /* of the bytes to come, of those in place; zero: not known */
+static uint8_t sPageNew[512];                 /* some block of the page was noted in this list */
+static int sUpInList; /* the GIF data being read is the list's own, which stays as it is until the list's end */
+
+/* The block's 64 words as they are, or will be, in GS memory. */
+static inline void blk_load(uint32_t blk, v4u b[16]) {
+    uint32_t i;
+
+    if (sBlkNew[blk].src != 0) { /* 8 x 8 pixels, the PS2's bytes: two rows of two pixels make 16 bytes (kCol32) */
+        uint32_t stride = sBlkNew[blk].stride & ~1u;
+        const uint8_t *p = (const uint8_t *)(uintptr_t)sBlkNew[blk].src;
+
+        for (i = 0; i < 16; i += 4, p += 2 * stride) {
+            v16u8 a0 = *(const v16u8 *)p, a1 = *(const v16u8 *)(p + 16);
+            v16u8 b0 = *(const v16u8 *)(p + stride), b1 = *(const v16u8 *)(p + stride + 16);
+#define UP_PAIR(a, b, x) (v4u)__builtin_shufflevector(a, b, (x) + 3, (x) + 2, (x) + 1, (x), (x) + 7, (x) + 6, (x) + 5, (x) + 4, \
+                                                      (x) + 19, (x) + 18, (x) + 17, (x) + 16, (x) + 23, (x) + 22, (x) + 21, (x) + 20)
+            b[i] = UP_PAIR(a0, b0, 0);
+            b[i + 1] = UP_PAIR(a0, b0, 8);
+            b[i + 2] = UP_PAIR(a1, b1, 0);
+            b[i + 3] = UP_PAIR(a1, b1, 8);
+#undef UP_PAIR
+        }
+    } else {
+        const v4u *in = (const v4u *)&sVram[blk * 64];
+
+        for (i = 0; i < 16; i++) {
+            b[i] = in[i];
+        }
+    }
+}
+
+#define V4U(a, b, c, d) ((v4u){a, b, c, d})
+#define UP_ROL(v, n) ((v) << V4U(n, n, n, n) | (v) >> V4U(32 - (n), 32 - (n), 32 - (n), 32 - (n)))
+/* One step of the sum: two halves of a state, so that no two changes of the input cancel each other out in both. */
+#define UP_MIX(a, c, v) ((a) += (v), (c) ^= (a), (c) = UP_ROL(c, 11), (a) += (c))
+#define UP_SUM(a, c) ((a) ^ __builtin_shufflevector(c, c, 1, 2, 3, 0))
+
+/* Sums without the 64-bit multiplications of the hashes below, 15 cycles each on the PPU and one at a time. */
+static v4u blk_id(uint32_t blk) {
+    int waits = sBlkNew[blk].src != 0;
+    v4u *id = waits ? &sBlkNewId[blk] : &sBlkId[blk], b[16], a[4], c[4], sum;
+    uint32_t i;
+
+    if (waits ? (sBlkNew[blk].stride & 1) != 0 : *(const uint32_t *)id != 0) {
+        return *id;
+    }
+    blk_load(blk, b);
+    for (i = 0; i < 4; i++) { /* four side by side: the unit takes four cycles for each */
+        a[i] = V4U(0x9E3779B9u, 0x7F4A7C15u, 0xC2B2AE3Du, 0x27D4EB4Fu) + i * 0x165667B1u;
+        c[i] = V4U(0x85EBCA77u, 0xD6E8FEB8u, 0x6659FD93u, 0x589965CCu);
+    }
+    for (i = 0; i < 16; i += 4) {
+        UP_MIX(a[0], c[0], b[i]);
+        UP_MIX(a[1], c[1], b[i + 1]);
+        UP_MIX(a[2], c[2], b[i + 2]);
+        UP_MIX(a[3], c[3], b[i + 3]);
+    }
+    for (i = 1; i < 4; i++) {
+        UP_MIX(a[0], c[0], a[i]);
+        UP_MIX(a[0], c[0], c[i]);
+    }
+    sum = UP_SUM(a[0], c[0]) | V4U(1, 0, 0, 0);
+    *id = sum;
+    sBlkNew[blk].stride |= (uint32_t)waits;
+    return sum;
+}
+
+/* The block's bytes in place, before something reads or changes them. */
+static void blk_fetch(uint32_t blk) {
+    if (sBlkNew[blk].src != 0) {
+        v4u b[16], *out = (v4u *)&sVram[blk * 64];
+        uint32_t i;
+
+        blk_load(blk, b);
+        for (i = 0; i < 16; i++) {
+            out[i] = b[i];
+        }
+        sBlkId[blk] = (sBlkNew[blk].stride & 1) != 0 ? sBlkNewId[blk] : V4U(0, 0, 0, 0);
+        sBlkNew[blk].src = 0;
+    }
+}
+
+static void blk_change(uint32_t blk) {
+    blk_fetch(blk);
+    sBlkId[blk] = V4U(0, 0, 0, 0);
+}
+
+/* The rows of the blocks to come after `blk` on their way into the cache: the PPU does not read ahead by itself. */
+static inline void blk_ahead(uint32_t blk) {
+    if (sBlkNew[blk].src != 0) {
+        const uint8_t *p = (const uint8_t *)(uintptr_t)sBlkNew[blk].src;
+        uint32_t stride = sBlkNew[blk].stride & ~1u, i;
+
+        for (i = 0; i < 8; i++, p += stride) {
+            __builtin_prefetch(p);
+        }
+    }
+}
+
+static void up_settle(void) {
+    uint32_t page, blk;
+
+    for (page = 0; page < 512; page++) {
+        if (sPageNew[page]) {
+            sPageNew[page] = 0;
+            for (blk = page * 32; blk < page * 32 + 32; blk++) {
+                if ((blk & 31) < 24) {
+                    blk_ahead(blk + 8);
+                }
+                if (sBlkNew[blk].src != 0) {
+                    v4u id = blk_id(blk);
+
+                    if (__builtin_altivec_vcmpequw_p(2 /* all of it */, (v4s)id, (v4s)sBlkId[blk])) {
+                        sBlkNew[blk].src = 0;
+                    } else {
+                        blk_fetch(blk);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* A few blocks' identities in 32 bits. */
+uint32_t Gs_BlocksHash(uint32_t blk, uint32_t count) {
+    v4u a = V4U(0x9E3779B9u, 0x7F4A7C15u, 0xC2B2AE3Du, 0x27D4EB4Fu), c = a;
+    uint32_t w[4] __attribute__((aligned(16))), i;
+
+    for (i = 0; i < count; i++) {
+        if (i + 8 < count) {
+            blk_ahead((blk + i + 8) & 0x3FFF);
+        }
+        UP_MIX(a, c, blk_id((blk + i) & 0x3FFF));
+    }
+    UP_MIX(a, c, a);
+    *(v4u *)(void *)w = UP_SUM(a, c);
+    return ((w[0] * 0x9E3779B1u ^ w[1]) * 0x85EBCA77u ^ w[2]) * 0xC2B2AE3Du ^ w[3];
+}
+#define BLK_USE(w, write) if (write) { blk_change((uint32_t)((w) - sVram) / 64); } else { blk_fetch((uint32_t)((w) - sVram) / 64); }
+#else
+#define BLK_USE(w, write)
+#endif
+
 /* Reads (write = 0) or writes the pixel (x, y) of a buffer at bp, width bw, format psm. Value: the stored bits. */
 static uint32_t vram_rw(uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x, uint32_t y, int write, uint32_t v) {
     uint32_t a, *w;
@@ -350,21 +508,25 @@ static uint32_t vram_rw(uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x, uint
         a = ((bp + ((y >> 1) & ~0x1Fu) * bw + ((x >> 1) & ~0x1Fu) +
               ((psm == 0x0A ? kBlock16S : kBlock16)[(y >> 3) & 7][(x >> 4) & 3] ^ zx)) << 7) + kCol16[y & 7][x & 15];
         w = &sVram[(a >> 1) & 0xFFFFF];
+        BLK_USE(w, write);
         if (write) { *w = (*w & ~(0xFFFFu << ((a & 1) * 16))) | (v & 0xFFFF) << ((a & 1) * 16); return 0; }
         return (*w >> ((a & 1) * 16)) & 0xFFFF;
     case 0x13: /* 8 bits */
         a = ((bp + ((y >> 1) & ~0x1Fu) * (bw >> 1) + ((x >> 2) & ~0x1Fu) + kBlock32[(y >> 4) & 3][(x >> 4) & 7]) << 8) + sCol8[y & 15][x & 15];
         w = &sVram[(a >> 2) & 0xFFFFF];
+        BLK_USE(w, write);
         if (write) { *w = (*w & ~(0xFFu << ((a & 3) * 8))) | (v & 0xFF) << ((a & 3) * 8); return 0; }
         return (*w >> ((a & 3) * 8)) & 0xFF;
     case 0x14: /* 4 bits */
         a = ((bp + ((y >> 2) & ~0x1Fu) * (bw >> 1) + ((x >> 2) & ~0x1Fu) + kBlock16[(y >> 4) & 7][(x >> 5) & 3]) << 9) + sCol4[y & 15][x & 31];
         w = &sVram[(a >> 3) & 0xFFFFF];
+        BLK_USE(w, write);
         if (write) { *w = (*w & ~(0xFu << ((a & 7) * 4))) | (v & 0xF) << ((a & 7) * 4); return 0; }
         return (*w >> ((a & 7) * 4)) & 0xF;
     default: /* 32 bits, and the formats that live inside a 32-bit pixel */
         a = ((bp + (y & ~0x1Fu) * bw + ((x >> 1) & ~0x1Fu) + (kBlock32[(y >> 3) & 3][(x >> 3) & 7] ^ zx)) << 6) + kCol32[y & 7][x & 7];
         w = &sVram[a & 0xFFFFF];
+        BLK_USE(w, write);
         switch (psm) {
         case 0x01: if (write) { *w = (*w & 0xFF000000u) | (v & 0xFFFFFF); return 0; } return *w & 0xFFFFFF;
         case 0x1B: if (write) { *w = (*w & 0x00FFFFFFu) | v << 24; return 0; } return *w >> 24;
@@ -420,6 +582,9 @@ void Gs_StateBack(void) {
         return;
     }
     memcpy(sVram, sKept.vram, sizeof(sVram));
+#if defined(PORT_PS3)
+    memset(sBlkId, 0, sizeof(sBlkId));
+#endif
     gGs = sKept.gs;
     /* The pages' upload generations as they were, all moved on by one amount that no page has had: nothing
        decoded from the pages in between is taken for them. A page that was never uploaded to stays at 0, which
@@ -453,6 +618,13 @@ uint32_t Gs_PageHash(uint32_t page) {
     if (valid[page] && seen[page] == gGsPageGen[page]) {
         return hash[page];
     }
+#if defined(PORT_PS3)
+    {
+        int part = ListPart(PART_HASH);
+        h = Gs_BlocksHash(page * 32, 32);
+        ListPart(part);
+    }
+#else
     w = &sVram[page * 2048];
     {   /* four independent 64-bit lanes (the processor runs them side by side), folded at the end */
         uint64_t l[4] = {0x9E3779B97F4A7C15ull, 0xC2B2AE3D27D4EB4Full, 0x165667B19E3779F9ull, 0x27D4EB2F165667C5ull}, q;
@@ -485,6 +657,7 @@ uint32_t Gs_PageHash(uint32_t page) {
         q = (l[0] ^ (l[1] << 13 | l[1] >> 51) ^ (l[2] << 29 | l[2] >> 35) ^ (l[3] << 47 | l[3] >> 17)) * 0x9FB21C651E98DF25ull;
         h = (uint32_t)(q ^ q >> 32);
     }
+#endif
     hash[page] = h;
     seen[page] = gGsPageGen[page];
     valid[page] = 1;
@@ -1954,11 +2127,6 @@ static __attribute__((noinline)) void menu_blend8_scalar(uint32_t *d, const uint
    multiply is 16-bit: every channel and the inverse alpha are <= 255, and q.rgb + d.rgb * inv >> 7 is a
    convex combination, so nothing overflows. Only for inverse alphas <= 0x80 (the pre-multiplied constants);
    entries above alpha 1.0 keep the scalar subtraction form. */
-typedef unsigned char v16u8 __attribute__((vector_size(16)));
-typedef unsigned short v8u16 __attribute__((vector_size(16)));
-typedef uint32_t v4u __attribute__((vector_size(16)));
-typedef uint64_t v2u64 __attribute__((vector_size(16)));
-
 static inline v16u8 menu_quad(v16u8 a, v16u8 b)
 {
     return __builtin_shufflevector(a, b, 0,1,2,3,4,5,6,7, 16,17,18,19,20,21,22,23);
@@ -4520,6 +4688,13 @@ static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
                 } else
 #endif
                 if (kick && sGpu && ((gs.frame[ctx] >> 16) & 0x3F) == 1 && gGsPageGen[fb] != 0) {
+#if defined(PORT_PS3)
+                    uint32_t b;
+
+                    for (b = 0; b < 64; b++) {
+                        blk_change((fb * 32 + b) & 0x3FFF);
+                    }
+#endif
                     draw_sprite(sf, ctx, &vv[0], &vv[1]);
                     gGsPageGen[fb]++;
                     gGsPageGen[(fb + 1) & 511]++;
@@ -4618,6 +4793,57 @@ typedef struct {
 static UpKey sUpCache[UPLOAD_SLOTS];
 static uint64_t sUpSeq; /* one per upload: see the hash skip below */
 
+#if defined(PORT_PS3)
+/* An upload while the RSX draws (above). Those of the game are whole pictures of 32 bits a pixel, but for the palettes
+   of 16 colours, a quarter of a block. */
+static void up_note(const uint8_t *p, uint32_t bytes, uint32_t dbp, uint32_t dbw, uint32_t dpsm, uint32_t bits) {
+    uint32_t bw = dbw != 0 ? dbw : 1, total = gs.tw * gs.th, first, last, x, y, i;
+
+    upload_page_range(dbp, dbw, bits == 24 ? 0 : dpsm, gs.tx, gs.ty, gs.tw, gs.th, &first, &last); /* (it takes 24 bits' pages for 128 rows high) */
+    last += (dbp & 31) != 0; /* from the middle of a page its blocks go on into the next one */
+    if (dpsm == 0 && gs.tpos == 0 && bytes / 4 >= total && ((gs.tx | gs.ty | gs.tw | gs.th) & 7) == 0 && ((uintptr_t)p & 15) == 0) {
+        for (y = gs.ty; y < gs.ty + gs.th; y += 8, p += gs.tw * 32) {
+            uint32_t row = dbp + (y >> 5) * 32 * bw;
+
+            for (x = 0; x < gs.tw; x += 8) {
+                uint32_t at = gs.tx + x, blk = (row + (at >> 6) * 32 + kBlock32[(y >> 3) & 3][(at >> 3) & 7]) & 0x3FFF;
+
+                sBlkNew[blk].src = (uint32_t)(uintptr_t)p + x * 4; /* (a program's addresses have 32 bits) */
+                sBlkNew[blk].stride = gs.tw * 4;
+                sPageNew[blk / 32] = 1;
+            }
+        }
+        gs.tpos = total;
+        if (!sUpInList) {
+            up_settle();
+        }
+    } else {
+        x = gs.tpos % gs.tw;
+        y = gs.tpos / gs.tw;
+        for (i = 0; i * bits < bytes * 8 && gs.tpos < total; i++, gs.tpos++) {
+            const uint8_t *q = p + i * bits / 8;
+            uint32_t c = q[0];
+
+            switch (bits) {
+            case 32: c |= (uint32_t)q[3] << 24; /* fallthrough */
+            case 24: c |= (uint32_t)q[2] << 16; /* fallthrough */
+            case 16: c |= (uint32_t)q[1] << 8; break;
+            case 4: c = (c >> ((i & 1) * 4)) & 15; break;
+            default: break;
+            }
+            vram_rw(dbp, dbw, dpsm, gs.tx + x, gs.ty + y, 1, c);
+            if (++x == gs.tw) {
+                x = 0;
+                y++;
+            }
+        }
+    }
+    for (i = first; i <= last; i++) {
+        gGsPageGen[i & 511]++;
+    }
+}
+#endif
+
 static void transfer_data(const uint8_t *p, uint32_t bytes) {
     uint32_t dbp = (gs.bitbltbuf >> 32) & 0x3FFF, dbw = (gs.bitbltbuf >> 48) & 0x3F, dpsm = (gs.bitbltbuf >> 56) & 0x3F;
     uint32_t bits, total, i;
@@ -4676,6 +4902,13 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
     }
 #endif
 #if defined(PORT_PS3)
+    if (sGpu) {
+        sUpCalls++;
+        sUpBytes += bytes;
+        up_note(p, bytes, dbp, dbw, dpsm, bits);
+        ListPart(part);
+        return;
+    }
     {   /* An upload whose bytes are the ones already in GS memory: skip it (and leave the pages' generations
            alone, so the decoded textures of the fast path stay valid). The menus stream the same texture data
            to the same addresses in every frame. */
@@ -5281,9 +5514,11 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
             sStat[2] += qwc;
 #if defined(PORT_PS3)
             ListPart(PART_GIF);
+            sUpInList = 1;
 #endif
             Gs_Gif((const uint8_t *)&w[i], qwc, le);
 #if defined(PORT_PS3)
+            sUpInList = 0;
             ListPart(PART_VIF);
 #endif
             i += qwc * 4;
@@ -6296,9 +6531,26 @@ static void chain_end(void) {
             Port_Ps3VideoPresent(frame32, 512, 448);
             sProfPresentNs = now_ns() - st0;
         }
+        {
+            int part = ListPart(PART_UPLOAD);
+            up_settle();
+            ListPart(part);
+        }
         if (finished) {
             extern int Gs_Rsx3dNext(void); /* port/ps3/gs_rsx3d.c */
+            int was = sGpu;
+
             sGpu = Gs_Rsx3dNext();
+            if (sGpu != was) { /* what either knows about GS memory does not hold for what the other did there */
+                uint32_t page;
+
+                memset(sBlkId, 0, sizeof(sBlkId));
+                memset(sUpCache, 0, sizeof(sUpCache));
+                memset(sUpBlockWriter, 0, sizeof(sUpBlockWriter));
+                for (page = 0; page < 512; page++) {
+                    gGsPageHash[page] = page_mix(gGsPageHash[page], ++sUpSeq);
+                }
+            }
         }
     }
 #endif
