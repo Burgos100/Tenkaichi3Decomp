@@ -6144,7 +6144,8 @@ static uint64_t now_ns(void) {
             ticksPerSec = 79800000ull;
         }
     }
-    return (tb - base) * 1000000000ull / ticksPerSec;
+    tb -= base; /* (in two parts: all the ticks by 10^9 pass 64 bits after 231 seconds) */
+    return tb / ticksPerSec * 1000000000ull + tb % ticksPerSec * 1000000000ull / ticksPerSec;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
