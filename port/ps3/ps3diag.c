@@ -46,7 +46,7 @@ static char sTail[1024]; /* the last the game printed, a ring */
 static unsigned sTailAt;
 
 /* Totals since the start, each written by one thread and only read by the log's. */
-static volatile uint64_t sFrames, sListNs, sSleptNs, sRestNs, sReads, sReadBytes, sReadUs;
+static volatile uint64_t sFrames, sListNs, sHeldNs, sSleptNs, sRestNs, sReads, sReadBytes, sReadUs;
 static unsigned sWorstFrameNs, sWorstReadUs; /* of the stretch */
 static volatile unsigned sLate; /* pictures that took more than the two blanks of a fight's */
 static volatile unsigned sScenes; /* scenes so far; what the present one is: */
@@ -137,11 +137,11 @@ static void put_parts(int skipped, char *text, size_t size) {
 }
 
 static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
-    static uint64_t frames, list, slept, rest, reads, bytes, us, waited, rsx;
+    static uint64_t frames, list, held, slept, rest, reads, bytes, us, waited, rsx;
     static unsigned skipped, lateBefore, slowBefore;
     uint64_t n = sFrames - frames, d = n != 0 ? n * 100000u : ~0ull;
     uint64_t waitNs, rsxNs;
-    unsigned l = (unsigned)((sListNs - list) / d), s = (unsigned)((sSleptNs - slept) / d), r = (unsigned)((sRestNs - rest) / d);
+    unsigned l = (unsigned)((sListNs - list) / d), h = (unsigned)((sHeldNs - held) / d), s = (unsigned)((sSleptNs - slept) / d), r = (unsigned)((sRestNs - rest) / d);
     unsigned worst = __atomic_exchange_n(&sWorstFrameNs, 0, __ATOMIC_RELAXED) / 100000u;
     unsigned worstRead = __atomic_exchange_n(&sWorstReadUs, 0, __ATOMIC_RELAXED);
     unsigned kb = (unsigned)((sReadBytes - bytes) / 1024), ms = (unsigned)((sReadUs - us) / 1000);
@@ -153,18 +153,19 @@ static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
     w = (unsigned)((waitNs - waited) / d); /* (part of the list's time: the flip is waited for at its end) */
     g = (unsigned)((rsxNs - rsx) / d);
     w = w < l ? w : l;
-    put("tramo de %s, %u s: %u imagenes, %u saltadas, %u de mas de 36 ms; ms por imagen %u.%u = logica %u.%u + dibujo %u.%u + "
-        "espera %u.%u + pantalla %u.%u, peor %u.%u; chip grafico %u.%u; "
+    put("tramo de %s, %u s: %u imagenes, %u saltadas, %u de mas de 36 ms; ms por imagen %u.%u = logica %u.%u + espera al dibujo %u.%u + "
+        "espera %u.%u, peor %u.%u; dibujo %u.%u + pantalla %u.%u; chip grafico %u.%u; "
         "sonido: %u atrasos, mezcla peor %u us; lectura: %u KB en %u ms y %u veces, mejor segundo %u KB, vez peor %u us; "
         "espera pasada de largo %u us; memoria libre %u KB, monton C %u KB; ultimo archivo %s",
-        scene, seconds, (unsigned)n, gPortSkipped - skipped, slow - slowBefore, (l + s + r) / 10, (l + s + r) % 10, r / 10, r % 10,
-        (l - w) / 10, (l - w) % 10, s / 10, s % 10, w / 10, w % 10, worst / 10, worst % 10, g / 10, g % 10, late - lateBefore, mixUs, kb, ms, (unsigned)(sReads - reads), bestSecond / 1024, worstRead,
+        scene, seconds, (unsigned)n, gPortSkipped - skipped, slow - slowBefore, (h + s + r) / 10, (h + s + r) % 10, r / 10, r % 10,
+        h / 10, h % 10, s / 10, s % 10, worst / 10, worst % 10, (l - w) / 10, (l - w) % 10, w / 10, w % 10, g / 10, g % 10, late - lateBefore, mixUs, kb, ms, (unsigned)(sReads - reads), bestSecond / 1024, worstRead,
         gPortOversleepUs, free_kb(), Port_HeapUsedKb(), gPortLastFile);
     put_parts(0, drawn, sizeof(drawn));
     put_parts(1, skippedOnes, sizeof(skippedOnes));
     put("  dibujo por paso: dibujados %s; saltados %s", drawn, skippedOnes);
     frames += n;
     list = sListNs;
+    held = sHeldNs;
     slept = sSleptNs;
     rest = sRestNs;
     reads = sReads;
@@ -301,10 +302,11 @@ void Port_DiagBlank(void) {
     }
 }
 
-void Port_DiagFrame(unsigned long long listNs, unsigned long long sleptNs, unsigned long long restNs) {
-    unsigned long long all = listNs + sleptNs + restNs;
+void Port_DiagFrame(unsigned long long listNs, unsigned long long heldNs, unsigned long long sleptNs, unsigned long long restNs) {
+    unsigned long long all = heldNs + sleptNs + restNs;
 
     sListNs += listNs;
+    sHeldNs += heldNs;
     sSleptNs += sleptNs;
     sRestNs += restNs;
     sFrames++;

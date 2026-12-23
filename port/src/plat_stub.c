@@ -58,7 +58,12 @@ int sceGsExecStoreImage(void *si, void *dst) {
     Gs_StoreImage((unsigned)sStoreBp, (unsigned)sStoreW, (unsigned)sStoreH, (unsigned char *)dst);
     return 0;
 }
+#if defined(PORT_PS3)
+extern void Gs_RenderIdle(void); /* gs/gs_core.c: the list handed over last has been drawn */
+int sceGsSyncPath() { Gs_RenderIdle(); return 0; }
+#else
 int sceGsSyncPath() { return 0; }
+#endif
 void *sceGsSyncVCallback(int (*handler)(int)) { void *old = (void *)sVsyncHandler; sVsyncHandler = handler; return old; }
 /* One vertical blank: runs the game's VBlank handler, as the interrupt would. */
 extern void Port_Trace(unsigned vblanks);
@@ -540,10 +545,12 @@ int scePad2Read(int socket, unsigned char *data) {
 
     if (socket == 0) {
         late_wait();
+#if !defined(PORT_PS3) /* (the drawing takes most of a step there: the game's part is computed beside it) */
         if (sPaceSlack) {
             extern void Gs_RenderListWait(void); /* gs/gs_core.c: the render thread's drawing of the last list */
             Gs_RenderListWait();
         }
+#endif
         Port_LagMark('R');
     }
     if (Port_NetActive()) {

@@ -250,8 +250,9 @@ void Gfx_EndFrame(s32 vsyncs) {
     /* A tick that is more than a blank behind its display clock is computed but not drawn or shown (the
        "frame_skip" setting): the picture of the very list this tick ends with, which is flushed after this. */
     {
-        extern void GsDraw_FrameSkipTick(void);
-        GsDraw_FrameSkipTick();
+        extern void GsDraw_FrameSkipTick(s32 vsyncs);
+        sceGsSyncPath(0, 0); /* how late the last list was drawn is part of it */
+        GsDraw_FrameSkipTick(vsyncs);
     }
 #endif
     Vsync_Wait(vsyncs);

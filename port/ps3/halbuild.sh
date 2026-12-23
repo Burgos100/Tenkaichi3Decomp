@@ -32,6 +32,8 @@ ppu-gcc $SND port/src/gs/snd_adx.c -o port/build/ps3/snd_adx.o
 echo "== ps3paths, ps3diag"
 ppu-gcc $FLAGS $FLOATS port/ps3/ps3paths.c -o port/build/ps3/ps3paths.o
 ppu-gcc $FLAGS $FLOATS port/ps3/ps3diag.c -o port/build/ps3/ps3diag.o
+echo "== ps3draw"
+ppu-gcc $FLAGS $FLOATS port/ps3/ps3draw.c -o port/build/ps3/ps3draw.o
 echo "== ps3compat"
 ppu-gcc $FLAGS $FLOATS port/ps3/ps3compat.c -o port/build/ps3/ps3compat.o
 echo "== ps3absent"

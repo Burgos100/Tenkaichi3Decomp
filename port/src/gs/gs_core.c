@@ -4270,6 +4270,14 @@ static uint64_t seam_key(uint32_t x, uint32_t y, uint32_t z) {
     return ((uint64_t)(z & 0xFFFFFF) << 32 | (uint64_t)(y & 0xFFFF) << 16 | (x & 0xFFFF)) | 1ull << 63; /* (never 0) */
 }
 
+#if defined(PORT_PS3)
+/* With the drawing's thread: the positions of the step being computed, for the list that is handed over at its end.
+   In the table at once they would take the place of some that the list being drawn still asks for. */
+static struct { uint64_t key; float fx, fy; } sSeamNew[4096];
+static unsigned sSeamNews;
+static int sSeamHold;
+#endif
+
 void Port_SeamExact(uint32_t x, uint32_t y, uint32_t z, uint32_t fxBits, uint32_t fyBits) {
     uint64_t key = seam_key(x, y, z >> 4); /* (the seam goes to the GS as XYZF2: its depth is the word's bits 4..27) */
     float fx, fy;
@@ -4280,11 +4288,33 @@ void Port_SeamExact(uint32_t x, uint32_t y, uint32_t z, uint32_t fxBits, uint32_
         sSeamOn = getenv("BT3_SEAM_ROUND") == NULL || atoi(getenv("BT3_SEAM_ROUND")) == 0;
         sSeamWiden = getenv("BT3_SEAM_WIDEN") == NULL || atoi(getenv("BT3_SEAM_WIDEN")) != 0;
     }
+#if defined(PORT_PS3)
+    if (sSeamHold && sSeamNews < sizeof(sSeamNew) / sizeof(sSeamNew[0])) {
+        sSeamNew[sSeamNews].key = key;
+        sSeamNew[sSeamNews].fx = fx;
+        sSeamNew[sSeamNews++].fy = fy;
+        return;
+    }
+#endif
     __atomic_store_n(&sSeam[slot].key, 0, __ATOMIC_RELEASE); /* (a reader in between finds no key) */
     sSeam[slot].fx = fx;
     sSeam[slot].fy = fy;
     __atomic_store_n(&sSeam[slot].key, key, __ATOMIC_RELEASE);
 }
+
+#if defined(PORT_PS3)
+static void seam_give(void) { /* (while nothing is being drawn) */
+    unsigned i;
+
+    for (i = 0; i < sSeamNews; i++) {
+        unsigned slot = (unsigned)((sSeamNew[i].key * 0x9E3779B97F4A7C15ull) >> 50) & (SEAM_SLOTS - 1);
+        sSeam[slot].key = sSeamNew[i].key;
+        sSeam[slot].fx = sSeamNew[i].fx;
+        sSeam[slot].fy = sSeamNew[i].fy;
+    }
+    sSeamNews = 0;
+}
+#endif
 
 static int seam_exact(uint32_t x, uint32_t y, uint32_t z, float *fx, float *fy) {
     uint64_t key = seam_key(x, y, z);
@@ -4327,6 +4357,7 @@ extern int Port_MenusWide(void);
 extern int Port_PageAspectMilli(void);
 extern int Port_AspectMilli(void);
 extern int gPortMenuMode; /* ps3compat.c: the menus are running (Progress_Main) */
+static int sMenuMode;     /* the same, as the game was when it handed the list over */
 extern int gGsMainFbp;    /* gs_sony.c: the frame buffer the game shows */
 
 static int sMenuAnchor;   /* gsAnchor: 0 none, 1..8 a HUD/2D part, 9..21 a widescreen menu part */
@@ -4438,7 +4469,7 @@ static int menu_layout(int ctx, Vertex *v, int n, int type) {
     if (!Port_IsWide()) {
         return 0;
     }
-    if (gPortMenuMode) {
+    if (sMenuMode) {
         if (!(((anchor == 9 || (anchor >= 11 && anchor <= 19) || anchor == 21) && Port_MenusWide()) ||
               (anchor == 7 && Port_PageAspectMilli() > 1340))) {
             return 0;
@@ -4454,7 +4485,7 @@ static int menu_layout(int ctx, Vertex *v, int n, int type) {
     if (whole || tex_is_target) {
         return 0;
     }
-    if (!(type == 6 || fst || anchor == 8 || (gPortMenuMode && anchor >= 9))) {
+    if (!(type == 6 || fst || anchor == 8 || (sMenuMode && anchor >= 9))) {
         return 0;
     }
     if ((uint32_t)(gs.frame[ctx] & 0x1FF) != (uint32_t)gGsMainFbp) {
@@ -5742,6 +5773,7 @@ static pthread_t sThread;
 static pthread_mutex_t sLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t sWake = PTHREAD_COND_INITIALIZER, sDone = PTHREAD_COND_INITIALIZER;
 static int sThreaded;
+static uint64_t now_ns(void);
 static int sJob;            /* 0 none, 1 start the GPU back end, 2 run a list */
 static uint32_t sJobTadr;
 static int sJobTte, sInitResult;
@@ -5756,7 +5788,12 @@ static size_t sFrozenUsed; /* (the copy of a frame's list for the render thread:
 /* BT3_GS_RACE=1 (with the render thread): finds data of a frame's list that the game changes while the list is
    being drawn. The list's blocks are hashed when the game hands the list over and again when the drawing is
    done; a block that differs is reported with its address. */
-static struct { uint32_t tag, data, qwc, id; uint64_t hash; } sRace[2][8192];
+static struct { uint32_t tag, data, qwc, id; uint64_t hash; }
+#if defined(PORT_PS3)
+    (*sRace)[8192]; /* (made for the test, test_draw_race=1) */
+#else
+    sRace[2][8192];
+#endif
 static uint32_t sRaceCount[2];
 
 static void race_walk(uint32_t tadr, int which) {
@@ -5868,6 +5905,76 @@ static void *render_thread(void *arg) {
     return NULL;
 }
 
+#if defined(PORT_PS3)
+/* ---- The drawing's thread (setting "draw_thread"; the thread itself: port/ps3/ps3draw.c). The PS2's VIF read a list
+   while the game computed its next step, and the game is made for that: it writes its lists in two buffers in turn,
+   and waits (sceGsSyncPath, its DMA waits) before it changes or gives back what a list on its way refers to. Here the
+   list handed over last is on its way until the thread is done with it: the game waits for that at those same places
+   (Gs_RenderIdle), before it does anything else with the GS, and before memory the list refers to is given back or read
+   into (Port_DrawTouch). There is never a second list waiting. ---- */
+#include "../../ps3/ps3draw.h"
+static uint32_t sListTadr;
+static int sListTte;
+static uint64_t sListNs;                       /* what the last list took to draw */
+static uint64_t sBlockedNs;                    /* what the game has waited for one, since it handed the last over */
+static uint32_t sListPages[0x40000000 >> 17];  /* a bit for each 4 KB of the game's memory a list refers to */
+static int sRaceOut;                           /* a list is out, to be compared (test_draw_race) */
+
+/* Nothing is being drawn: a race the test looks for has happened by now. */
+static void race_check(void) {
+    if (sRaceOut) {
+        sRaceOut = 0;
+        race_walk(sListTadr, 1);
+        race_compare();
+    }
+}
+
+static void render_wait(void) {
+    if (Port_DrawBusy()) {
+        uint64_t t = now_ns();
+
+        Port_DrawWait();
+        sBlockedNs += now_ns() - t;
+    }
+    race_check();
+}
+
+void Gs_RenderIdle(void) {
+    if (!Port_OnDrawThread()) {
+        render_wait();
+    }
+}
+
+int Gs_RenderThreaded(void) { return sThreaded; }
+
+/* The program ends (atexit): the list being drawn first. */
+static void render_stop(void) { Gs_RenderIdle(); }
+
+/* The game is about to write over `size` bytes at `addr` (Port_Addr's), or gives them back: not while they are being
+   drawn. */
+void Port_DrawTouch(uint32_t addr, uint32_t size) {
+    uint32_t page, last = (addr + size - 1) >> 12;
+
+    if (size == 0 || (!Port_DrawBusy() && !sRaceOut)) {
+        return;
+    }
+    for (page = addr >> 12; page <= last; page++) {
+        if (page >= 0x40000 || (sListPages[page >> 5] >> (page & 31) & 1)) {
+            Gs_RenderIdle();
+            return;
+        }
+    }
+}
+
+static void note_pages(const uint32_t *tag, const uint32_t *data, uint32_t qwc, int tte) {
+    uint32_t page = Port_Addr(data) >> 12, last = (Port_Addr(data) + qwc * 16 - 1) >> 12;
+
+    (void)tte;
+    for (; qwc != 0 && data != tag + 4 && page <= last && page < 0x40000; page++) {
+        sListPages[page >> 5] |= 1u << (page & 31);
+    }
+}
+#else
 /* Blocks until the render thread has nothing to do. */
 static void render_wait(void) {
     pthread_mutex_lock(&sLock);
@@ -5933,6 +6040,7 @@ static void render_post(int job, uint32_t tadr, int tte) {
     pthread_cond_signal(&sWake);
     pthread_mutex_unlock(&sLock);
 }
+#endif
 
 static uint64_t now_ns(void) {
 #if defined(PORT_PS3)
@@ -6071,6 +6179,10 @@ void Port_GsGifChannel(uint32_t addr, uint32_t qwc, int chain) {
     if (sThreaded) {
         render_wait(); /* the GS is one device: this transfer goes after the list that is being drawn */
     }
+#if defined(PORT_PS3)
+    race_check();
+    sMenuMode = gPortMenuMode;
+#endif
     if (!chain) {
         Gs_Gif((const uint8_t *)gs_dma_ptr(addr), qwc, 0);
         return;
@@ -6093,6 +6205,23 @@ void Port_GsGifChannel(uint32_t addr, uint32_t qwc, int chain) {
     }
 }
 
+#if defined(PORT_PS3)
+/* The list handed over last, on the thread that draws. */
+static void list_run(void) {
+    extern int gRsx3dPair; /* port/ps3/gs_rsx3d.c */
+    uint64_t t = now_ns();
+    int skipped = gsSkipFrame;
+
+    ListPart(PART_VIF);
+    run_chain(sListTadr, sListTte);
+    if (gRsx3dPair == 2) {
+        run_chain(sListTadr, sListTte);
+    }
+    sListNs = now_ns() - t;
+    Port_DiagList(skipped);
+}
+#endif
+
 /* Carries out a source-chain transfer on VIF1 that starts at `tadr` (PS2 address = host address). */
 void Port_GsVif1Chain(uint32_t tadr, int tte) {
     static uint64_t next, start, sum, worst, sumGame, sumList, sumTex, sumPipe, sumEnd, perMin = ~0ull, perMax;
@@ -6108,50 +6237,66 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
         sPerfLog = Port_Setting("test_fps_log", 0) != 0;
     }
 #if defined(PORT_PS3)
-    {   /* the RSX's frames too: there is no render thread */
+    {   /* the RSX's frames too */
 #else
     if (!sGpu) {
 #endif
 #if defined(PORT_PS3)
         {   /* the console's split: the display list (the GS emulation), the game's own blanks, and the rest
                (its menu code and the present). One chain is one presented frame here. */
-            static uint64_t prevStart, prevList, sumList, sumSlept, sumRest, minGap = ~0ull, maxGap;
+            static uint64_t prevStart, sumList, sumSlept, sumRest, minGap = ~0ull, maxGap;
             static unsigned count;
+            extern int Port_Setting(const char *name, int def);
+            static int tried;
             extern unsigned long long gPortSleptNs;
-            uint64_t e0 = now_ns();
-            uint64_t slept = (uint64_t)gPortSleptNs;
-            uint64_t list, gap, rest;
+            uint64_t e0, slept, list, held, gap, rest;
 
             static int sDrawEvery = -1; /* test_draw_every=N: only one list in N is drawn, to test the logic quickly */
             static unsigned sLists;
 
-            if (sDrawEvery < 0) {
-                extern int Port_Setting(const char *name, int def);
+            if (!tried) {
+                tried = 1;
                 sDrawEvery = Port_Setting("test_draw_every", 1);
+                sRace = Port_Setting("test_draw_race", 0) != 0 ? malloc(2 * sizeof(*sRace)) : NULL;
+                sThreaded = sSeamHold = Port_Setting("draw_thread", 1) != 0 && Port_DrawStart(list_run);
+                atexit(render_stop);
             }
-            int skipped = gsSkipFrame; /* (the end of the list decides about the coming one) */
-
+            render_wait(); /* the list before this one: the PS2's sceGsSyncPath */
+            e0 = now_ns();
+            slept = (uint64_t)gPortSleptNs;
             gPortSleptNs = 0;
-            ListPart(PART_VIF);
+            /* what passed since the last list was handed over has that one's time in it, not this one's */
+            list = sListNs;
+            held = sThreaded ? sBlockedNs : list;
+            sBlockedNs = sListNs = 0;
+            sListTadr = tadr;
+            sListTte = tte;
+            sMenuMode = gPortMenuMode;
+            seam_give();
+            if (sThreaded || sRace != NULL) {
+                memset(sListPages, 0, sizeof(sListPages));
+                walk_chain(tadr, tte, note_pages);
+            }
+            if (sRace != NULL) {
+                race_walk(tadr, 0);
+                sRaceOut = 1;
+            }
             if (sDrawEvery <= 1 || sLists++ % (unsigned)sDrawEvery == 0) {
-                extern int gRsx3dPair; /* port/ps3/gs_rsx3d.c */
-                run_chain(tadr, tte);
-                if (gRsx3dPair == 2) {
-                    run_chain(tadr, tte);
+                if (sThreaded) {
+                    Port_DrawPost();
+                } else {
+                    list_run();
                 }
             }
-            list = prevList; /* what passed since the last list began has that one's time in it, not this one's */
-            prevList = now_ns() - e0;
-            Port_DiagList(skipped);
             gap = prevStart != 0 ? e0 - prevStart : 0;
             prevStart = e0;
-            rest = gap > list + slept ? gap - list - slept : 0;
+            rest = gap > held + slept ? gap - held - slept : 0;
             sumList += list;
             sumSlept += slept;
             sumRest += rest;
             {
-                extern void Port_DiagFrame(unsigned long long listNs, unsigned long long sleptNs, unsigned long long restNs);
-                Port_DiagFrame(list, slept, rest); /* ps3diag.c */
+                extern void Port_DiagFrame(unsigned long long listNs, unsigned long long heldNs, unsigned long long sleptNs, unsigned long long restNs);
+                Port_DiagFrame(list, held, slept, rest); /* ps3diag.c */
             }
             if (gap != 0) {
                 if (gap < minGap) { minGap = gap; }
@@ -6801,6 +6946,9 @@ void Gs_StoreImage(unsigned bp, unsigned w, unsigned h, unsigned char *rgb) {
     static unsigned keptFrame = ~0u, keptFbp = ~0u;
     unsigned fbp = bp / 0xE00 * 0x70, y0 = bp % 0xE00 / 8, x, y;
 
+#if defined(PORT_PS3)
+    Gs_RenderIdle(); /* (which renderer it is, too, is said at a list's end) */
+#endif
     if (w > 512) { w = 512; }
     if (getenv("BT3_GS_VERBOSE") != NULL || getenv("BT3_STORE_LOG") != NULL) {
         fprintf(stderr, "gs: frame %u: the game reads %ux%u back from buffer %#x, row %u\n", sFrame, w, h, fbp, y0);

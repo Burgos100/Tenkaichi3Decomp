@@ -112,4 +112,8 @@ void *sbrk(ptrdiff_t increment) {
 /* The RPCS3 launch path currently leaves the newlib PPU TLS block unmapped.
  * Keep early single-threaded libc startup on newlib's initialized global reent.
  */
-struct _reent *__getreent(void) { return _impure_ptr; }
+struct _reent *__getreent(void) {
+    extern struct _reent *Port_DrawReent(void); /* ps3draw.c: that thread prints at the same time as the game's */
+    struct _reent *own = Port_DrawReent();
+    return own != NULL ? own : _impure_ptr;
+}
