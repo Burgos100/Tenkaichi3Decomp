@@ -22,7 +22,7 @@
 #define PIC_H 448
 #define PIC_ROWS 512          /* of the textures it is in: a power of two */
 #define PIC_PITCH (PIC_W * 4)
-#define VU_VERTS 98304        /* vertices of the vertex programs, and of the GS, in one frame */
+#define VU_VERTS 65536        /* vertices of the vertex programs, and of the GS, in one frame */
 #define GS_VERTS 32768
 #define Z_LEAD 2.0            /* gs_draw.c GS_Z_LEAD */
 #define CMD_WORDS (1000u * 1024u / 4u) /* of commands in one frame: ps3video.c starts its 4 MB over with 1 MB left */
@@ -118,16 +118,28 @@ static void run_flush(void) {
     }
 }
 
-/* Vertex constants, four at a time: a fighter's second layer has the first one's. */
+static int differ(const float *a, const float *b, uint32_t vectors) {
+    uint64_t d = 0, x, y;
+    uint32_t i;
+
+    for (i = 0; i < vectors * 2; i++) {
+        memcpy(&x, a + i * 2, 8);
+        memcpy(&y, b + i * 2, 8);
+        d |= x ^ y;
+    }
+    return d != 0;
+}
+
+/* Vertex constants, eight at a time: as many as one command takes. */
 static void set_consts(uint32_t base, uint32_t count, const float *v) {
     uint32_t i, n;
 
     for (i = 0; i < count; i += n) {
         uint32_t bits;
 
-        n = count - i < 4 ? count - i : 4;
+        n = count - i < 8 ? count - i : 8;
         bits = ((1u << n) - 1) << (base + i);
-        if ((sConstKnown & bits) != bits || memcmp(sConst[base + i], v + i * 4, n * 16) != 0) {
+        if ((sConstKnown & bits) != bits || differ(sConst[base + i], v + i * 4, n)) {
             memcpy(sConst[base + i], v + i * 4, n * 16);
             sConstKnown |= bits;
             rsxLoadVertexProgramParameterBlock(sCtx, base + i, n, sConst[base + i]);
@@ -822,10 +834,13 @@ void GsGpu_Draw(int type, int ctx, const GsVertex *v) {
 
 /* A strip of a vertex program. With `flags`, the low half of a position's last word says "no triangle ends here": the
    strip is drawn in pieces. `k`: scene.cgh's constants from `scale` on, k[3] and k[4] with the colour as the program
-   makes it; those of the depth, the picture and the state are filled in here. */
-static void vu_draw(int prog, int ctx, const State *s, const float *v, uint32_t count, int flags, const float *consts, uint32_t nconsts, float k[7][4]) {
+   makes it; those of the depth, the picture and the state are filled in here. `again`: what this returned for the same
+   batch, whose vertices and constants are in place then; 0 for a new one. */
+static uint32_t vu_draw(int prog, int ctx, const State *s, const float *v, uint32_t count, int flags, const float *consts, uint32_t nconsts, float k[7][4],
+                        uint32_t again) {
+    typedef uint32_t Quad __attribute__((vector_size(16), may_alias));
     float zmax = zmax_of(ctx);
-    uint32_t first = sVuUsed, i, from = 0;
+    uint32_t first = again != 0 ? again - 1 : sVuUsed, i, from = 0;
     VuVtx *o = sVuVerts + sHalf * VU_VERTS + first;
 
     float w = sSurf[s->at].w, h = sSurf[s->at].h;
@@ -850,13 +865,23 @@ static void vu_draw(int prog, int ctx, const State *s, const float *v, uint32_t 
     run_flush();
     set_prog(prog);
     apply(s);
-    set_consts(0, nconsts, consts);
-    set_consts(24, 7, k[0]);
-    memcpy(o, v, count * sizeof(VuVtx));
-    for (i = 0; flags && i < count; i++) { /* where the flag is, the shader has the weight of the first bone */
-        o[i].pos[3] = 1.0f;
+    if (again == 0 || (sConstKnown & 0xFFFFFF) != 0xFFFFFF) {
+        set_consts(0, nconsts, consts);
     }
-    sVuUsed += count;
+    set_consts(24, 7, k[0]);
+    if (again == 0) {
+        if (((uintptr_t)v & 15) == 0) { /* video memory: the widest store there is, it is not cached */
+            for (i = 0; i < count * 3; i++) {
+                ((Quad *)o)[i] = ((const Quad *)v)[i];
+            }
+        } else {
+            memcpy(o, v, count * sizeof(VuVtx));
+        }
+        for (i = 0; flags && i < count; i++) { /* where the flag is, the shader has the weight of the first bone */
+            o[i].pos[3] = 1.0f;
+        }
+        sVuUsed += count;
+    }
     for (i = 2; i <= count; i++) {
         uint32_t flag = 1;
 
@@ -872,6 +897,7 @@ static void vu_draw(int prog, int ctx, const State *s, const float *v, uint32_t 
         }
         from = i - 1;
     }
+    return first + 1;
 }
 
 void GsGpu_DrawVu4(int ctx, const float *vertices, uint32_t count, const float *consts) {
@@ -885,7 +911,7 @@ void GsGpu_DrawVu4(int ctx, const float *vertices, uint32_t count, const float *
     for (i = 0; i < 4; i++) {
         k[4][i] = 1.0f / 128.0f;
     }
-    vu_draw(PROG_VU4, ctx, &s, vertices, count, 0, consts, 4, k);
+    vu_draw(PROG_VU4, ctx, &s, vertices, count, 0, consts, 4, k, 0);
 }
 
 void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, const float *consts) {
@@ -894,10 +920,13 @@ void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, co
         {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 22, 0, 0}, {{0.0f, 0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}, 23, 0, 0},
         {{1.0f, 0.0f, 0.0f}, {0.0f, 2.0f, 1.0f}, 22, 0, 0}, {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 0, 1, 1},
         {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 22, 1, 0}, {{0.0f, 0.5f, 0.5f}, {0.0f, 0.0f, 0.0f}, 23, 0, 0}};
+    static uint32_t before; /* gs_vu1.c hle_program0, 1: the second layer comes right after the first, with its batch */
+    uint32_t again = layer == 1 || layer == 5 ? before : 0;
     float k[7][4] = {{0}};
     State s;
     int i;
 
+    before = 0;
     if (GS_NO_PICTURE || !state_get(ctx, &s)) {
         return;
     }
@@ -908,7 +937,7 @@ void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, co
     }
     memcpy(k[5], kLayer[layer].st, 12);
     memcpy(k[6], kLayer[layer].mode, 12);
-    vu_draw(PROG_VU0, ctx, &s, vertices, count, layer == 4, consts, 24, k);
+    before = vu_draw(PROG_VU0, ctx, &s, vertices, count, layer == 4, consts, 24, k, again);
 }
 
 /* A fighter's shadow on the stage: the page with its silhouette as a texture. */
@@ -928,7 +957,7 @@ void GsGpu_DrawVu6(int ctx, const float *vertices, uint32_t count, const float *
     for (i = 0; i < 4; i++) {
         k[4][i] = 1.0f / 128.0f;
     }
-    vu_draw(PROG_VU6, ctx, &s, v[0], count, 1, consts, 17, k);
+    vu_draw(PROG_VU6, ctx, &s, v[0], count, 1, consts, 17, k, 0);
 }
 
 /* A frame's last list has been walked: the picture, scaled into the display's buffer. */
