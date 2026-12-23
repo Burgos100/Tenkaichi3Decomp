@@ -3,7 +3,8 @@
  * look into a console after a run, so a small file of its own for every run, BT3_REGISTRO/registro_001.txt, 002...
  * on the USB drive (Port_LogPath), says how far the program got and how it ran:
  *   - a line for each stage and scene, closed on the drive before the game goes on, so that it outlives a hang;
- *   - a line a minute: the picture's time and its parts, what the sound and the reading took, the memory;
+ *   - a line for each stretch of one scene, every STRETCH_S at the most: the picture's time and its parts, what the
+ *     sound and the reading took, the memory;
  *   - if the game stands still for STALL_S: the last file it read and the last it printed.
  * It is written with LV2's own calls: the C library's locks are the game thread's.
  */
@@ -21,6 +22,7 @@
 #include "ps3diag.h"
 
 #define STALL_S 8
+#define STRETCH_S 20
 
 extern int Port_Setting(const char *name, int def); /* plat_settings.c */
 extern unsigned Port_HeapUsedKb(void);              /* ps3memory.c */
@@ -31,6 +33,7 @@ extern unsigned gPortOversleepUs; /* ps3time.c */
 extern int gPortMenuMode;
 extern uint32_t gBtlSeq; /* the game's */
 extern int BtlSeq_GetState(void);
+extern void Port_Ps3VideoTimes(uint64_t *waitNs, uint64_t *rsxNs); /* ps3video.c */
 
 const char *volatile gPortLastFile = "-"; /* plat_fcache.c */
 
@@ -42,7 +45,10 @@ static unsigned sTailAt;
 
 /* Totals since the start, each written by one thread and only read by the log's. */
 static volatile uint64_t sFrames, sListNs, sSleptNs, sRestNs, sReads, sReadBytes, sReadUs;
-static unsigned sWorstFrameNs, sWorstReadUs; /* of the minute */
+static unsigned sWorstFrameNs, sWorstReadUs; /* of the stretch */
+static volatile unsigned sLate; /* pictures that took more than the two blanks of a fight's */
+static volatile unsigned sScenes; /* scenes so far; what the present one is: */
+static int sMenu, sBattle = -1;
 
 static unsigned free_kb(void) {
     struct { u32 total, available; } memory = {0, 0};
@@ -103,22 +109,28 @@ static void put_tail(void) {
     put("ultimos mensajes: %s", text);
 }
 
-static void minute(unsigned number, unsigned bestSecond) {
-    static uint64_t frames, list, slept, rest, reads, bytes, us;
-    static unsigned skipped, lateBefore;
-    uint64_t n = sFrames - frames, d = n != 0 ? n * 100000u : 1;
+static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
+    static uint64_t frames, list, slept, rest, reads, bytes, us, waited, rsx;
+    static unsigned skipped, lateBefore, slowBefore;
+    uint64_t n = sFrames - frames, d = n != 0 ? n * 100000u : ~0ull;
+    uint64_t waitNs, rsxNs;
     unsigned l = (unsigned)((sListNs - list) / d), s = (unsigned)((sSleptNs - slept) / d), r = (unsigned)((sRestNs - rest) / d);
     unsigned worst = __atomic_exchange_n(&sWorstFrameNs, 0, __ATOMIC_RELAXED) / 100000u;
     unsigned worstRead = __atomic_exchange_n(&sWorstReadUs, 0, __ATOMIC_RELAXED);
     unsigned kb = (unsigned)((sReadBytes - bytes) / 1024), ms = (unsigned)((sReadUs - us) / 1000);
-    unsigned late = 0, mixUs = 0;
+    unsigned late = 0, mixUs = 0, slow = sLate, w, g;
 
     Port_AudioStats(&late, &mixUs);
-    put("minuto %u: %u imagenes, %u saltadas; ms por imagen %u.%u = logica %u.%u + dibujo %u.%u + espera %u.%u, peor %u.%u; "
+    Port_Ps3VideoTimes(&waitNs, &rsxNs);
+    w = (unsigned)((waitNs - waited) / d); /* (part of the list's time: the flip is waited for at its end) */
+    g = (unsigned)((rsxNs - rsx) / d);
+    w = w < l ? w : l;
+    put("tramo de %s, %u s: %u imagenes, %u saltadas, %u de mas de 36 ms; ms por imagen %u.%u = logica %u.%u + dibujo %u.%u + "
+        "espera %u.%u + pantalla %u.%u, peor %u.%u; chip grafico %u.%u; "
         "sonido: %u atrasos, mezcla peor %u us; lectura: %u KB en %u ms y %u veces, mejor segundo %u KB, vez peor %u us; "
         "espera pasada de largo %u us; memoria libre %u KB, monton C %u KB; ultimo archivo %s",
-        number, (unsigned)n, gPortSkipped - skipped, (l + s + r) / 10, (l + s + r) % 10, r / 10, r % 10, l / 10, l % 10, s / 10, s % 10,
-        worst / 10, worst % 10, late - lateBefore, mixUs, kb, ms, (unsigned)(sReads - reads), bestSecond / 1024, worstRead,
+        scene, seconds, (unsigned)n, gPortSkipped - skipped, slow - slowBefore, (l + s + r) / 10, (l + s + r) % 10, r / 10, r % 10,
+        (l - w) / 10, (l - w) % 10, s / 10, s % 10, w / 10, w % 10, worst / 10, worst % 10, g / 10, g % 10, late - lateBefore, mixUs, kb, ms, (unsigned)(sReads - reads), bestSecond / 1024, worstRead,
         gPortOversleepUs, free_kb(), Port_HeapUsedKb(), gPortLastFile);
     frames += n;
     list = sListNs;
@@ -129,11 +141,15 @@ static void minute(unsigned number, unsigned bestSecond) {
     us = sReadUs;
     skipped = gPortSkipped;
     lateBefore = late;
+    slowBefore = slow;
+    waited = waitNs;
+    rsx = rsxNs;
 }
 
 static void watch(void *arg) {
-    unsigned blank = 0, still = 0, second = 0, best = 0;
+    unsigned blank = 0, still = 0, second = 0, best = 0, scenes = 0;
     uint64_t bytes = 0;
+    char scene[32] = "arranque";
 
     (void)arg;
     for (;;) {
@@ -152,9 +168,12 @@ static void watch(void *arg) {
             put("PARADO desde hace %u s (refresco %u); ultimo archivo %s, memoria libre %u KB", still, blank, gPortLastFile, free_kb());
             put_tail();
         }
-        if (++second % 60 == 0) {
-            minute(second / 60, best);
-            best = 0;
+        second++;
+        if (sScenes != scenes || second == STRETCH_S) {
+            stretch(scene, second, best);
+            best = second = 0;
+            scenes = sScenes;
+            snprintf(scene, sizeof(scene), sMenu ? "menus" : "combate en fase %d", sBattle);
         }
     }
 }
@@ -243,8 +262,9 @@ void Port_DiagBlank(void) {
     int m = gPortMenuMode, b = gBtlSeq != 0 ? BtlSeq_GetState() : -1;
 
     if (sOn && (m != menu || b != battle)) {
-        menu = m;
-        battle = b;
+        menu = sMenu = m;
+        battle = sBattle = b;
+        sScenes++;
         put("escena: %s, combate en fase %d; memoria libre %u KB, monton C %u KB, ultimo archivo %s", m ? "menus" : "juego", b, free_kb(),
             Port_HeapUsedKb(), gPortLastFile);
     }
@@ -257,6 +277,9 @@ void Port_DiagFrame(unsigned long long listNs, unsigned long long sleptNs, unsig
     sSleptNs += sleptNs;
     sRestNs += restNs;
     sFrames++;
+    if (all > 36000000u) {
+        sLate++;
+    }
     if (all > sWorstFrameNs) {
         sWorstFrameNs = all < 4000000000ull ? (unsigned)all : 4000000000u;
     }
