@@ -29,7 +29,7 @@
    this port replaced newlib's sbrk with a BSS arena (ps3memory.c), so the buffers that the RSX reads
    are mapped here directly instead of sitting in the ELF's .bss (64 KB pages, PPU access only). */
 #define RSX_IO_SIZE (8u * 1024u * 1024u)
-#define RSX_CMD_SIZE (4u * 1024u * 1024u)
+#define RSX_CMD_SIZE (7u * 1024u * 1024u) /* nothing else is kept in the IO buffer */
 
 static gcmContextData *sContext;
 static void *sIoBuffer;
@@ -745,11 +745,11 @@ uint32_t Port_Ps3VideoFinish(void) {
    the ring's physical end. The firmware's wrap callback leaves the RSX waiting for a command
    stream that never comes, so the ring must never be allowed to wrap; on the other hand, a
    full idle wait at every frame boundary is a needless serialization point. A frame of the
-   busiest menu uses only a few kilobytes of commands, so a one-megabyte safety margin lets
-   this run once every few thousand frames. The previous flip has been seen by the PPU, and
-   the reference command drains every command queued before it before the jump back to the
-   first word. */
-#define RSX_RING_MARGIN_BYTES (1024u * 1024u)
+   busiest menu uses only a few kilobytes of commands, so there this runs once every few
+   thousand frames; a fight on a split screen takes up to the two megabytes of the margin
+   (gs_rsx3d.c CMD_WORDS). The previous flip has been seen by the PPU, and the reference
+   command drains every command queued before it before the jump back to the first word. */
+#define RSX_RING_MARGIN_BYTES (2u * 1024u * 1024u)
 static uint32_t *sRingPrevFrame;
 static uint32_t sRingMaxFrameBytes;
 
