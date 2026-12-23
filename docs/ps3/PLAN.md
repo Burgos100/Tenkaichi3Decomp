@@ -193,3 +193,18 @@ cada 5, así que parte del coste no depende de dibujar: cada paso vuelve a subir
 Aviso sobre las dos tablas: hasta 791d6d9 el registro contaba como lógica parte del dibujo cuando se alternan pasos
 dibujados y saltados. La suma es correcta; el reparto, no. En 56b4b59 un paso saltado cuesta en RPCS3 2,4-2,9 ms (antes
 6,2-6,6) y uno dibujado 12,9-14,2 (antes 14,8-16,0): 6-7 son órdenes del RSX y 4 VIF.
+
+La misma consola con 56b4b59 (subidas diferidas, pasos saltados baratos), 2026-12-23, una pelea entera hasta el final,
+sin cierres, imagen correcta según el usuario, 0 atrasos de sonido, 18,1 MB libres:
+
+| Pelea | Pasos/s (de 30) | Sin dibujar | Total con espera | Lógica | Dibujo (PPU) | Espera | RSX |
+|---|---|---|---|---|---|---|---|
+| 1 | 29,8 | 360 de 597 | 33,3 ms | 7,3 | 22,7 | 3,3 | 6,5 |
+
+La pelea ya va a la velocidad correcta; se dibujan unas 12 imágenes por segundo. Un paso dibujado cuesta 41-43 ms: RSX
+(estado, vértices y órdenes) 20, VIF 10, GIF 4,5-5, programas VU 3,8, resumen 1,2, texturas 0,6-1,8, subidas 0,45. Uno
+saltado, 8,2-8,8: VIF 4,8, GIF 2,3. Son unos 4500 dibujos, 43000 vértices y 800 KB de órdenes por imagen, contados en
+RPCS3, donde el mismo paso cuesta un tercio. En los menús, 55 de 1120 imágenes pasan de 36 ms al mover el cursor.
+
+Para 30 imágenes por segundo, lógica y dibujo han de caber en 33 ms: geometría retenida en memoria de vídeo, y el
+recorrido de la lista en un segundo hilo, como la PS2 lo hacía en su VIF.
