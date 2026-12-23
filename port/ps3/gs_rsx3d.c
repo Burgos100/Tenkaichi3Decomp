@@ -23,10 +23,10 @@
 #define PIC_H 448
 #define PIC_ROWS 512          /* of the textures it is in: a power of two */
 #define PIC_PITCH (PIC_W * 4)
-#define VU_VERTS 65536        /* vertices of the vertex programs, and of the GS, in one frame */
+#define VU_VERTS 131072       /* vertices of the vertex programs, and of the GS, in one frame */
 #define GS_VERTS 32768
 #define Z_LEAD 2.0            /* gs_draw.c GS_Z_LEAD */
-#define CMD_WORDS (1000u * 1024u / 4u) /* of commands in one frame: ps3video.c starts its 4 MB over with 1 MB left */
+#define CMD_WORDS (2000u * 1024u / 4u) /* of commands in one frame: ps3video.c starts its 7 MB over with 2 MB left */
 #define TEX_SLOTS 1024        /* a power of two */
 #define TEX_POOL (64u * 1024u * 1024u)
 
