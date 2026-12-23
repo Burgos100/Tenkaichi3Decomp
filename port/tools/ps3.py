@@ -106,6 +106,8 @@ def compile_one(f, route="game", extra_cpp=(), hard_float=False, altivec=False, 
                                 "-x", "cpp-output", "-o", str(ll)]
     if FPU and not hard_float:
         cmd.append("-ffp-contract=off") # (a * b + c in one rounding)
+    if route == "game":
+        cmd.append("-ftrivial-auto-var-init=zero") # (the PS2 has no NaN: nought times what nobody wrote was nought)
     # strip -D flags: the input is preprocessed already
     c2 = [a for a in cmd]
     r = subprocess.run(c2 + [str(i)], cwd=ROOT, capture_output=True, text=True)
@@ -120,6 +122,10 @@ def compile_one(f, route="game", extra_cpp=(), hard_float=False, altivec=False, 
     text = re.sub(r"(define [^\n]*@(?:menu_span_opaque|menu_span_blend(?:_fast)?|sprite_span|menu_blend8_vec)\([^\n]*\)) #0 \{", r"\1 #1 {", text)
     if "#1 {" in text:
         text += "\nattributes #1 = { noinline }\n"
+    # The PPE issues in order and LLVM has no model of it: the A2's is the nearest, and only orders the instructions
+    # (-mcpu=a2 would also use some that the PPE lacks). Nothing here walks the stack by its frame pointers.
+    text = re.sub(r' "(?:frame-pointer|tune-cpu)"="[^"]*"', "", text)
+    text = re.sub(r"^(attributes #\d+ = \{.*) \}$", r'\1 "tune-cpu"="a2" }', text, flags=re.M)
     ll.write_text(text)
     if route == "game":
         # The x86 frontend's address-space-271 pointers become i32, then the module is retargeted to the

@@ -110,6 +110,7 @@ int Port_Ps3VideoBeginRsx(uint32_t *offset, uint32_t *pitch, uint32_t *width, ui
     return 0;
 }
 void Port_Ps3VideoPictureRect(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) { *x = *y = 0, *w = 1280, *h = 720; }
+void rsxFlushBuffer(void *context) {}
 int Port_Ps3VideoTestWantsFrame(void) { return 0; }
 void Port_Ps3VideoTestDumpRsx(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height) {}
 static uint64_t hash(uint64_t h, const uint64_t *p, uint32_t size) {
@@ -283,6 +284,19 @@ void __wrap_GsDraw_FrameSkipTick(int blanks) { /* only the fight's pictures: the
         gsSkipFrame = 1;
     }
 }
+/* test_stack=1: what is under the stack becomes NaN at each blank, 2: zeros. The fight must be the same with both: if it
+   is not, something reads a variable nobody wrote, which the PS2 forgave (it has no NaN). */
+static __attribute__((noinline)) void foul_stack(void) {
+    static int how = -1;
+    volatile uint32_t under[32768];
+    unsigned i;
+    if (how < 0) {
+        how = Port_Setting("test_stack", 0);
+    }
+    for (i = 0; how > 0 && i < sizeof(under) / sizeof(under[0]); i++) {
+        under[i] = how == 1 ? 0x7FC01234 : 0;
+    }
+}
 void __wrap_Port_StateTraceBlank(void) {
     union { double d; uint64_t u; } v, clear;
     unsigned i;
@@ -297,6 +311,7 @@ void __wrap_Port_StateTraceBlank(void) {
         profile_start();
     }
     __real_Port_StateTraceBlank();
+    foul_stack();
 }
 static void report(void) {
     union { double d; uint64_t u; } v;
