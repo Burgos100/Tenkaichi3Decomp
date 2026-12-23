@@ -73,9 +73,9 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 
 | Id | Tarea | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|
-| 2.1 | Medir: ms por tick de lógica, por módulo | `ps3-runtime` | 1.7 | Tabla con las 20 funciones más caras | lista |
+| 2.1 | Medir: ms por tick de lógica, por módulo | `ps3-runtime` | 1.7 | Tabla con las 20 funciones más caras | en curso, con la 2.3 |
 | 2.2 | Estudio del float por hardware en el PPU: qué cambia respecto a la PS2 (truncado, sin infinitos) y qué hizo Vita | `ps3-runtime` | — | Informe con opción recomendada y prueba pequeña que compila | hecha |
-| 2.3 | Aplicarlo al juego (ABI de todos los objetos a la vez) | `ps3-runtime` | 1.8, 2.2 | Pelea completa; divergencia frente al PC medida y aceptada | bloqueada |
+| 2.3 | Aplicarlo al juego (ABI de todos los objetos a la vez) | `ps3-runtime` | 1.8, 2.2 | Pelea completa; divergencia frente al PC medida y aceptada | en curso |
 | 2.4 | VU0 (matrices y vectores) con AltiVec | `ps3-runtime` | 2.3 | Solo si hace falta: la lógica ya usa 11-15 ms de los 33 de cada imagen en RPCS3 | bloqueada |
 
 ### Fase 3 — Gráficos 3D
@@ -104,11 +104,11 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 
 | Id | Tarea | Agente | Depende | Terminada cuando | Estado |
 |---|---|---|---|---|---|
-| 5.1 | Recorrer los demás menús: Dragon History, torneos, tienda, evolución, opciones, repeticiones | `ps3-datos` | 1.7 | Cada pantalla abre, funciona y sale | en curso |
+| 5.1 | Recorrer los demás menús: Dragon History, torneos, tienda, evolución, opciones, repeticiones | `ps3-datos` | 1.7 | Cada pantalla abre, funciona y sale | en curso: abren todas las entradas del menú principal; falta entrar en cada submenú |
 | 5.2 | Clasificar los 245 rellenos: implementar, dejar inofensivo o quitar | `ps3-runtime` | 1.7 | Ninguno se invoca en una sesión normal | hecha (0 rellenos) |
 | 5.3 | Guardado y carga; compatibilidad con partidas de PS2/PC | `ps3-datos` | 5.1 | Guardar, reiniciar y cargar sin pérdida | en curso |
 | 5.4 | Dos mandos, vibración y sticks | `ps3-runtime` | 1.7 | 1P vs 2P completo | hecha con mandos simulados; falta probar mandos reales |
-| 5.5 | Peleas de resistencia: todos los personajes, escenarios y transformaciones | `ps3-pruebas` | 3.5, 4.3 | 161 personajes y todos los escenarios sin cierres | en curso (solo la lógica) |
+| 5.5 | Peleas de resistencia: todos los personajes, escenarios y transformaciones | `ps3-pruebas` | 3.5, 4.3 | 161 personajes y todos los escenarios sin cierres | en curso: 81 combates cortos en PS3, 161 personajes y 35 escenarios, sin cierres ni fugas; falta la imagen de cada uno y las transformaciones en plena pelea |
 
 ### Fase 6 — PS3 real y publicación
 

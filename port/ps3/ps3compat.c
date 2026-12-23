@@ -94,6 +94,11 @@ char *getenv(const char *name) {
         extern int Port_Setting(const char *name, int def);
         return Port_Setting("test_demo", 0) != 0 ? "1" : NULL;
     }
+    /* a roster run is after loads and crashes: its blanks do not wait for the display */
+    if (strcmp(name, "BT3_UNCAPPED") == 0) {
+        extern int Port_Setting(const char *name, int def);
+        return Port_Setting("test_roster", 0) != 0 ? "1" : NULL;
+    }
     return NULL;
 }
 int setenv(const char *name, const char *value, int overwrite) {
