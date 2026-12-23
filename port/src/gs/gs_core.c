@@ -4339,6 +4339,11 @@ static float sMenuNudge, sMenuNudgeY;
 static int sMenuFreeNow;  /* a piece that must not be cut at the 4:3 page's edge (0x2D / 0x2E) */
 
 static void menu_marker(int effect) {
+    if (effect == 0x70 && sGpu && !GS_NO_PICTURE) { /* the fight's HUD: the RSX draws it at the screen's size */
+        extern void GsGpu_HudBegins(void); /* port/ps3/gs_rsx3d.c */
+        GsGpu_HudBegins();
+        return;
+    }
     if (effect >= 0x22 && effect <= 0x2C) { /* centre / fill / left / right; centre, left, right, bars too; page; top; edge */
         sMenuAnchor = effect - 0x22 + 9;
         sMenuEdgeTop = 0;

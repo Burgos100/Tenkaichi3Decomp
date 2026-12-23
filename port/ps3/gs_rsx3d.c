@@ -8,6 +8,7 @@
  * Taken: every frame, of a fight and of the menus, but those with a picture uploaded straight into the display's buffer
  * (a film behind a menu), which only the software shows.
  */
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -37,12 +38,13 @@ enum { PROG_GS, PROG_VU0, PROG_VU4, PROG_VU6, PROGS };
 enum { FP_GS, FP_TABLE, FP_EDGE, FPS };
 
 /* What is drawn into: the picture, the PS2's work pages (32 bits a pixel, as wide as high), and two copies of the
-   picture: one whose alpha has the number of the object at every pixel, and the frame a cut fades from. */
-enum { AT_PIC, AT_150, AT_170, AT_1F6, AT_1F8, AT_IDS, AT_SNAP, SURFS };
+   picture: one whose alpha has the number of the object at every pixel, and the frame a cut fades from. The last is the
+   display's buffer: the picture enlarged, and over it the HUD, drawn at the display's own size (GsGpu_HudBegins). */
+enum { AT_PIC, AT_150, AT_170, AT_1F6, AT_1F8, AT_IDS, AT_SNAP, AT_OUT, SURFS };
 static struct { uint16_t fbp, w, h, rows; uint32_t off; int ok; } sSurf[SURFS] = {
     {0, PIC_W, PIC_H, PIC_ROWS, 0, 1}, {0x150, 256, 256, 256, 0, 0}, {0x170, 128, 128, 128, 0, 0},
     {0x1F6, 64, 64, 64, 0, 0}, {0x1F8, 64, 64, 64, 0, 0}, {0x1FF, PIC_W, PIC_H, PIC_ROWS, 0, 0},
-    {0x1FF, PIC_W, PIC_H, PIC_ROWS, 0, 0}};
+    {0x1FF, PIC_W, PIC_H, PIC_ROWS, 0, 0}, {0x1FF, PIC_W, PIC_H, PIC_ROWS, 0, 0}};
 #define TABLES 32 /* of 256 colours, in one frame */
 
 /* Why something was not drawn. */
@@ -78,6 +80,9 @@ static uint32_t sTables; /* used in this frame */
 static uint32_t sEdge;   /* the table of the outline that is due, 0: none */
 static int sFog;         /* the byte the depth page's tables are read by: from the depth, or the object's number */
 static uint32_t sAt;     /* the surface that is bound */
+static uint32_t sOut[6]; /* AT_OUT's width and height, and in it the picture's x, y, width and height */
+static uint32_t sOutDepthOff;
+static int sHud;         /* the HUD has begun: what goes to the picture goes to AT_OUT */
 static VuVtx *sVuVerts;
 static GsVtx *sGsVerts;
 static uint32_t sVuOff, sGsOff, sVuUsed, sGsUsed;
@@ -103,7 +108,7 @@ static int sTexNew;      /* texels were written since the RSX's texture cache wa
 static unsigned sFrames; /* pictures shown: one's memory is free again two later */
 static uint32_t sDrawn[512]; /* page + 1's upload count when something was last drawn there: a picture, not a texture */
 
-static u32 *sCmdStart;
+static u32 *sCmdStart; /* the ring where ps3video.c last looked for the room of CMD_WORDS */
 static unsigned sStatNew, sStatTexels, sStatEvicted;
 static unsigned sStatDraws[PROGS], sStatSkip[SKIPS], sStatVerts, sStatCmd, sStatFrames;
 
@@ -169,38 +174,41 @@ static void set_prog(int prog) {
     sProg = prog;
 }
 
-/* Makes a surface the target and puts every state that apply() does not follow in place. `px`: how far inside a GS
-   pixel the RSX's sample (its centre) is to be taken, see pass_picture. */
-static void pass_begin(uint32_t off, uint32_t pitch, uint32_t w, uint32_t h, uint32_t vh, uint8_t colour, float px) {
-    f32 scale[4] = {(f32)w * 0.5f, (f32)vh * -0.5f, 1.0f, 0.0f};
-    f32 offset[4] = {(f32)w * 0.5f + px, (f32)vh * 0.5f + px, 0.0f, 0.0f};
-    int pic = off == sPicOff, i;
+/* Makes a surface the target and puts every state that apply() does not follow in place. A pixel of the GS is sampled
+   at its corner, one of the RSX in its middle: at the GS's own size everything is moved by half a pixel, less a
+   sixteenth so that an edge that falls on a pixel is on its near side. */
+static void pass_begin(uint32_t at) {
+    int out = at == AT_OUT, deep = out || at == AT_PIC, i;
+    uint32_t w = out ? sOut[0] : sSurf[at].w, h = out ? sOut[1] : sSurf[at].rows;
+    f32 vw = (f32)(out ? sOut[4] : w), vh = (f32)(out ? sOut[5] : sSurf[at].h);
+    f32 scale[4] = {vw * 0.5f, vh * -0.5f, 1.0f, 0.0f};
+    f32 offset[4] = {(out ? (f32)sOut[2] : 7.0f / 16.0f) + vw * 0.5f, (out ? (f32)sOut[3] : 7.0f / 16.0f) + vh * 0.5f, 0.0f, 0.0f};
     gcmSurface sf;
 
     memset(&sf, 0, sizeof(sf));
-    sf.colorFormat = colour;
+    sf.colorFormat = GCM_SURFACE_A8R8G8B8;
     sf.colorTarget = GCM_SURFACE_TARGET_0;
     for (i = 0; i < 4; i++) {
         sf.colorLocation[i] = GCM_LOCATION_RSX;
         sf.colorPitch[i] = 64;
     }
-    sf.colorOffset[0] = off;
-    sf.colorPitch[0] = pitch;
-    sf.depthFormat = pic ? GCM_SURFACE_ZETA_Z24S8 : GCM_SURFACE_ZETA_Z16;
+    sf.colorOffset[0] = sSurf[at].off;
+    sf.colorPitch[0] = w * 4;
+    sf.depthFormat = deep ? GCM_SURFACE_ZETA_Z24S8 : GCM_SURFACE_ZETA_Z16;
     sf.depthLocation = GCM_LOCATION_RSX;
-    sf.depthOffset = sDepthOff; /* the display has none: it is neither tested nor written there */
-    sf.depthPitch = pic ? PIC_PITCH : (w * 2 + 63) & ~63u;
+    sf.depthOffset = out ? sOutDepthOff : sDepthOff; /* only the picture's is tested and written; AT_OUT uses the stencil */
+    sf.depthPitch = deep ? w * 4 : (w * 2 + 63) & ~63u;
     sf.type = GCM_SURFACE_TYPE_LINEAR;
     sf.antiAlias = GCM_SURFACE_CENTER_1;
     sf.width = (u16)w;
     sf.height = (u16)h;
     rsxSetSurface(sCtx, &sf);
-    rsxSetViewport(sCtx, 0, 0, (u16)w, (u16)vh, 0.0f, 1.0f, scale, offset);
+    rsxSetViewport(sCtx, 0, 0, (u16)w, (u16)(out ? h : sSurf[at].h), 0.0f, 1.0f, scale, offset);
     rsxSetZMinMaxControl(sCtx, GCM_FALSE, GCM_TRUE, GCM_FALSE); /* the GS has no near or far plane */
     rsxSetColorMaskMrt(sCtx, 0);
     rsxSetShadeModel(sCtx, GCM_SHADE_MODEL_SMOOTH);
     rsxSetCullFaceEnable(sCtx, GCM_FALSE);
-    rsxSetDepthTestEnable(sCtx, pic ? GCM_TRUE : GCM_FALSE);
+    rsxSetDepthTestEnable(sCtx, at == AT_PIC ? GCM_TRUE : GCM_FALSE);
     rsxSetStencilTestEnable(sCtx, GCM_FALSE);
     rsxSetUserClipPlaneControl(sCtx, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
                                GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
@@ -213,17 +221,17 @@ static void pass_begin(uint32_t off, uint32_t pitch, uint32_t w, uint32_t h, uin
     sConstKnown = 0;
 }
 
-/* The picture as the target, at the first draw after a present (the frame's clear comes before its list). A pixel of
-   the GS is sampled at its corner, one of the RSX in its middle: everything is moved by half a pixel, less a sixteenth
-   so that an edge that falls on a pixel is on its near side. */
+/* The picture as the target, at the first draw after a present (the frame's clear comes before its list). */
 static void pass_picture(void) {
     if (sPass) {
         return;
     }
     sPass = 1;
     sAt = AT_PIC;
-    sCmdStart = sCtx->current;
-    pass_begin(sPicOff, PIC_PITCH, PIC_W, PIC_ROWS, PIC_H, GCM_SURFACE_A8R8G8B8, 7.0f / 16.0f);
+    if (sFresh || sCmdStart > sCtx->current) { /* the software's frames, or the ring started over in between */
+        sCmdStart = sCtx->current;
+    }
+    pass_begin(AT_PIC);
     if (sFresh) { /* the software drew the frame before */
         sFresh = 0;
         rsxSetScissor(sCtx, 0, 0, PIC_W, PIC_ROWS);
@@ -245,7 +253,7 @@ static void surface(uint32_t at) {
     if (sAt != at) {
         run_flush();
         rsxSetWaitForIdle(sCtx);
-        pass_begin(sSurf[at].off, sSurf[at].w * 4u, sSurf[at].w, sSurf[at].rows, sSurf[at].h, GCM_SURFACE_A8R8G8B8, 7.0f / 16.0f);
+        pass_begin(at);
         sAt = at;
     }
 }
@@ -603,6 +611,8 @@ static State plain_state(uint32_t w, uint32_t h) {
 static void picture_copy(uint32_t at) {
     static const uint8_t one[4] = {0x80, 0x80, 0x80, 0x80};
     State s = plain_state(PIC_W, PIC_H);
+    float uv[4] = {0.0f, 0.0f, 1.0f, (float)PIC_H / PIC_ROWS};
+    int i;
 
     sSurf[at].ok = sGsUsed + 12 <= GS_VERTS;
     if (!sSurf[at].ok) {
@@ -613,9 +623,18 @@ static void picture_copy(uint32_t at) {
     s.texdim = PIC_W << 16 | PIC_ROWS;
     s.func[0] = 1.0f;
     s.func[2] = 0.0f;
+    if (at == AT_SNAP && sSurf[AT_OUT].ok) { /* with its HUD: made small again, out of the middle of every pixel */
+        s.tex = sSurf[AT_OUT].off;
+        s.texdim = sOut[0] << 16 | sOut[1];
+        s.texmode |= 1;
+        for (i = 0; i < 2; i++) {
+            uv[i] = ((float)sOut[2 + i] + (float)sOut[4 + i] / (i ? PIC_H : PIC_W) * 7.0f / 16.0f) / (float)sOut[i];
+            uv[2 + i] = uv[i] + (float)sOut[4 + i] / (float)sOut[i];
+        }
+    }
     surface(at);
     gs_state(&s, PIC_W, PIC_H);
-    gs_rect(0.0f, 0.0f, PIC_W, PIC_H, 0.0f, one, 0.0f, 0.0f, 1.0f, (float)PIC_H / PIC_ROWS);
+    gs_rect(0.0f, 0.0f, PIC_W, PIC_H, 0.0f, one, uv[0], uv[1], uv[2], uv[3]);
 }
 
 /* gs_core.c Gs_StoreImage: the game reads back the frame that is shown, for a fade (stg_b.c ScrXfade_Capture). It
@@ -627,6 +646,12 @@ int GsGpu_Snapshot(uint32_t fbp) {
     }
     picture_copy(AT_SNAP);
     return sSurf[AT_SNAP].ok;
+}
+
+/* A pixel of the picture's edge in the display's buffer. */
+static uint32_t out_edge(int axis, uint32_t v) {
+    uint32_t size = axis ? PIC_H : PIC_W;
+    return sOut[2 + axis] + (v * sOut[4 + axis] + size / 2) / size;
 }
 
 /* The GS's state for a primitive as the RSX's (gs_draw.c draw_state, pipeline_get). 0: it is not drawn. */
@@ -774,6 +799,13 @@ static int state_get(int ctx, State *s) {
         s->func[2] = !t0->tcc || t0->tfx == 2 ? 1.0f : 0.0f;
         s->func[3] = t0->tfx >= 2 ? 128.0f / 255.0f : 0.0f;
     }
+    if (sHud && at == AT_PIC) { /* the same place in the display's buffer; there is no depth there, and nothing asks for it */
+        s->at = AT_OUT;
+        s->sx = out_edge(0, sc->x0);
+        s->sy = out_edge(1, sc->y0);
+        s->sw = out_edge(0, x1) - s->sx;
+        s->sh = out_edge(1, y1) - s->sy;
+    }
     return 1;
 }
 
@@ -786,6 +818,39 @@ static float zmax_of(int ctx) {
 static float gs_depth(uint32_t v, double zmax) {
     float z = (float)(((double)v + 0.5 + sBias + ((double)v + Z_LEAD < zmax ? Z_LEAD : 0.0)) / zmax);
     return z < 1.0f ? z : 1.0f;
+}
+
+/* gs_draw.c packed2d: a piece of 2D art drawn larger than the GS does. The filter must not reach the next picture of
+   the sheet: the coordinates end in the middle of the piece's first and last texel. shortcut: at the corners, so the
+   art between them is stretched by a part of a texel, where the PC's fragment program holds each pixel. */
+static void keep_inside(const GsVertex *v, int n, float st[3][3], const float size[2], int sprite) {
+    int axis, k;
+
+    for (axis = 0; axis < 2; axis++) {
+        float pos[3], c[3], pmin, pmax, cmin, cmax, cAtMin, cAtMax, step, lo, hi;
+        for (k = 0; k < n; k++) {
+            pos[k] = axis ? v[k].y : v[k].x;
+            c[k] = st[k][axis] / st[sprite ? 1 : k][2] * size[axis];
+        }
+        pmin = pmax = pos[0];
+        cmin = cmax = cAtMin = cAtMax = c[0];
+        for (k = 1; k < n; k++) {
+            if (pos[k] < pmin) { pmin = pos[k]; cAtMin = c[k]; }
+            if (pos[k] > pmax) { pmax = pos[k]; cAtMax = c[k]; }
+            if (c[k] < cmin) { cmin = c[k]; }
+            if (c[k] > cmax) { cmax = c[k]; }
+        }
+        step = pmax > pmin ? (cmax - cmin) / (pmax - pmin) : 0.0f; /* texels in a GS pixel */
+        lo = floorf((cAtMax >= cAtMin ? cmin : cmin + step) + 1.0f / 64.0f) + 0.5f;
+        hi = floorf(cAtMax >= cAtMin ? cmax - step + 1.0f / 64.0f : cmax - 1.0f / 64.0f) + 0.5f;
+        if (hi < lo) {
+            hi = lo;
+        }
+        for (k = 0; k < n; k++) {
+            c[k] = c[k] < lo ? lo : c[k] > hi ? hi : c[k];
+            st[k][axis] = c[k] / size[axis] * st[sprite ? 1 : k][2];
+        }
+    }
 }
 
 static void gpu_draw(int type, int ctx, const GsVertex *v) {
@@ -813,9 +878,13 @@ static void gpu_draw(int type, int ctx, const GsVertex *v) {
         st[i][1] = v[i].y / PIC_ROWS;
         st[i][2] = 1.0f;
     }
-    if (s.at == AT_PIC && s.bit7 == 0 && (s.mask & GCM_COLOR_MASK_A) && (!pr->texture || !t0->tcc) && (n < 2 || (c[0][3] ^ c[1][3]) < 0x80) &&
+    if ((s.at == AT_PIC || s.at == AT_OUT) && s.bit7 == 0 && (s.mask & GCM_COLOR_MASK_A) && (!pr->texture || !t0->tcc) && (n < 2 || (c[0][3] ^ c[1][3]) < 0x80) &&
         (n < 3 || (c[0][3] ^ c[2][3]) < 0x80)) {
         s.bit7 = 1u + (c[0][3] >> 7);
+    }
+    if (s.at == AT_OUT && (type == 6 || pr->fst) && s.tex - sPoolOff < TEX_POOL) {
+        const float size[2] = {(float)(1u << t0->tw), (float)(1u << t0->th)};
+        keep_inside(v, n, st, size, type == 6);
     }
     surface(s.at);
     gs_state(&s, sSurf[s.at].w, sSurf[s.at].h);
@@ -823,8 +892,8 @@ static void gpu_draw(int type, int ctx, const GsVertex *v) {
         float d[2] = {v[1].x - v[0].x, v[1].y - v[0].y};
         for (i = 0; i < 2; i++) {
             /* pass_picture's sixteenth of a pixel taken back, and a little more than nothing for a coordinate that falls
-               between two texels, as they do at 1:1 */
-            float back = d[i] != 0.0f && s.fp == FP_GS ? (st[1][i] / st[1][2] - st[0][i] / st[1][2]) / d[i] / 16.0f - (s.texmode & 1 ? 0.0f : (i ? ih : iw) / 64.0f) : 0.0f;
+               between two texels, as they do at 1:1 (AT_OUT is not moved) */
+            float back = d[i] != 0.0f && s.fp == FP_GS && s.at != AT_OUT ? (st[1][i] / st[1][2] - st[0][i] / st[1][2]) / d[i] / 16.0f - (s.texmode & 1 ? 0.0f : (i ? ih : iw) / 64.0f) : 0.0f;
             st[0][i] = st[0][i] / st[1][2] - back;
             st[1][i] = st[1][i] / st[1][2] - back;
         }
@@ -982,39 +1051,76 @@ void GsGpu_DrawVu6(int ctx, const float *vertices, uint32_t count, const float *
     ListPart(part);
 }
 
-/* A frame's last list has been walked: the picture, scaled into the display's buffer. */
-static void frame_end(unsigned frame) {
+/* The picture as it is, enlarged into the display's next buffer, which is the target from here on. 0: there is none. */
+static int out_begin(void) {
     static const uint8_t one[4] = {0x80, 0x80, 0x80, 0x80};
-    uint32_t off, pitch, w, h, x, y, rw, rh, *px;
+    uint32_t pitch;
     State s;
-    int part = ListPart(PART_RSX), none;
+    int none;
 
     surface(AT_PIC);
     run_flush();
     if ((uint32_t)(sCtx->current - sCmdStart) > sStatCmd) {
         sStatCmd = (uint32_t)(sCtx->current - sCmdStart);
     }
+    rsxFlushBuffer(sCtx); /* the RSX draws the picture while this waits for the display */
     ListPart(PART_WAIT);
-    none = Port_Ps3VideoBeginRsx(&off, &pitch, &w, &h, &px) != 0;
+    none = Port_Ps3VideoBeginRsx(&sSurf[AT_OUT].off, &pitch, &sOut[0], &sOut[1], NULL) != 0;
     ListPart(PART_RSX);
     if (none) {
-        ListPart(part);
-        return;
+        return 0;
     }
-    rsxSetWaitForIdle(sCtx); /* the picture is written before it is read */
-    pass_begin(off, pitch, w, h, h, GCM_SURFACE_X8R8G8B8, 0.0f);
-    Port_Ps3VideoPictureRect(&x, &y, &rw, &rh);
-    s = plain_state(w, h);
+    sCmdStart = sCtx->current;
+    Port_Ps3VideoPictureRect(&sOut[2], &sOut[3], &sOut[4], &sOut[5]);
+    surface(AT_OUT); /* (the picture is written before it is read) */
+    rsxSetScissor(sCtx, 0, 0, (u16)sOut[0], (u16)sOut[1]);
+    rsxSetStencilMask(sCtx, 1);
+    rsxSetClearDepthStencil(sCtx, 0);
+    rsxClearSurface(sCtx, GCM_CLEAR_S);
+    s = plain_state(sOut[0], sOut[1]);
+    s.at = AT_OUT;
     s.tex = sPicOff;
     s.texdim = PIC_W << 16 | PIC_ROWS;
     s.texmode |= 1;
-    gs_state(&s, (float)w, (float)h);
-    gs_rect((float)x, (float)y, (float)(x + rw), (float)(y + rh), 0.0f, one, 0.0f, 0.0f, 1.0f, (float)PIC_H / PIC_ROWS);
+    gs_state(&s, PIC_W, PIC_H);
+    gs_rect(0.0f, 0.0f, PIC_W, PIC_H, 0.0f, one, 0.0f, 0.0f, 1.0f, (float)PIC_H / PIC_ROWS);
+    return 1;
+}
+
+/* The marker before the fight's HUD (gs_core.c menu_marker). It and all that follows in a frame, the pause, the text,
+   the fades, is 2D that asks for nothing under it but the colour and the alpha it has written itself. */
+void GsGpu_HudBegins(void) {
+    static int sharp = -1; /* hud_720p=0: the HUD is drawn in the picture and enlarged with it */
+    int part = ListPart(PART_RSX);
+
+    if (sharp < 0) {
+        sharp = Port_Setting("hud_720p", 1);
+    }
+    if (sharp && !sHud && gRsx3dPair == 0) {
+        sHud = out_begin();
+    }
+    ListPart(part);
+}
+
+/* A frame's last list has been walked. */
+static void frame_end(unsigned frame) {
+    int part = ListPart(PART_RSX);
+
+    if (!sHud && !out_begin()) {
+        ListPart(part);
+        return;
+    }
     run_flush();
     if (Port_Ps3VideoTestWantsFrame()) {
-        Port_Ps3VideoTestDumpRsx(sPicOff, PIC_PITCH, PIC_W, PIC_H);
+        if (sHud) {
+            Port_Ps3VideoTestDumpRsx(sSurf[AT_OUT].off, sOut[0] * 4, sOut[0], sOut[1]);
+        } else {
+            Port_Ps3VideoTestDumpRsx(sPicOff, PIC_PITCH, PIC_W, PIC_H);
+        }
     }
     Port_Ps3VideoEndRsx();
+    sSurf[AT_OUT].ok = sHud;
+    sHud = 0;
     gGs2dPresented = 1;
     sPass = 0;
     if (sStatVerts < sVuUsed) {
@@ -1069,7 +1175,7 @@ static void measure_depth(void) {
 
 int GsGpu_Init(void) {
     uint32_t size, i;
-    void *code, *fp, *work;
+    void *code, *fp, *work, *outDepth;
     uint32_t *white, off;
 
     if (!Port_Setting("rsx3d", 1) || (sCtx = Port_Ps3VideoContext()) == NULL) {
@@ -1084,7 +1190,8 @@ int GsGpu_Init(void) {
     sVuVerts = rsxMemalign(128, 2 * VU_VERTS * sizeof(VuVtx));
     sGsVerts = rsxMemalign(128, 2 * GS_VERTS * sizeof(GsVtx));
     sPool = rsxMemalign(128, TEX_POOL);
-    if (sPool == NULL || rsxAddressToOffset(sPool, &sPoolOff) != 0 || sPic == NULL || sDepth == NULL || white == NULL || fp == NULL || work == NULL || sTable == NULL || sVuVerts == NULL || sGsVerts == NULL ||
+    outDepth = rsxMemalign(128, 1920 * 1080 * 4); /* the largest mode ps3video.c sets */
+    if (outDepth == NULL || rsxAddressToOffset(outDepth, &sOutDepthOff) != 0 || sPool == NULL || rsxAddressToOffset(sPool, &sPoolOff) != 0 || sPic == NULL || sDepth == NULL || white == NULL || fp == NULL || work == NULL || sTable == NULL || sVuVerts == NULL || sGsVerts == NULL ||
         rsxAddressToOffset(sPic, &sPicOff) != 0 || rsxAddressToOffset(sDepth, &sDepthOff) != 0 ||
         rsxAddressToOffset(white, &sWhiteOff) != 0 || rsxAddressToOffset(fp, &sFpOff[0]) != 0 ||
         rsxAddressToOffset(work, &off) != 0 || rsxAddressToOffset(sTable, &sTableOff) != 0 ||
@@ -1098,7 +1205,7 @@ int GsGpu_Init(void) {
         memcpy((uint8_t *)fp + i * 1024, code, size);
     }
     sSurf[AT_PIC].off = sPicOff;
-    for (i = SURFS - 1; i > AT_PIC; i--) { /* the copies of the picture first */
+    for (i = AT_SNAP; i > AT_PIC; i--) { /* the copies of the picture first */
         sSurf[i].off = off;
         off += sSurf[i].w * 4u * sSurf[i].rows;
     }
