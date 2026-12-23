@@ -70,7 +70,7 @@ uint8_t *Port_Ps3LowArena(void) { return sGameLow; }
  * bounded PPU BSS arena instead. Defining __librt_sbrk_r also prevents the
  * problematic librt sbrk.o (and its constructor) from being pulled in.
  */
-#define PORT_PS3_C_HEAP_SIZE (40u * 1024u * 1024u)
+#define PORT_PS3_C_HEAP_SIZE (41u * 1024u * 1024u) /* a long fight takes 40 */
 static uint8_t sRuntimeHeap[PORT_PS3_C_HEAP_SIZE] __attribute__((aligned(16)));
 static uintptr_t sRuntimeHeapUsed;
 
@@ -112,4 +112,8 @@ void *sbrk(ptrdiff_t increment) {
 /* The RPCS3 launch path currently leaves the newlib PPU TLS block unmapped.
  * Keep early single-threaded libc startup on newlib's initialized global reent.
  */
-struct _reent *__getreent(void) { return _impure_ptr; }
+struct _reent *__getreent(void) {
+    extern struct _reent *Port_DrawReent(void); /* ps3draw.c: that thread prints at the same time as the game's */
+    struct _reent *own = Port_DrawReent();
+    return own != NULL ? own : _impure_ptr;
+}

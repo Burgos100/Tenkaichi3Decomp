@@ -43,6 +43,7 @@ typedef struct Player {
     uint8_t *file;          /* the whole ADX file */
 #if defined(PORT_PS3)
     PortLoad *load;         /* what reads it, while it plays */
+    int coming;             /* started, but its header has not come from the disc yet (Port_AdxService) */
 #endif
     uint32_t size, data;    /* file size; offset of the first frame */
     uint32_t channels, rate, total;
@@ -160,7 +161,7 @@ static int disc_blanks(const char *path) {
 static void view_start(Player *p, const char *path, int found) {
     PortAdxView *v = &gPortAdxView[p - sPlayers];
 #if defined(PORT_PS3) /* what start() has just found in the header: the file is not read a second time for it */
-    int own = !found || p->file == NULL ? 0 : p->loop ? -1 : blanks_of(p->total, p->rate), blanks = own;
+    int own = !found || p->file == NULL ? 0 : p->loop || p->coming ? -1 : blanks_of(p->total, p->rate), blanks = own;
 #else
     int own = found ? adx_blanks(path) : 0, blanks = own;
 #endif
@@ -468,6 +469,7 @@ static void apply_volume(Player *p) {
 
 static void file_drop(Player *p) {
 #if defined(PORT_PS3)
+    p->coming = 0;
     Port_LoadDrop(p->load);
     p->load = NULL;
 #else
@@ -540,9 +542,14 @@ static const char *voice_own_path(const char *path, char *buf, size_t size) {
     return buf;
 }
 
+#if defined(PORT_PS3)
+static int header_here(const Player *p) {
+    return __atomic_load_n(&p->load->got, __ATOMIC_ACQUIRE) >= (p->load->size < 2048 ? p->load->size : 2048);
+}
+#endif
+static void start_file(Player *p, const char *path, long len);
+
 static void start(Player *p, const char *path) {
-    SDL_AudioSpec spec;
-    uint32_t header, highpass;
     char own[512];
 
     path = voice_own_path(path, own, sizeof(own));
@@ -561,6 +568,19 @@ static void start(Player *p, const char *path) {
         p->load = Port_LoadStart(path);
         p->file = p->load != NULL ? p->load->buf : NULL;
         len = p->load != NULL ? (long)p->load->size : 0;
+        if (p->load != NULL && !header_here(p)) {
+            /* the game goes on; a run counted in blanks, and a movie's sound, are told its length at once */
+            extern int Port_IsAfsEntry(const char *rel); /* plat_file.c */
+            int wait = by_ticks() || !Port_IsAfsEntry(path);
+            while (wait && !header_here(p)) {
+                Port_LoadNap();
+            }
+            if (!wait) {
+                p->coming = 1;
+                p->stat = ADXT_STAT_PLAYING;
+                return;
+            }
+        }
 #else
         p->file = Port_FileLoad(path, &len);
 #endif
@@ -568,6 +588,16 @@ static void start(Player *p, const char *path) {
             fprintf(stderr, "bt3: sound file not found: %s\n", path);
             return;
         }
+        start_file(p, path, len);
+    }
+}
+
+/* The rest of a start: the file, or its header at least, is in memory. */
+static void start_file(Player *p, const char *path, long len) {
+    SDL_AudioSpec spec;
+    uint32_t header, highpass;
+
+    {
         /* Not the game's ADX (the 0x8000 mark): an mp3/wav/flac file, played here by miniaudio as it is. */
         if (len >= 2 && ((uint32_t)p->file[0] << 8 | p->file[1]) != 0x8000 && PortMa_Format(path)) {
             /* Played round and round: an added song, or a mod that replaced a disc track of one of the two music
@@ -647,6 +677,21 @@ static void start(Player *p, const char *path) {
         fprintf(stderr, "bt3: sound stream: %s\n", SDL_GetError());
     }
 }
+
+#if defined(PORT_PS3)
+/* Every vertical blank: the streams whose header has come begin. */
+void Port_AdxService(void) {
+    int i;
+    for (i = 0; i < gPortAdxCount; i++) {
+        Player *p = &sPlayers[i];
+        if (p->coming && header_here(p)) {
+            p->coming = 0;
+            p->stat = ADXT_STAT_STOP; /* (unless it is a file that can be played) */
+            start_file(p, p->path, (long)p->load->size);
+        }
+    }
+}
+#endif
 
 /* ------------------------------------------------------------------------------- the library's functions */
 

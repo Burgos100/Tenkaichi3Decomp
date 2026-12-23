@@ -250,8 +250,13 @@ int Port_TestStage(void) {
 }
 
 /* BT3_TEST_SCREEN=<mode>: the same for the screen mode (0 one screen, 1 split): a two-player recording then
-   loads the one-screen model of its stage. */
+   loads the one-screen model of its stage. PS3: the setting test_screen. */
 int Port_TestScreen(void) {
+#if defined(PORT_PS3)
+    extern int Port_Setting(const char *name, int def);
+    return Port_Setting("test_screen", -1);
+#else
     const char *e = getenv("BT3_TEST_SCREEN");
     return e != NULL ? (int)strtol(e, NULL, 0) : -1;
+#endif
 }

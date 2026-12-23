@@ -23,6 +23,7 @@
 #include <sysutil/sysutil.h>
 #include <sysutil/video.h>
 #include "ps3_config.h"
+#include "ps3draw.h"
 
 /* The RSX sees main memory through the LV2 page tables, and it needs the buffer's pages mapped by
    sys_mmapper with 1 MB pages and ANY access rights. That is what PSL1GHT's own newlib heap uses, but
@@ -277,6 +278,9 @@ static void video_heartbeat(void) {
 
 /* Called every game blank and every present: the system menu's Quit Game must be answered by the app. */
 void Port_Ps3VideoPoll(void) {
+    if (Port_OnDrawThread()) {
+        return; /* the program ends on the game's thread, at its next blank, with nothing being drawn */
+    }
     video_heartbeat();
     sysUtilCheckCallback();
     if (sSystemExit) {
@@ -1012,7 +1016,8 @@ int Port_Ps3VideoTestWantsFrame(void) {
     }
     if (sExitAfter > 0 && sPresentCount >= sExitAfter) {
         video_logf("vid: test exit after %d presents", sExitAfter);
-        exit(0);
+        sSystemExit = 1;
+        Port_Ps3VideoPoll();
     }
     if (sCaptureEvery < 0) {
         extern int Port_Setting(const char *name, int def);

@@ -39,6 +39,19 @@ void Dma_AddData(void *src, s32 size) {
     const u32 *s = (const u32 *)src;
     s32 i, n = size / 4;
 
+    if (size == 0x10 && s[0] == (DMA_TAG_REF | 0x49)) {
+        /* A palette's packet (GfxClut_InitPacket) that the game makes anew in place, some at every step: it goes into
+           the list itself, for the drawing's thread may still be at the list before, which had it from there. */
+        const u32 *packet = (const u32 *)s[1];
+
+        dst[0] = DMA_TAG_CNT | 0x49;
+        dst[1] = dst[2] = dst[3] = 0;
+        for (i = 0; i < 0x490 / 4; i++) {
+            dst[4 + i] = packet[i];
+        }
+        gDmaCur = dst + 4 + 0x490 / 4;
+        return;
+    }
     for (i = 0; i < n; i++) {
         dst[i] = s[i];
     }
@@ -174,6 +187,9 @@ void Dma_EndDirect(u64 *end) {
 
 /* Makes both buffers an empty list (a lone END tag) and rewinds the cursor to the current one. */
 void Dma_ResetBuffers(void) {
+#if defined(PORT_PS3)
+    Dma_WaitCond(); /* the drawing's thread may still read one */
+#endif
     ((u32 *)gDmaBuf[0])[0] = DMA_TAG_END;
     ((u32 *)gDmaBuf[0])[1] = 0;
     ((u32 *)gDmaBuf[0])[2] = 0;
@@ -226,6 +242,10 @@ void Dma_InitController(void) {
 
 /* Spins until the DMA condition flag (CPCOND0: the channels selected in D_PCR have finished) is set. */
 void Dma_WaitCond(void) {
+#if defined(PORT_PS3)
+    extern void Gs_RenderIdle(void); /* gs_core.c: the list sent last has been drawn */
+    Gs_RenderIdle();
+#endif
 #ifndef PORT /* PC build: nothing to wait for */
     __asm__ volatile(
         ".set noreorder\n"

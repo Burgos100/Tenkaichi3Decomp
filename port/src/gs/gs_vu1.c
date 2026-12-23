@@ -953,6 +953,7 @@ static uint32_t mesh_make(Mesh *m, const uint32_t *w, float *out, uint32_t first
 static Mesh *mesh_get(const uint32_t *w, uint32_t words, uint32_t head) {
     static uint16_t find[2 * MESHES]; /* 1 + the mesh, by address */
     static unsigned emptied = -60u;
+    unsigned loads = __atomic_load_n(&gLeLoads, __ATOMIC_RELAXED); /* (once: the game's thread adds to it meanwhile) */
     uint32_t at = (uint32_t)(uintptr_t)w, slot = (at >> 4) * 2654435761u >> 18, sum, first, used;
     float *out;
     Mesh *m;
@@ -964,12 +965,12 @@ static Mesh *mesh_get(const uint32_t *w, uint32_t words, uint32_t head) {
         }
     }
     if (m != NULL) {
-        if (m->loads != gLeLoads || gGsFrame - m->seen > 1) {
+        if (m->loads != loads || gGsFrame - m->seen > 1) {
             m->due = 2;
         } else if (m->due == 0 && m->seen != gGsFrame && ((gGsFrame + slot) & 15) == 0) {
             m->due = 1;
         }
-        m->loads = gLeLoads;
+        m->loads = loads;
         m->seen = gGsFrame;
     }
     if (GS_NO_PICTURE || (m != NULL && m->due == 0)) {
@@ -1007,7 +1008,7 @@ static Mesh *mesh_get(const uint32_t *w, uint32_t words, uint32_t head) {
         m->at = at;
         m->words = words;
         m->head = head;
-        m->loads = gLeLoads;
+        m->loads = loads;
         m->seen = gGsFrame;
         find[slot] = (uint16_t)sMeshes;
     }

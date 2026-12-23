@@ -69,6 +69,10 @@ int sceGsPutDrawEnv(uint64_t *giftag) {
 
 int sceGsSwapDBuff(void *p, int id) {
     DBuff *db = p;
+#if defined(PORT_PS3)
+    extern void Gs_RenderIdle(void); /* gs_core.c: the list before is drawn into the other buffer */
+    Gs_RenderIdle();
+#endif
     /* the buffer this frame is drawn into: what the renderer shows when the frame is finished */
     gGsMainFbp = (int)(((id & 1) ? db->draw1.frame.v : db->draw0.frame.v) & 0x1FF);
     return sceGsPutDrawEnv((id & 1) ? db->giftag1 : db->giftag0);
