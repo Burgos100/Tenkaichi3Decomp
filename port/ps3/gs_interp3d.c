@@ -24,7 +24,7 @@
 typedef struct { uint32_t name, view, kind, at[INTERP_GROUPS]; float rep[3]; } Draw; /* at: the constants, in the commands */
 typedef struct { uint32_t at; uint16_t draw, group; } Load;                         /* draw: the first that uses them */
 typedef struct { Draw draw[INTERP_DRAWS]; Load load[INTERP_DRAWS * INTERP_GROUPS]; uint32_t draws, loads, full; } Picture;
-struct InterpMemory { Picture picture[2]; uint16_t bucket[4096], chain[INTERP_DRAWS]; int16_t pair[INTERP_DRAWS]; uint8_t used[INTERP_DRAWS], asked[INTERP_DRAWS], several[INTERP_DRAWS]; };
+struct InterpMemory { Picture picture[2]; uint16_t bucket[4096], chain[INTERP_DRAWS]; int16_t pair[INTERP_DRAWS]; uint8_t used[INTERP_DRAWS], asked[INTERP_DRAWS], several[INTERP_DRAWS], still[INTERP_DRAWS]; };
 
 static InterpMemory *sMem;
 static Picture *sNow, *sWas; /* the picture being written; the one before */
@@ -263,8 +263,17 @@ static View *view_of(uint32_t id) {
     return NULL;
 }
 
+static float apart(const Draw *d, const Draw *p) {
+    float dist = distance(consts(d->at[0]), consts(p->at[0]), is_model(d) ? 32 : 16);
+
+    if (d->kind == INTERP_SHADOW) { /* whose it is: the shadow's camera */
+        dist += distance(consts(d->at[1]) + 16, consts(p->at[1]) + 16, 16);
+    }
+    return dist;
+}
+
 /* 1. The same model in the picture before; of several (a rock used in many places) the one that is nearest. `several`:
-   there was a choice, in either picture. */
+   there was a choice, in either picture. `still`: it is where it was. */
 static void find_pairs(void) {
     uint32_t i, j;
 
@@ -278,7 +287,7 @@ static void find_pairs(void) {
     }
     for (i = 0; i < sNow->draws; i++) {
         const Draw *d = &sNow->draw[i];
-        float best = 0.0f;
+        float best = -1.0f; /* (most have one partner, and nothing to compare) */
         int found = -1, had = 0;
 
         for (j = sMem->bucket[(d->name ^ d->view) * 2654435761u >> 20]; j != 0xFFFF; j = sMem->chain[j]) {
@@ -293,11 +302,15 @@ static void find_pairs(void) {
             if (sMem->used[j] && d->kind != INTERP_SHADOW) {
                 continue;
             }
-            dist = distance(consts(d->at[0]), consts(p->at[0]), is_model(d) ? 32 : 16);
-            if (d->kind == INTERP_SHADOW) { /* whose it is: the shadow's camera */
-                dist += distance(consts(d->at[1]) + 16, consts(p->at[1]) + 16, 16);
+            if (found < 0) {
+                found = (int)j;
+                continue;
             }
-            if (found < 0 || dist < best) {
+            if (best < 0.0f) {
+                best = apart(d, &sWas->draw[found]);
+            }
+            dist = apart(d, p);
+            if (dist < best) {
                 found = (int)j;
                 best = dist;
             }
@@ -310,6 +323,7 @@ static void find_pairs(void) {
     }
     for (i = 0; i < sNow->draws; i++) {
         sMem->several[i] |= sMem->pair[i] >= 0 && sMem->asked[sMem->pair[i]] > 1;
+        sMem->still[i] = sMem->pair[i] >= 0 && stands(&sNow->draw[i], &sWas->draw[sMem->pair[i]]);
     }
 }
 
@@ -343,7 +357,7 @@ static void find_camera(View *v, int several) {
         float m[16], p[16];
         int i;
 
-        if (c->view != v->id || sMem->pair[a] < 0 || sMem->several[a] > several || !stands(c, &sWas->draw[sMem->pair[a]])) {
+        if (c->view != v->id || sMem->pair[a] < 0 || sMem->several[a] > several || !sMem->still[a]) {
             continue;
         }
         screen_of(c, m);
@@ -360,7 +374,7 @@ static void find_camera(View *v, int several) {
         for (b = a + 1; b < sNow->draws; b++) {
             const Draw *d = &sNow->draw[b];
 
-            if (d->view != v->id || sMem->pair[b] < 0 || sMem->several[b] > several || !stands(d, &sWas->draw[sMem->pair[b]])) {
+            if (d->view != v->id || sMem->pair[b] < 0 || sMem->several[b] > several || !sMem->still[b]) {
                 continue;
             }
             screen_of(d, m);
@@ -386,13 +400,12 @@ static void find_camera(View *v, int several) {
 
 /* Where a model's joint lands on the GS screen, in pixels; its w. */
 static float joint(const Draw *d, float *x, float *y) {
-    const float *bone = consts(d->at[0]);
-    float m[16], s[4];
+    const float *bone = consts(d->at[0]), *m = consts(d->at[1]) + 6 * 4, *n = consts(d->at[2]); /* screen_of, not copied */
+    float s[4];
     int i;
 
-    screen_of(d, m);
     for (i = 0; i < 4; i++) {
-        s[i] = m[i] * bone[12] + m[4 + i] * bone[13] + m[8 + i] * bone[14] + m[12 + i];
+        s[i] = m[i] * bone[12] + m[4 + i] * bone[13] + n[i] * bone[14] + n[4 + i];
     }
     *x = s[0] / s[3];
     *y = s[1] / s[3];
@@ -415,8 +428,7 @@ static void ask_cut(View *v, const float *offset) {
             continue;
         }
         p = &sWas->draw[sMem->pair[i]];
-        w = joint(d, &x, &y);
-        if (w > 1.0f && !stands(d, p)) {
+        if (!sMem->still[i] && (w = joint(d, &x, &y)) > 1.0f) {
             w0 = joint(p, &x0, &y0);
             parts++;
             big += !(w0 > 1.0f) || fabsf(x - x0) > 160.0f || fabsf(y - y0) > 120.0f || w > w0 * 1.7f || w0 > w * 1.7f;
@@ -424,7 +436,7 @@ static void ask_cut(View *v, const float *offset) {
         }
     }
     if (v->agreed) {
-        for (i = 0; i < sNow->draws && !(sNow->draw[i].view == v->id && sMem->pair[i] >= 0 && stands(&sNow->draw[i], &sWas->draw[sMem->pair[i]])); i++) {
+        for (i = 0; i < sNow->draws && !(sNow->draw[i].view == v->id && sMem->pair[i] >= 0 && sMem->still[i]); i++) {
         }
         screen_of(&sNow->draw[i], m);
         for (k = 0; k < 16; k++) {
@@ -474,7 +486,7 @@ static void ask_jumps(View *v) {
             continue;
         }
         p = &sWas->draw[sMem->pair[i]];
-        if (stands(d, p)) {
+        if (sMem->still[i]) {
             continue;
         }
         if (joint(d, &x, &y) > 1.0f && joint(p, &x0, &y0) > 1.0f && (fabsf(x - x0) > 350.0f + 1.5f * v->moved || fabsf(y - y0) > 300.0f + 1.5f * v->moved)) {
@@ -656,7 +668,7 @@ int Interp_Blend(const void *from, void *to, const float offset[2]) {
                 average(was + 16, now + 16, 16, o + 16);
             }
         } else if (l->group == 0) {
-            if (p != NULL && !stands(d, p)) {
+            if (p != NULL && !sMem->still[l->draw]) {
                 float m[16], q[16];
                 int around = 0;
 
