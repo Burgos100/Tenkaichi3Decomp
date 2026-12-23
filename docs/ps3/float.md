@@ -18,6 +18,29 @@ en el recompilador y en el intérprete (`MTFSF` y `SetFPSCRBit` descartan RN; `F
 En RPCS3 el juego por hardware divergirá del PC aunque esté bien. La comparación bit a bit se hace con el build por
 software (1.8), con `qemu-ppc64`, que sí respeta RN, o en una consola.
 
+## De dónde partimos (tarea 2.1) **[medido]**
+
+La pelea de demostración entera (1.353 tics), con el build por software:
+
+| Medida | Cómo | Resultado |
+|---|---|---|
+| Lógica por imagen | RPCS3, `test_demo=1,test_draw_every=60`: media de `rest` en las líneas `time: ps3 frame` | 13,7, 13,9 y 16,3 ms en tres ejecuciones; hasta 24 ms en los segundos más caros |
+| Reparto por archivo y función | `PROFILE=1 port/tests/ps3fight/run.sh`: los objetos del build bajo qemu, muestreados cada ms | tabla siguiente |
+| Operaciones por tic | contadores en las rutinas, mismo programa | 41.000 sumas y restas, 40.000 productos, 39.000 comparaciones, 3.100 divisiones, 11.000 conversiones entre entero y float, 6.900 matriz por vector |
+
+| Parte de la lógica | % |
+|---|---|
+| Biblioteca vectorial de la VU0: `vu0_a.c` 24, `vu0_b.c` 15, `plat_fastvec.c` 20, y los `double` de `plat_libm.c` que este usa 7 | 66 |
+| Sumas, productos y comparaciones del resto del juego (`softfloat_ps2.c`) | 14 |
+| `gs_core.c` (preparar y dibujar la única lista) | 4 |
+| Biblioteca matemática (`sinf`, `acosf`, `sqrtf`...) | 2 |
+| Todo el código propio del juego; el que más, `math3d.c`, 1,5 | 14 |
+
+Las funciones más caras son `Port_FastMtxApply` (20), `add_core` (11), `Sf_MulBits` (6), `Sf_AddBits` (5), `f_mul` (4),
+`__extendsfdf2` (3), `op_vmaddabc` (2), `__adddf3` (2) y `fpu_add` (2): cuatro quintos del tiempo son aritmética.
+`Port_FastMtxApply` se escribió para calcular con la FPU del PC y aquí corre con `double` por software.
+El reparto es trabajo de qemu, que va con las instrucciones ejecutadas; no incluye las esperas del PPU real.
+
 ## Qué exige la PS2 y qué da el PPU
 
 Referencia: `port/src/softfloat_ps2.c`, el modelo del PC. Operandos al azar, 20 millones de pares, exponentes a ±8.

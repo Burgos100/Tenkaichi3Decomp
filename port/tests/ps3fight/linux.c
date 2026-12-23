@@ -1,0 +1,182 @@
+/*
+ * The console's side of the program for Linux on big-endian ppc64 (run.sh runs it under qemu): no picture, no sound,
+ * no pads, and a clock that only moves when it is asked for or slept on. Everything else of the program is the PS3
+ * build's own objects, so a fight here is the console's, with the rounding the emulator RPCS3 does not have.
+ *   program <its folder: bt3_settings.txt, EBOOT.BIN.dat> <the disc's folder>
+ * The end of its log says which exceptional float results came up, in how many vertical blanks each.
+ */
+#define _GNU_SOURCE
+#include <malloc.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
+#include <ucontext.h>
+#include <unistd.h>
+#include "../../ps3/ps3audio.h"
+
+/* ---- what the program takes from newlib: the layouts are ps3dev's (<sys/reent.h>, <sys/stat.h>, <ctype.h>) */
+static struct { int err; void *in, *out, *errfile; char rest[4096]; } sReent;
+void *_impure_ptr = &sReent;
+static char sCtype[257];
+const char *__ctype_ptr__ = sCtype;
+
+int __wrap_stat(const char *path, uint8_t *out) {
+    struct stat64 st;
+    if (stat64(path, &st) != 0) { /* (stat would be this function) */
+        return -1;
+    }
+    memset(out, 0, 104);
+    *(uint32_t *)(out + 4) = st.st_mode;
+    *(uint64_t *)(out + 16) = st.st_size;
+    *(uint64_t *)(out + 40) = st.st_mtime;
+    return 0;
+}
+void *__wrap_opendir(const char *path) { return NULL; }
+int __wrap_open(const char *path, int flags, int mode) { return -1; } /* (the start's log; newlib's flags are others) */
+int __wrap_pthread_mutex_lock(void *m) { return 0; }
+int __wrap_pthread_mutex_unlock(void *m) { return 0; }
+
+/* ---- the console */
+static const char *sFolder, *sDisc;
+static uint64_t sNow = 1000000000; /* ns */
+static const char *in_folder(const char *folder, const char *name) {
+    static char ring[8][512];
+    static unsigned next;
+    char *path = ring[next++ % 8];
+    snprintf(path, 512, "%s/%s", folder, name);
+    return path;
+}
+const char *Port_GamePath(const char *name) { return strcmp(name, "bt3-usa") == 0 ? sDisc : in_folder(sFolder, name); }
+const char *Port_WritePath(const char *name) { return in_folder(sFolder, name); }
+int __wrap_clock_gettime(int id, struct timespec *t) { sNow += 1000; t->tv_sec = sNow / 1000000000; t->tv_nsec = sNow % 1000000000; return 0; }
+int __wrap_nanosleep(const struct timespec *t, struct timespec *left) { sNow += t->tv_sec * 1000000000ull + t->tv_nsec; return 0; }
+uint64_t sysGetSystemTime(void) { return (sNow += 1000) / 1000; }
+uint64_t sysGetTimebaseFrequency(void) { return 79800000; }
+
+const char *volatile gPortLastFile;
+unsigned gPortOversleepUs;
+void Port_DiagBlank(void) {}
+void Port_DiagFrame(unsigned long long a, unsigned long long b, unsigned long long c) {}
+int Port_DiagStage(const char *what) { fprintf(stderr, "stage: %s\n", what); return 1; }
+void Port_DiagRead(uint64_t bytes, uint64_t us) {}
+
+int Port_PadConnected(int port) { return 0; }
+int Port_PadRead(int port, unsigned char *data) { return 0; }
+void Port_PadVibrate(int port, int a, int b) {}
+void Port_Ps3VideoPoll(void) {}
+void Port_Ps3VideoPresent(const uint32_t *p, uint32_t w, uint32_t h) {}
+void Port_TimelineMark(const char *what) {}
+int gRsx3dPair, gsScale = 1;
+int Gs_Rsx3dNext(void) { return 0; }
+
+int Port_AudioStart(void) { return 0; }
+void Port_AudioLock(void) {}
+void Port_AudioUnlock(void) {}
+PortLoad *Port_LoadStart(const char *path) { return NULL; }
+void Port_LoadDrop(PortLoad *load) {}
+
+/* ---- where the fight's time goes, sampled: address and return address, a pair a line, in the file PROFILE names */
+static const char *sProfile;
+static uint64_t (*sSamples)[2];
+static volatile unsigned sSampled;
+enum { SAMPLES = 1 << 20 };
+static void sample(int sig, siginfo_t *info, void *context) {
+    ucontext_t *c = context;
+    if (sSampled < SAMPLES) {
+        sSamples[sSampled][0] = c->uc_mcontext.gp_regs[32];
+        sSamples[sSampled++][1] = c->uc_mcontext.gp_regs[36];
+    }
+}
+static void profile_write(void) {
+    FILE *f = fopen(sProfile, "w");
+    unsigned i;
+    for (i = 0; f != NULL && i < sSampled; i++) {
+        fprintf(f, "%llx %llx\n", (unsigned long long)sSamples[i][0], (unsigned long long)sSamples[i][1]);
+    }
+}
+static void profile_start(void) {
+    struct sigaction a = {0};
+    struct itimerval t = {{0, 1000}, {0, 1000}};
+    sSamples = malloc(SAMPLES * sizeof(*sSamples));
+    a.sa_sigaction = sample;
+    a.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigaction(SIGPROF, &a, NULL);
+    setitimer(ITIMER_PROF, &t, NULL);
+    atexit(profile_write);
+}
+
+/* ---- the float unit's sticky flags, blank by blank */
+static const struct { const char *name; uint32_t bit; } kFlags[] = {
+    {"overflow", 1u << 28}, {"underflow", 1u << 27}, {"division by zero", 1u << 26}, {"NaN operand", 1u << 24},
+    {"infinity - infinity", 1u << 23}, {"infinity / infinity", 1u << 22}, {"0 / 0", 1u << 21},
+    {"infinity * 0", 1u << 20}, {"comparison with NaN", 1u << 19}, {"invalid conversion", 1u << 8}};
+static unsigned sBlanks, sRaised[sizeof(kFlags) / sizeof(kFlags[0])];
+extern uint32_t gBtlSeq; /* the game's */
+extern int BtlSeq_GetState(void);
+extern void __real_Port_StateTraceBlank(void);
+void __wrap_Port_StateTraceBlank(void) {
+    union { double d; uint64_t u; } v, clear;
+    unsigned i;
+    __asm__ volatile("mffs %0" : "=f"(v.d));
+    for (i = 0; i < sizeof(kFlags) / sizeof(kFlags[0]); i++) {
+        sRaised[i] += (v.u & kFlags[i].bit) != 0;
+    }
+    clear.u = v.u & 0xFF; /* the rounding and the enables stay */
+    __asm__ volatile("mtfsf 255,%0" : : "f"(clear.d));
+    sBlanks++;
+    if (sProfile != NULL && sSamples == NULL && gBtlSeq != 0 && BtlSeq_GetState() == 3) {
+        profile_start();
+    }
+    __real_Port_StateTraceBlank();
+}
+static void report(void) {
+    union { double d; uint64_t u; } v;
+    unsigned i;
+    __asm__ volatile("mffs %0" : "=f"(v.d));
+    fprintf(stderr, "float: rounding mode %u, %u blanks", (unsigned)v.u & 3, sBlanks);
+    for (i = 0; i < sizeof(kFlags) / sizeof(kFlags[0]); i++) {
+        fprintf(stderr, "; %s %u", kFlags[i].name, sRaised[i]);
+    }
+    fprintf(stderr, "\n");
+}
+
+static void crash(int sig, siginfo_t *info, void *context) { /* the addresses are fight.map's */
+    ucontext_t *c = context;
+    fprintf(stderr, "signal %d at %llx (called from %llx), address %p\n", sig, (unsigned long long)c->uc_mcontext.gp_regs[32],
+            (unsigned long long)c->uc_mcontext.gp_regs[36], info->si_addr);
+    _exit(3);
+}
+
+extern int Port_GameEnter(int argc, char **argv);
+/* Before plat_mem.c's constructor, which loads the tables (on the console main_ps3.c has to call it). */
+__attribute__((constructor(101))) static void start(int argc, char **argv) {
+    extern char **environ;
+    struct sigaction bad = {0};
+    char **e;
+    int i;
+
+    bad.sa_sigaction = crash;
+    bad.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &bad, NULL);
+    sigaction(SIGILL, &bad, NULL);
+    mallopt(M_MMAP_MAX, 0); /* the game keeps addresses in 32 bits */
+    sReent.in = stdin, sReent.out = stdout, sReent.errfile = stderr;
+    for (i = 0; i < 256; i++) {
+        sCtype[i + 1] = (i - 'A' < 26u ? 1 : 0) | (i - 'a' < 26u ? 2 : 0) | (i - '0' < 10u ? 4 : 0) |
+                        (i == ' ' || i - 9 < 5u ? 8 : 0) | (((i | 32) - 'a' < 6u) ? 0100 : 0);
+    }
+    sFolder = argv[1], sDisc = argv[2];
+    setenv("BT3_DATA", sDisc, 1); /* (ps3compat.c's) */
+    atexit(report);
+    for (e = environ; *e != NULL; e++) { /* getenv is the program's own */
+        if (strncmp(*e, "PROFILE=", 8) == 0) {
+            sProfile = *e + 8;
+        }
+    }
+}
+int __wrap_main(int argc, char **argv) { return Port_GameEnter(argc, argv); }
