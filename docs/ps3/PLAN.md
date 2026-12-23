@@ -88,7 +88,7 @@ Estados: `hecha` · `en curso` · `lista` (se puede empezar) · `bloqueada`.
 | 3.4 | Mezclas, máscaras, contorno, sombras y transparencias | `ps3-render` | 3.3 | Capturas equivalentes a las del PC en 6 escenas | hecha: contorno, sombra y transparencias; comparadas con el PC en la pelea de demostración, no en 6 escenas. Solo en RPCS3 |
 | 3.5 | Posprocesado: profundidad como textura, brillo, desenfoque | `ps3-render` | 3.4 | Igual, en escenas con ataques especiales | hecha en RPCS3: niebla, brillo, desenfoque y fundidos. Falta la consola: leer la profundidad como color es lo que más puede fallar allí |
 | 3.6 | HUD, pantalla dividida y panorámica | `ps3-render` | 3.4 | Barra, retratos y textos en su sitio en 4:3 y 16:9 | pendiente: 16:9 visto en pelea y pausa; faltan 4:3 y pantalla dividida |
-| 3.7 | Rendimiento gráfico: lotes, SPU para vértices y texturas | `ps3-render` | 3.5, 2.3 | 30 imágenes por segundo en pelea 1 contra 1, como el original | pendiente, es lo siguiente: dibujo 15-17 ms por imagen en RPCS3. Mirar también las imágenes que pasan de 36 ms aunque sobran 15 ms de espera, y el cierre de RPCS3 con `fps_unlock=1` (el anillo de órdenes solo se reinicia al cambiar de imagen) |
+| 3.7 | Rendimiento gráfico: lotes, SPU para vértices y texturas | `ps3-render` | 3.5, 2.3 | 30 imágenes por segundo en pelea 1 contra 1, como el original | en curso: ver «Tiempos en la consola» |
 | 3.8 | Pelea a 1280x720 (hoy 512x448) y 60 imágenes por segundo estables, meta pedida por el usuario: imágenes intermedias como en PC y la preparación del dibujo en los SPU | `ps3-render` + `ps3-runtime` | 3.4, 6.1 | Medido en la consola: primero 30 estables, luego 720p, luego 60 | bloqueada: faltan los tiempos de la consola |
 
 ### Fase 4 — Sonido y vídeo
@@ -166,7 +166,7 @@ Definidos en `.claude/agents/`. El modelo y el esfuerzo dependen de lo que cuest
 
 ## Tiempos en la consola
 
-PS3 Slim con HEN, 2026-12-22, carpeta en USB con webMAN, versión de 6a32ccf (cálculos por software, efectos por RSX).
+PS3 Slim con HEN, 2026-12-22, carpeta en USB con webMAN, versión de 4a12f63 (cálculos por software, efectos por RSX).
 Tres peleas, sin cierres; 0 atrasos de sonido; 18,9 MB libres. Pelea en fase 3, media por paso del juego, contando los
 que no se dibujan:
 
@@ -176,4 +176,16 @@ que no se dibujan:
 | 2 | 10,4 | 97 de 207 | 96,9 ms | 47,3 | 40,8 | 9,1 |
 
 Menús: 55-60 pasos/s, pero hasta 4 de cada 5 sin dibujar (dibujo 12-16 ms). Vídeos: 23 ms por imagen. El límite es la
-CPU, no el RSX. Falta medir la versión con 2.3 y separar el coste de los pasos dibujados.
+CPU, no el RSX.
+
+La misma consola con 2.3 (cálculos en la FPU), 2026-12-23, dos peleas, también sin cierres:
+
+| Pelea | Pasos/s (de 30) | Sin dibujar | Total | Lógica | Dibujo (PPU) | RSX |
+|---|---|---|---|---|---|---|
+| 1 | 22,5 | 326 de 450 | 50,8 ms | 14,6 | 34,7 | 4,8 |
+| 2 | 25,8 | 312 de 413 | 44,2 ms | 10,7 | 32,6 | 3,5 |
+
+La lógica baja a un tercio y la pelea avanza el doble de rápido, pero solo se dibujan unas 6 imágenes por segundo, casi
+como antes (5): lo ganado se va en pasos que se saltan. Los menús gastan 15 ms de dibujo por paso aunque se salten 3 de
+cada 5, así que parte del coste no depende de dibujar: cada paso vuelve a subir unos 800 KB de texturas, que se resumen
+(`hash_bytes64`) y se reordenan texel a texel en la memoria del GS (`gs_core.c` `transfer_data`), aunque nadie la lea.
