@@ -158,7 +158,7 @@ static uint64_t sSlowTest, sSlowAlpha, sSlowZbuf, sSlowFrame, sSlowPrim, sSlowTe
 static uint64_t sSlow2Test, sSlow2Alpha, sSlow2Zbuf, sSlow2Frame, sSlow2Prim, sSlow2Tex0, sSlow2Clamp;
 static uint64_t sProfTest, sProfAlphaReg, sProfZbuf, sProfFrame, sProfPrim0, sProfTex0, sProfClamp;
 static uint64_t sTriTest, sTriAlpha, sTriZbuf, sTriFrame, sTriPrim, sTriTex0, sTriClamp;
-static uint64_t sProfRasterNs, sProfUploadNs, sProfWalkNs, sProfStoreNs, sProfPresentNs, sProfDecodeNs, sProfHashNs;
+static uint64_t sProfRasterNs, sProfWalkNs, sProfStoreNs, sProfPresentNs, sProfDecodeNs;
 static uint64_t sProfBeginNs, sProfGpuListNs; /* temporary: walk phases */
 static unsigned sProfWalkCalls;
 static uint64_t sProfTriNs, sProfSprNs; /* the raster's two fast paths, to see which one to attack */
@@ -170,7 +170,6 @@ static int32_t sMspDu[5][4];        /* the u steps (16.16 texels) each loop saw,
 static unsigned sMspDuPix[5][4];
 /* The menu triangles the fast spans take, and those their state almost fits (to see what keeps them out). */
 static uint32_t sMenuTri, sMenuPix, sMenuNear, sMenuNearCol;
-static uint64_t sProfVifNs, sProfGifNs, sProfUnpackNs; /* (the first two include the raster and uploads) */
 static unsigned sGifIters, sGifPacked, sGifReglist, sGifImage, sGifNop; /* the GIF parser's work */
 static unsigned sFastTexDecodes, sFastTexPals, sFastTexHits, sFastTexTexels, sFastTexStale, sFastTexFresh; /* textures decoded into the fast path's cache, palettes re-read, and index-buffer hits */
 static unsigned sFastTexReject[5]; /* why fasttex_get refused a texture: psm, palette, size, frame pages, depth pages */
@@ -179,6 +178,7 @@ static int sUpDbgDone;
 /* the dumps' file names (local `name`), numbered */
 #if defined(PORT_PS3)
 #include "ps3_config.h"
+#include "ps3parts.h"
 #define UPDUMP_NAME(fmt, n) snprintf(name, sizeof name, "%s" fmt, Port_WritePath(""), n)
 #else
 #define UPDUMP_NAME(fmt, n) snprintf(name, sizeof name, fmt, n)
@@ -332,6 +332,164 @@ static void tables_init(void) {
     }
 }
 
+typedef unsigned char v16u8 __attribute__((vector_size(16)));
+typedef unsigned short v8u16 __attribute__((vector_size(16)));
+typedef uint32_t v4u __attribute__((vector_size(16)));
+typedef uint64_t v2u64 __attribute__((vector_size(16)));
+typedef int v4s __attribute__((vector_size(16)));
+
+#if defined(PORT_PS3)
+/* ---- The uploads while the RSX draws (sGpu). A step sends some 2 MB of textures, several to one address in turn, and
+   GS memory is only read where the RSX meets a texture or a palette it has not seen. So an upload is only noted, by the
+   256-byte block: the bytes are put in place when something reads them (blk_fetch) and, for the blocks still waiting
+   when the list ends and its data is the game's to change, there (up_settle), if they are not the ones in place.
+   What tells one content from another is a block's identity, 128 bits made out of its bytes, wherever they lie. ---- */
+static struct { uint32_t src, stride; } sBlkNew[0x4000]; /* the address of the block's first row (0: it is in place) and
+                                                            the bytes from one to the next; bit 0: sBlkNewId is known */
+static v4u sBlkNewId[0x4000], sBlkId[0x4000]; /* of the bytes to come, of those in place; zero: not known */
+static uint8_t sPageNew[512];                 /* some block of the page was noted in this list */
+static int sUpInList; /* the GIF data being read is the list's own, which stays as it is until the list's end */
+
+/* The block's 64 words as they are, or will be, in GS memory. */
+static inline void blk_load(uint32_t blk, v4u b[16]) {
+    uint32_t i;
+
+    if (sBlkNew[blk].src != 0) { /* 8 x 8 pixels, the PS2's bytes: two rows of two pixels make 16 bytes (kCol32) */
+        uint32_t stride = sBlkNew[blk].stride & ~1u;
+        const uint8_t *p = (const uint8_t *)(uintptr_t)sBlkNew[blk].src;
+
+        for (i = 0; i < 16; i += 4, p += 2 * stride) {
+            v16u8 a0 = *(const v16u8 *)p, a1 = *(const v16u8 *)(p + 16);
+            v16u8 b0 = *(const v16u8 *)(p + stride), b1 = *(const v16u8 *)(p + stride + 16);
+#define UP_PAIR(a, b, x) (v4u)__builtin_shufflevector(a, b, (x) + 3, (x) + 2, (x) + 1, (x), (x) + 7, (x) + 6, (x) + 5, (x) + 4, \
+                                                      (x) + 19, (x) + 18, (x) + 17, (x) + 16, (x) + 23, (x) + 22, (x) + 21, (x) + 20)
+            b[i] = UP_PAIR(a0, b0, 0);
+            b[i + 1] = UP_PAIR(a0, b0, 8);
+            b[i + 2] = UP_PAIR(a1, b1, 0);
+            b[i + 3] = UP_PAIR(a1, b1, 8);
+#undef UP_PAIR
+        }
+    } else {
+        const v4u *in = (const v4u *)&sVram[blk * 64];
+
+        for (i = 0; i < 16; i++) {
+            b[i] = in[i];
+        }
+    }
+}
+
+#define V4U(a, b, c, d) ((v4u){a, b, c, d})
+#define UP_ROL(v, n) ((v) << V4U(n, n, n, n) | (v) >> V4U(32 - (n), 32 - (n), 32 - (n), 32 - (n)))
+/* One step of the sum: two halves of a state, so that no two changes of the input cancel each other out in both. */
+#define UP_MIX(a, c, v) ((a) += (v), (c) ^= (a), (c) = UP_ROL(c, 11), (a) += (c))
+#define UP_SUM(a, c) ((a) ^ __builtin_shufflevector(c, c, 1, 2, 3, 0))
+
+/* Sums without the 64-bit multiplications of the hashes below, 15 cycles each on the PPU and one at a time. */
+static v4u blk_id(uint32_t blk) {
+    int waits = sBlkNew[blk].src != 0;
+    v4u *id = waits ? &sBlkNewId[blk] : &sBlkId[blk], b[16], a[4], c[4], sum;
+    uint32_t i;
+
+    if (waits ? (sBlkNew[blk].stride & 1) != 0 : *(const uint32_t *)id != 0) {
+        return *id;
+    }
+    blk_load(blk, b);
+    for (i = 0; i < 4; i++) { /* four side by side: the unit takes four cycles for each */
+        a[i] = V4U(0x9E3779B9u, 0x7F4A7C15u, 0xC2B2AE3Du, 0x27D4EB4Fu) + i * 0x165667B1u;
+        c[i] = V4U(0x85EBCA77u, 0xD6E8FEB8u, 0x6659FD93u, 0x589965CCu);
+    }
+    for (i = 0; i < 16; i += 4) {
+        UP_MIX(a[0], c[0], b[i]);
+        UP_MIX(a[1], c[1], b[i + 1]);
+        UP_MIX(a[2], c[2], b[i + 2]);
+        UP_MIX(a[3], c[3], b[i + 3]);
+    }
+    for (i = 1; i < 4; i++) {
+        UP_MIX(a[0], c[0], a[i]);
+        UP_MIX(a[0], c[0], c[i]);
+    }
+    sum = UP_SUM(a[0], c[0]) | V4U(1, 0, 0, 0);
+    *id = sum;
+    sBlkNew[blk].stride |= (uint32_t)waits;
+    return sum;
+}
+
+/* The block's bytes in place, before something reads or changes them. */
+static void blk_fetch(uint32_t blk) {
+    if (sBlkNew[blk].src != 0) {
+        v4u b[16], *out = (v4u *)&sVram[blk * 64];
+        uint32_t i;
+
+        blk_load(blk, b);
+        for (i = 0; i < 16; i++) {
+            out[i] = b[i];
+        }
+        sBlkId[blk] = (sBlkNew[blk].stride & 1) != 0 ? sBlkNewId[blk] : V4U(0, 0, 0, 0);
+        sBlkNew[blk].src = 0;
+    }
+}
+
+static void blk_change(uint32_t blk) {
+    blk_fetch(blk);
+    sBlkId[blk] = V4U(0, 0, 0, 0);
+}
+
+/* The rows of the blocks to come after `blk` on their way into the cache: the PPU does not read ahead by itself. */
+static inline void blk_ahead(uint32_t blk) {
+    if (sBlkNew[blk].src != 0) {
+        const uint8_t *p = (const uint8_t *)(uintptr_t)sBlkNew[blk].src;
+        uint32_t stride = sBlkNew[blk].stride & ~1u, i;
+
+        for (i = 0; i < 8; i++, p += stride) {
+            __builtin_prefetch(p);
+        }
+    }
+}
+
+static void up_settle(void) {
+    uint32_t page, blk;
+
+    for (page = 0; page < 512; page++) {
+        if (sPageNew[page]) {
+            sPageNew[page] = 0;
+            for (blk = page * 32; blk < page * 32 + 32; blk++) {
+                if ((blk & 31) < 24) {
+                    blk_ahead(blk + 8);
+                }
+                if (sBlkNew[blk].src != 0) {
+                    v4u id = blk_id(blk);
+
+                    if (__builtin_altivec_vcmpequw_p(2 /* all of it */, (v4s)id, (v4s)sBlkId[blk])) {
+                        sBlkNew[blk].src = 0;
+                    } else {
+                        blk_fetch(blk);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* A few blocks' identities in 32 bits. */
+uint32_t Gs_BlocksHash(uint32_t blk, uint32_t count) {
+    v4u a = V4U(0x9E3779B9u, 0x7F4A7C15u, 0xC2B2AE3Du, 0x27D4EB4Fu), c = a;
+    uint32_t w[4] __attribute__((aligned(16))), i;
+
+    for (i = 0; i < count; i++) {
+        if (i + 8 < count) {
+            blk_ahead((blk + i + 8) & 0x3FFF);
+        }
+        UP_MIX(a, c, blk_id((blk + i) & 0x3FFF));
+    }
+    UP_MIX(a, c, a);
+    *(v4u *)(void *)w = UP_SUM(a, c);
+    return ((w[0] * 0x9E3779B1u ^ w[1]) * 0x85EBCA77u ^ w[2]) * 0xC2B2AE3Du ^ w[3];
+}
+#define BLK_USE(w, write) if (write) { blk_change((uint32_t)((w) - sVram) / 64); } else { blk_fetch((uint32_t)((w) - sVram) / 64); }
+#else
+#define BLK_USE(w, write)
+#endif
+
 /* Reads (write = 0) or writes the pixel (x, y) of a buffer at bp, width bw, format psm. Value: the stored bits. */
 static uint32_t vram_rw(uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x, uint32_t y, int write, uint32_t v) {
     uint32_t a, *w;
@@ -350,21 +508,25 @@ static uint32_t vram_rw(uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x, uint
         a = ((bp + ((y >> 1) & ~0x1Fu) * bw + ((x >> 1) & ~0x1Fu) +
               ((psm == 0x0A ? kBlock16S : kBlock16)[(y >> 3) & 7][(x >> 4) & 3] ^ zx)) << 7) + kCol16[y & 7][x & 15];
         w = &sVram[(a >> 1) & 0xFFFFF];
+        BLK_USE(w, write);
         if (write) { *w = (*w & ~(0xFFFFu << ((a & 1) * 16))) | (v & 0xFFFF) << ((a & 1) * 16); return 0; }
         return (*w >> ((a & 1) * 16)) & 0xFFFF;
     case 0x13: /* 8 bits */
         a = ((bp + ((y >> 1) & ~0x1Fu) * (bw >> 1) + ((x >> 2) & ~0x1Fu) + kBlock32[(y >> 4) & 3][(x >> 4) & 7]) << 8) + sCol8[y & 15][x & 15];
         w = &sVram[(a >> 2) & 0xFFFFF];
+        BLK_USE(w, write);
         if (write) { *w = (*w & ~(0xFFu << ((a & 3) * 8))) | (v & 0xFF) << ((a & 3) * 8); return 0; }
         return (*w >> ((a & 3) * 8)) & 0xFF;
     case 0x14: /* 4 bits */
         a = ((bp + ((y >> 2) & ~0x1Fu) * (bw >> 1) + ((x >> 2) & ~0x1Fu) + kBlock16[(y >> 4) & 7][(x >> 5) & 3]) << 9) + sCol4[y & 15][x & 31];
         w = &sVram[(a >> 3) & 0xFFFFF];
+        BLK_USE(w, write);
         if (write) { *w = (*w & ~(0xFu << ((a & 7) * 4))) | (v & 0xF) << ((a & 7) * 4); return 0; }
         return (*w >> ((a & 7) * 4)) & 0xF;
     default: /* 32 bits, and the formats that live inside a 32-bit pixel */
         a = ((bp + (y & ~0x1Fu) * bw + ((x >> 1) & ~0x1Fu) + (kBlock32[(y >> 3) & 3][(x >> 3) & 7] ^ zx)) << 6) + kCol32[y & 7][x & 7];
         w = &sVram[a & 0xFFFFF];
+        BLK_USE(w, write);
         switch (psm) {
         case 0x01: if (write) { *w = (*w & 0xFF000000u) | (v & 0xFFFFFF); return 0; } return *w & 0xFFFFFF;
         case 0x1B: if (write) { *w = (*w & 0x00FFFFFFu) | v << 24; return 0; } return *w >> 24;
@@ -420,6 +582,9 @@ void Gs_StateBack(void) {
         return;
     }
     memcpy(sVram, sKept.vram, sizeof(sVram));
+#if defined(PORT_PS3)
+    memset(sBlkId, 0, sizeof(sBlkId));
+#endif
     gGs = sKept.gs;
     /* The pages' upload generations as they were, all moved on by one amount that no page has had: nothing
        decoded from the pages in between is taken for them. A page that was never uploaded to stays at 0, which
@@ -440,6 +605,41 @@ uint32_t Gs_VramRead(uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x, uint32_
     return vram_rw(bp, bw, psm, x, y, 0, 0);
 }
 
+#if defined(PORT_PS3)
+/* An indexed texture through its palette, 16 rows of a block (256 bytes) at a time. 0: another format. */
+int Gs_DecodeIndexed(uint32_t tbp, uint32_t tbw, uint32_t psm, uint32_t tw, uint32_t th, const uint32_t *palette, uint32_t *out, uint32_t pitch) {
+    uint32_t cw = psm == 0x14 ? 32 : 16, x, y, r, c, w = tw < cw ? tw : cw, h = th < 16 ? th : 16;
+
+    if (psm != 0x13 && psm != 0x14) {
+        return 0;
+    }
+    tbw = (tbw != 0 ? tbw : 1) >> 1;
+    for (y = 0; y < th; y += 16) {
+        for (x = 0; x < tw; x += cw) {
+            uint32_t page = psm == 0x14 ? (y >> 7) * tbw : (y >> 6) * tbw;
+            uint32_t blk = (tbp + (page + (x >> 7)) * 32 + (psm == 0x14 ? kBlock16[(y >> 4) & 7][(x >> 5) & 3] : kBlock32[(y >> 4) & 3][(x >> 4) & 7])) & 0x3FFF;
+            const uint8_t *b = (const uint8_t *)&sVram[blk * 64];
+            uint32_t *d = (uint32_t *)((uint8_t *)out + y * pitch) + x;
+
+            blk_fetch(blk);
+            for (r = 0; r < h; r++, d = (uint32_t *)((uint8_t *)d + pitch)) {
+                if (psm == 0x13) {
+                    for (c = 0; c < w; c++) {
+                        d[c] = palette[b[sCol8[r][c] ^ 3]]; /* (a word's lowest byte is its last here) */
+                    }
+                } else {
+                    for (c = 0; c < w; c++) {
+                        uint32_t at = sCol4[r][c];
+                        d[c] = palette[(b[(at >> 1) ^ 3] >> ((at & 1) * 4)) & 15];
+                    }
+                }
+            }
+        }
+    }
+    return 1;
+}
+#endif
+
 /* A hash of one 8 KB page of GS memory, recomputed only after an upload touched the page. The GPU back end keys
    its texture cache on these, so a texture the game uploads again unchanged (it streams the stage's textures to
    one address many times per frame) is recognised instead of decoded again. */
@@ -453,6 +653,13 @@ uint32_t Gs_PageHash(uint32_t page) {
     if (valid[page] && seen[page] == gGsPageGen[page]) {
         return hash[page];
     }
+#if defined(PORT_PS3)
+    {
+        int part = ListPart(PART_HASH);
+        h = Gs_BlocksHash(page * 32, 32);
+        ListPart(part);
+    }
+#else
     w = &sVram[page * 2048];
     {   /* four independent 64-bit lanes (the processor runs them side by side), folded at the end */
         uint64_t l[4] = {0x9E3779B97F4A7C15ull, 0xC2B2AE3D27D4EB4Full, 0x165667B19E3779F9ull, 0x27D4EB2F165667C5ull}, q;
@@ -485,6 +692,7 @@ uint32_t Gs_PageHash(uint32_t page) {
         q = (l[0] ^ (l[1] << 13 | l[1] >> 51) ^ (l[2] << 29 | l[2] >> 35) ^ (l[3] << 47 | l[3] >> 17)) * 0x9FB21C651E98DF25ull;
         h = (uint32_t)(q ^ q >> 32);
     }
+#endif
     hash[page] = h;
     seen[page] = gGsPageGen[page];
     valid[page] = 1;
@@ -1954,11 +2162,6 @@ static __attribute__((noinline)) void menu_blend8_scalar(uint32_t *d, const uint
    multiply is 16-bit: every channel and the inverse alpha are <= 255, and q.rgb + d.rgb * inv >> 7 is a
    convex combination, so nothing overflows. Only for inverse alphas <= 0x80 (the pre-multiplied constants);
    entries above alpha 1.0 keep the scalar subtraction form. */
-typedef unsigned char v16u8 __attribute__((vector_size(16)));
-typedef unsigned short v8u16 __attribute__((vector_size(16)));
-typedef uint32_t v4u __attribute__((vector_size(16)));
-typedef uint64_t v2u64 __attribute__((vector_size(16)));
-
 static inline v16u8 menu_quad(v16u8 a, v16u8 b)
 {
     return __builtin_shufflevector(a, b, 0,1,2,3,4,5,6,7, 16,17,18,19,20,21,22,23);
@@ -4520,6 +4723,13 @@ static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
                 } else
 #endif
                 if (kick && sGpu && ((gs.frame[ctx] >> 16) & 0x3F) == 1 && gGsPageGen[fb] != 0) {
+#if defined(PORT_PS3)
+                    uint32_t b;
+
+                    for (b = 0; b < 64; b++) {
+                        blk_change((fb * 32 + b) & 0x3FFF);
+                    }
+#endif
                     draw_sprite(sf, ctx, &vv[0], &vv[1]);
                     gGsPageGen[fb]++;
                     gGsPageGen[(fb + 1) & 511]++;
@@ -4618,12 +4828,66 @@ typedef struct {
 static UpKey sUpCache[UPLOAD_SLOTS];
 static uint64_t sUpSeq; /* one per upload: see the hash skip below */
 
+#if defined(PORT_PS3)
+/* An upload while the RSX draws (above). Those of the game are whole pictures of 32 bits a pixel, but for the palettes
+   of 16 colours, a quarter of a block. */
+static void up_note(const uint8_t *p, uint32_t bytes, uint32_t dbp, uint32_t dbw, uint32_t dpsm, uint32_t bits) {
+    uint32_t bw = dbw != 0 ? dbw : 1, total = gs.tw * gs.th, first, last, x, y, i;
+
+    upload_page_range(dbp, dbw, bits == 24 ? 0 : dpsm, gs.tx, gs.ty, gs.tw, gs.th, &first, &last); /* (it takes 24 bits' pages for 128 rows high) */
+    last += (dbp & 31) != 0; /* from the middle of a page its blocks go on into the next one */
+    if (dpsm == 1 && dbp / 32 == gs.zbufd[0].zbp) {
+        gs.tpos = total; /* the frame a cut fades from, in every step of the fade: gs_rsx3d.c has it as it drew it */
+    } else if (dpsm == 0 && gs.tpos == 0 && bytes / 4 >= total && ((gs.tx | gs.ty | gs.tw | gs.th) & 7) == 0 && ((uintptr_t)p & 15) == 0) {
+        for (y = gs.ty; y < gs.ty + gs.th; y += 8, p += gs.tw * 32) {
+            uint32_t row = dbp + (y >> 5) * 32 * bw;
+
+            for (x = 0; x < gs.tw; x += 8) {
+                uint32_t at = gs.tx + x, blk = (row + (at >> 6) * 32 + kBlock32[(y >> 3) & 3][(at >> 3) & 7]) & 0x3FFF;
+
+                sBlkNew[blk].src = (uint32_t)(uintptr_t)p + x * 4; /* (a program's addresses have 32 bits) */
+                sBlkNew[blk].stride = gs.tw * 4;
+                sPageNew[blk / 32] = 1;
+            }
+        }
+        gs.tpos = total;
+        if (!sUpInList) {
+            up_settle();
+        }
+    } else {
+        x = gs.tpos % gs.tw;
+        y = gs.tpos / gs.tw;
+        for (i = 0; i * bits < bytes * 8 && gs.tpos < total; i++, gs.tpos++) {
+            const uint8_t *q = p + i * bits / 8;
+            uint32_t c = q[0];
+
+            switch (bits) {
+            case 32: c |= (uint32_t)q[3] << 24; /* fallthrough */
+            case 24: c |= (uint32_t)q[2] << 16; /* fallthrough */
+            case 16: c |= (uint32_t)q[1] << 8; break;
+            case 4: c = (c >> ((i & 1) * 4)) & 15; break;
+            default: break;
+            }
+            vram_rw(dbp, dbw, dpsm, gs.tx + x, gs.ty + y, 1, c);
+            if (++x == gs.tw) {
+                x = 0;
+                y++;
+            }
+        }
+    }
+    for (i = first; i <= last; i++) {
+        gGsPageGen[i & 511]++;
+    }
+}
+#endif
+
 static void transfer_data(const uint8_t *p, uint32_t bytes) {
     uint32_t dbp = (gs.bitbltbuf >> 32) & 0x3FFF, dbw = (gs.bitbltbuf >> 48) & 0x3F, dpsm = (gs.bitbltbuf >> 56) & 0x3F;
     uint32_t bits, total, i;
     int skipMirror = 0; /* N2: this upload's mirror write is deferred to the native path */
 #if defined(PORT_PS3)
-    uint64_t ut0, h = 0, content = 0;
+    uint64_t h = 0, content = 0;
+    int part;
     UpKey *upEntry = NULL;
     uint32_t upFirst = 0, upLast = 0, upTpos0;
     int fbpic; /* a picture straight into a display buffer (the menus' background movie): never cached */
@@ -4648,7 +4912,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
     if (sTexDumpArmed && sFrame > sTexDumpFrame) {
         sTexDumpArmed = 0;
     }
-    ut0 = now_ns();
+    part = ListPart(PART_UPLOAD);
     upTpos0 = gs.tpos;
 #endif
     /* A picture uploaded straight into a display buffer (the movies: page 0, 512 wide, the second buffer 448 lines
@@ -4675,6 +4939,13 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
     }
 #endif
 #if defined(PORT_PS3)
+    if (sGpu) {
+        sUpCalls++;
+        sUpBytes += bytes;
+        up_note(p, bytes, dbp, dbw, dpsm, bits);
+        ListPart(part);
+        return;
+    }
     {   /* An upload whose bytes are the ones already in GS memory: skip it (and leave the pages' generations
            alone, so the decoded textures of the fast path stay valid). The menus stream the same texture data
            to the same addresses in every frame. */
@@ -4719,18 +4990,18 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
         } else if (fbpic) {
             h = page_mix((uint64_t)sFrame * 0x9E3779B97F4A7C15ull, bytes);
         } else {
-            uint64_t ht0 = now_ns();
+            ListPart(PART_HASH);
             h = hash_bytes64(p, bytes);
-            sProfHashNs += now_ns() - ht0;
+            ListPart(PART_UPLOAD);
         }
         /* The texture cache keys an expansion by the bytes themselves, not by this upload event: several
            static pictures take turns in the menus' scratch block, and any one of them re-sent unchanged must
            keep its expansion. A skipped mirror write still needs the real hash for that identity. */
         content = h;
         if ((skipMirror || skiphash) && !fbpic) {
-            uint64_t ct0 = now_ns();
+            ListPart(PART_HASH);
             content = hash_bytes64(p, bytes);
-            sProfHashNs += now_ns() - ct0;
+            ListPart(PART_UPLOAD);
         }
         if (same_key) {
             /* N1: the record's serial is the texture-slot identity. The page generation also moves when a
@@ -4772,7 +5043,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
                     fflush(stderr);
                     sUpDbg3000++;
                 }
-                sProfUploadNs += now_ns() - ut0;
+                ListPart(part);
                 return;
             }
             if (skiphash || e->hash != h) {
@@ -5045,7 +5316,7 @@ static void transfer_data(const uint8_t *p, uint32_t bytes) {
 #endif
     }
 #if defined(PORT_PS3)
-    sProfUploadNs += now_ns() - ut0;
+    ListPart(part);
 #endif
 }
 
@@ -5265,8 +5536,16 @@ void Gs_Gif(const uint8_t *p, uint32_t qwc, int le) {
    A command's data may continue in the next run (the command word often sits in the DMA tag, its data behind):
    DIRECT data is passed on as it comes, the data of the other commands is collected first. */
 static void vif(const uint32_t *w, uint32_t count, int le) {
+#if defined(PORT_PS3)
+    /* the same, but in registers while a run is read: the PPU waits some 40 cycles for what it has just stored, and that
+       was several times for each of a step's 20000 codes */
+    static struct { uint32_t direct, pend, need, have; } kept;
+    static uint32_t buf[2048];
+    uint32_t direct = kept.direct, pend = kept.pend, need = kept.need, have = kept.have, codes = 0;
+#else
     static uint32_t direct;                    /* quadwords of GIF data still to come */
     static uint32_t pend, need, have, buf[2048]; /* a command waiting for `need` words of data */
+#endif
     uint32_t i = 0;
 
     while (i < count) {
@@ -5279,13 +5558,13 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
             }
             sStat[2] += qwc;
 #if defined(PORT_PS3)
-            {
-                uint64_t gt0 = now_ns();
-                Gs_Gif((const uint8_t *)&w[i], qwc, le);
-                sProfGifNs += now_ns() - gt0;
-            }
-#else
+            ListPart(PART_GIF);
+            sUpInList = 1;
+#endif
             Gs_Gif((const uint8_t *)&w[i], qwc, le);
+#if defined(PORT_PS3)
+            sUpInList = 0;
+            ListPart(PART_VIF);
 #endif
             i += qwc * 4;
             direct -= qwc;
@@ -5297,16 +5576,19 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
             const uint32_t *b = &w[i];
             uint32_t c = (pend >> 24) & 0x7F, pn = (pend >> 16) & 0xFF;
 #if defined(PORT_PS3)
-            uint64_t ut0 = now_ns();
+            if (!GS_NO_PICTURE) { /* this and the next vectors on their way into the cache: the PPU does not read ahead */
+                uint32_t k, n = count - i < need + 128 ? count - i : need + 128;
+
+                for (k = 0; k < n; k += 32) {
+                    __builtin_prefetch(b + k);
+                }
+            }
 #endif
             if (c == 0x20) { GsVu1_SetMask(b[0]); }
             else if (c == 0x30) { GsVu1_SetRow(b); }
             else if (c == 0x31) { GsVu1_SetCol(b); }
             else if (c == 0x4A) { GsVu1_Program(pend & 0xFFFF, b, need); }
             else { GsVu1_Unpack(c, pn, pend & 0xFFFF, b); }
-#if defined(PORT_PS3)
-            sProfUnpackNs += now_ns() - ut0;
-#endif
             i += need;
             need = 0;
             continue;
@@ -5321,17 +5603,11 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
             if (have == need) {
                 uint32_t c = (pend >> 24) & 0x7F, pn = (pend >> 16) & 0xFF;
                 if (need <= 2048) {
-#if defined(PORT_PS3)
-                    uint64_t ut0 = now_ns();
-#endif
                     if (c == 0x20) { GsVu1_SetMask(buf[0]); }
                     else if (c == 0x30) { GsVu1_SetRow(buf); }
                     else if (c == 0x31) { GsVu1_SetCol(buf); }
                     else if (c == 0x4A) { GsVu1_Program(pend & 0xFFFF, buf, need); }
                     else { GsVu1_Unpack(c, pn, pend & 0xFFFF, buf); }
-#if defined(PORT_PS3)
-                    sProfUnpackNs += now_ns() - ut0;
-#endif
                 }
                 need = have = 0;
             }
@@ -5342,7 +5618,11 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
         cmd = (code >> 24) & 0x7F;
         num = (code >> 16) & 0xFF;
         imm = code & 0xFFFF;
+#if defined(PORT_PS3)
+        codes++;
+#else
         sStat[1]++;
+#endif
         pend = code;
         if (sDumpFrame == (int)sFrame && cmd != 0 && cmd != 0x50) {
             fprintf(stderr, "  vif %02x num %3u imm %04x\n", cmd, num, imm);
@@ -5353,6 +5633,13 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
         case 0x03: GsVu1_SetBase(imm); break;
         case 0x04: GsVu1_SetItop(imm); break;
         case 0x05: GsVu1_SetMode(imm); break;
+#if defined(PORT_PS3)
+        case 0x14: case 0x15: case 0x17:
+            ListPart(PART_VU);
+            GsVu1_Call(cmd == 0x17 ? -1 : (int)imm);
+            ListPart(PART_VIF);
+            break;
+#else
         case 0x14: case 0x15: case 0x17: { /* (BT3_DRAW_LOG: the time in vertex programs, their draws in it) */
             extern uint64_t gDrawVuNs;
             uint64_t t0 = now_ns();
@@ -5360,6 +5647,7 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
             gDrawVuNs += now_ns() - t0;
             break;
         }
+#endif
         case 0x20: need = 1; break;
         case 0x30: case 0x31: need = 4; break;
         case 0x4A: need = (num ? num : 256) * 2; break;
@@ -5371,6 +5659,13 @@ static void vif(const uint32_t *w, uint32_t count, int le) {
             break;
         }
     }
+#if defined(PORT_PS3)
+    kept.direct = direct;
+    kept.pend = pend;
+    kept.need = need;
+    kept.have = have;
+    sStat[1] += codes;
+#endif
 }
 
 /* ------------------------------------------------------------------------------------------------ DMA and frames */
@@ -5820,7 +6115,7 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
 #if defined(PORT_PS3)
         {   /* the console's split: the display list (the GS emulation), the game's own blanks, and the rest
                (its menu code and the present). One chain is one presented frame here. */
-            static uint64_t prevStart, sumList, sumSlept, sumRest, minGap = ~0ull, maxGap;
+            static uint64_t prevStart, prevList, sumList, sumSlept, sumRest, minGap = ~0ull, maxGap;
             static unsigned count;
             extern unsigned long long gPortSleptNs;
             uint64_t e0 = now_ns();
@@ -5834,7 +6129,10 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
                 extern int Port_Setting(const char *name, int def);
                 sDrawEvery = Port_Setting("test_draw_every", 1);
             }
+            int skipped = gsSkipFrame; /* (the end of the list decides about the coming one) */
+
             gPortSleptNs = 0;
+            ListPart(PART_VIF);
             if (sDrawEvery <= 1 || sLists++ % (unsigned)sDrawEvery == 0) {
                 extern int gRsx3dPair; /* port/ps3/gs_rsx3d.c */
                 run_chain(tadr, tte);
@@ -5842,7 +6140,9 @@ void Port_GsVif1Chain(uint32_t tadr, int tte) {
                     run_chain(tadr, tte);
                 }
             }
-            list = now_ns() - e0;
+            list = prevList; /* what passed since the last list began has that one's time in it, not this one's */
+            prevList = now_ns() - e0;
+            Port_DiagList(skipped);
             gap = prevStart != 0 ? e0 - prevStart : 0;
             prevStart = e0;
             rest = gap > list + slept ? gap - list - slept : 0;
@@ -5971,9 +6271,6 @@ static void chain_block(const uint32_t *tag, const uint32_t *data, uint32_t qwc,
        numerically and must not be swapped. Only REF blocks marked Dma_AddRefLe() come straight
        from a little-endian PS2 file. */
     int le = tag[2] == GS_REF_LE_MARKER;
-#if defined(PORT_PS3)
-    uint64_t vt0 = now_ns();
-#endif
     sStat[0]++;
 #if defined(PORT_PS3)
     if (sFrame == 0 && sStat[0] <= 8) { fprintf(stderr, "bt3: VIF block[%u] begin qwc=%u tte=%d le=%d\n", sStat[0], qwc, tte, le); fflush(stderr); }
@@ -5987,7 +6284,6 @@ static void chain_block(const uint32_t *tag, const uint32_t *data, uint32_t qwc,
     vif(data, qwc * 4, le);
 #if defined(PORT_PS3)
     if (sFrame == 0 && sStat[0] <= 8) { fprintf(stderr, "bt3: VIF block[%u] done\n", sStat[0]); fflush(stderr); }
-    sProfVifNs += now_ns() - vt0;
 #endif
 }
 
@@ -6181,6 +6477,12 @@ static void run_chain(uint32_t tadr, int tte) {
 #endif
 }
 
+#if defined(PORT_PS3)
+static double part_ms(int part) { /* of the list that ends (without what it calls, unlike the others) */
+    return (double)gListPart[part] * 1e3 / (double)sysGetTimebaseFrequency();
+}
+#endif
+
 static void chain_end(void) {
 #if defined(PORT_PS3)
     extern void Port_StageTrace(const char *what);
@@ -6295,9 +6597,26 @@ static void chain_end(void) {
             Port_Ps3VideoPresent(frame32, 512, 448);
             sProfPresentNs = now_ns() - st0;
         }
+        {
+            int part = ListPart(PART_UPLOAD);
+            up_settle();
+            ListPart(part);
+        }
         if (finished) {
             extern int Gs_Rsx3dNext(void); /* port/ps3/gs_rsx3d.c */
+            int was = sGpu;
+
             sGpu = Gs_Rsx3dNext();
+            if (sGpu != was) { /* what either knows about GS memory does not hold for what the other did there */
+                uint32_t page;
+
+                memset(sBlkId, 0, sizeof(sBlkId));
+                memset(sUpCache, 0, sizeof(sUpCache));
+                memset(sUpBlockWriter, 0, sizeof(sUpBlockWriter));
+                for (page = 0; page < 512; page++) {
+                    gGsPageHash[page] = page_mix(gGsPageHash[page], ++sUpSeq);
+                }
+            }
         }
     }
 #endif
@@ -6321,7 +6640,6 @@ static void chain_end(void) {
     sMissingTex = 0;
 #if defined(PORT_PS3)
     if (perf_log_on() && (sFrame % 10) == 0) {
-        extern uint64_t gDrawVuNs;
         {
             /* Once: what this emulator gives us for a plain integer loop, to tell a slow loop from slow
                emulation. About four instructions an iteration. */
@@ -6371,14 +6689,14 @@ static void chain_end(void) {
         fprintf(stderr, "bt3: PROF frame=%u walk=%.1fms raster=%.1fms dec=%.1fms upload=%.1fms hash=%.1fms store=%.1fms present=%.1fms "
                         "begin=%.1fms list=%.1fms calls=%u "
                         "tri=%.1fms spr=%.1fms span=%.1fms sspan=%.1fms fill=%.1fms menu(t=%u p=%u near=%u col=%08x) msp(r=%u,%u o=%u,%u f=%u,%u g=%u,%u c=%u,%u) "
-                        "vif=%.1fms gif=%.1fms unpack=%.1fms vu=%.1fms "
+                        "vif=%.1fms gif=%.1fms vu=%.1fms tex=%.1fms rsx=%.1fms wait=%.1fms "
                         "prims=%u sprites=%u pix(w=%u out=%u) tri(t=%u p=%u f=%u s=%u) spr(f=%u s=%u) tex(4=%u 8=%u 16=%u 32=%u) blend=%u depth=%u alpha=%u mask=%u "
                         "dfunc=%u,%u,%u,%u dwrite=%u tgts=%u,%u,%u,%u,%u miss=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u "
                         "stat(t=%u v=%u d=%u g=%u r=%u vt=%u i=%u) gifit=%u p=%u rl=%u im=%u nop=%u "
                         "ftx(dec=%u/%u/%u pal=%u hit=%u tex=%u rej=%u,%u,%u,%u,%u) m2d(hit=%u miss=%u norec=%u stale=%u map=%u/%u mapkb=%u) up(calls=%u hits=%u new=%u chg=%u gen=%u bytes=%llu hitbytes=%llu) "
                         "upfmt(4=%llu 8=%llu 16=%llu 32=%llu big=%u/%llu)\n",
                 sFrame, (double)sProfWalkNs / 1e6, (double)sProfRasterNs / 1e6, (double)sProfDecodeNs / 1e6,
-                (double)sProfUploadNs / 1e6, (double)sProfHashNs / 1e6,
+                part_ms(PART_UPLOAD), part_ms(PART_HASH),
                 (double)sProfStoreNs / 1e6, (double)sProfPresentNs / 1e6,
                 (double)sProfBeginNs / 1e6, (double)sProfGpuListNs / 1e6, sProfWalkCalls,
                 (double)sProfTriNs / 1e6, (double)sProfSprNs / 1e6,
@@ -6387,8 +6705,7 @@ static void chain_end(void) {
                 sMenuPathPix[0], sMenuPathSpans[0], sMenuPathPix[1], sMenuPathSpans[1],
                 sMenuPathPix[2], sMenuPathSpans[2], sMenuPathPix[3], sMenuPathSpans[3],
                 sMenuPathPix[4], sMenuPathSpans[4],
-                (double)sProfVifNs / 1e6,
-                (double)sProfGifNs / 1e6, (double)sProfUnpackNs / 1e6, (double)gDrawVuNs / 1e6,
+                part_ms(PART_VIF), part_ms(PART_GIF), part_ms(PART_VU), part_ms(PART_TEXTURE), part_ms(PART_RSX), part_ms(PART_WAIT),
                 sProfPrims, sProfSprites,
                 sPix[3], sPix[0], sTriTested, sTriPassed, sFastTri, sSlowTri, sFastSpr, sSlowSpr,
                 sProfTex[0], sProfTex[1], sProfTex[2], sProfTex[3],
@@ -6440,13 +6757,12 @@ static void chain_end(void) {
     memset(sFastTexReject, 0, sizeof(sFastTexReject));
     sProfBlend = sProfDepth = sProfAlpha = sProfMask = sProfPrims = sProfSprites = sProfDepthWrite = 0;
     sFastTri = sSlowTri = sFastSpr = sSlowSpr = 0;
-    sProfRasterNs = sProfUploadNs = sProfWalkNs = sProfStoreNs = sProfPresentNs = sProfDecodeNs = sProfHashNs = 0;
+    sProfRasterNs = sProfWalkNs = sProfStoreNs = sProfPresentNs = sProfDecodeNs = 0;
     sProfBeginNs = sProfGpuListNs = 0;
     sProfWalkCalls = 0;
     sProfTriNs = sProfSprNs = 0;
     sProfSpanNs = sProfSprSpanNs = sProfFillNs = 0;
     sMenuTri = sMenuPix = sMenuNear = 0;
-    sProfVifNs = sProfGifNs = sProfUnpackNs = 0;
     sGifIters = sGifPacked = sGifReglist = sGifImage = sGifNop = 0;
     sFastTexDecodes = sFastTexPals = sFastTexHits = sFastTexTexels = sFastTexStale = sFastTexFresh = 0;
     sMenu2dHits = sMenu2dMisses = sMenu2dNoRec = sMenu2dStale = 0;

@@ -16,6 +16,7 @@
 #include "gs/gs_internal.h"
 #include "gs/gs_2d.h"
 #include "ps3video.h"
+#include "ps3parts.h"
 #include "shaders/scene_shaders.h"
 
 #define PIC_W 512
@@ -361,8 +362,12 @@ static uint32_t clut_hash(uint32_t cbp, uint32_t cpsm, uint32_t count) {
     if (memo[slot].key == key + 1 && memo[slot].gen0 == g0 && memo[slot].gen1 == g1) {
         return memo[slot].hash;
     }
-    for (i = 0; i < count; i++) {
-        h = (h ^ Gs_VramRead(cbp, 1, cpsm, i & 15, i >> 4)) * 16777619u;
+    if (count == 256 && cpsm == 0) { /* 16 x 16 words: four blocks */
+        h = Gs_BlocksHash(cbp, 4);
+    } else {
+        for (i = 0; i < count; i++) {
+            h = (h ^ (count == 256 ? Gs_VramRead(cbp, 1, cpsm, i & 15, i >> 4) : Gs_VramRead(cbp, 1, cpsm, i & 7, i >> 3))) * 16777619u;
+        }
     }
     memo[slot].key = key + 1;
     memo[slot].gen0 = g0;
@@ -445,7 +450,7 @@ static uint32_t table_get(const GsTex0 *t0, int fog) {
 /* The texture of the state in force (gs_draw.c texture_get), decoded if its content was not seen before. */
 static const Tex *tex_get(int ctx) {
     static Tex *last;
-    static uint16_t find[TEX_SLOTS]; /* a slot to look at first, by hash */
+    static uint16_t find[8 * TEX_SLOTS]; /* a slot to look at first, by hash */
     const GsTex0 *d = &gGs.tex0d[ctx];
     uint64_t t0 = gGs.tex0[ctx] & 0x1FFFFFFFFFFFFFFFull, texa = gGs.texa;
     uint32_t tw = 1u << (d->tw < 10 ? d->tw : 10), th = 1u << (d->th < 10 ? d->th : 10), bits = (uint32_t)Gs_PsmBits(d->psm);
@@ -463,7 +468,7 @@ static const Tex *tex_get(int ctx) {
         last->last = sFrames;
         return last;
     }
-    h = (uint32_t)(((t0 ^ (texa * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)gen << 17)) * 0xD6E8FEB86659FD93ull) >> 40) & (TEX_SLOTS - 1);
+    h = (uint32_t)(((t0 ^ (texa * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)gen << 17)) * 0xD6E8FEB86659FD93ull) >> 40) & (8 * TEX_SLOTS - 1);
     t = &sTex[find[h]];
     if (!TEX_IS(t)) {
         Tex *old = NULL; /* the same texture with other content, which no frame uses any more: its place */
@@ -474,10 +479,12 @@ static const Tex *tex_get(int ctx) {
         }
         if (t == sTex + TEX_SLOTS) {
             uint8_t *px;
+            int part = ListPart(PART_TEXTURE);
 
             pitch = (tw * 4 + 15) & ~15u; /* as Rsx_TextureDesc has it */
             t = old != NULL ? old : tex_alloc((pitch * th + 127) & ~127u);
             if (t == NULL) {
+                ListPart(part);
                 return NULL;
             }
             for (i = 0; bits <= 8 && i < (1u << bits); i++) {
@@ -485,7 +492,7 @@ static const Tex *tex_get(int ctx) {
                 lut[i] = argb(Gs_Expand(bits == 8 ? Gs_VramRead(d->cbp, 1, d->cpsm, n & 15, n >> 4) : Gs_VramRead(d->cbp, 1, d->cpsm, n & 7, n >> 3), d->cpsm));
             }
             px = sPool + t->at;
-            for (y = 0; y < th; y++, px += pitch) {
+            for (y = Gs_DecodeIndexed(d->tbp, d->tbw, d->psm, tw, th, lut, (uint32_t *)px, pitch) ? th : 0; y < th; y++, px += pitch) {
                 for (x = 0; x < tw; x++) {
                     uint32_t c = Gs_VramRead(d->tbp, d->tbw, d->psm, x, y);
                     ((uint32_t *)px)[x] = bits <= 8 ? lut[c] : argb(Gs_Expand(c, d->psm));
@@ -498,6 +505,7 @@ static const Tex *tex_get(int ctx) {
             sTexNew = 1;
             sStatNew++;
             sStatTexels += tw * th;
+            ListPart(part);
         }
         find[h] = (uint16_t)(t - sTex);
     }
@@ -780,7 +788,7 @@ static float gs_depth(uint32_t v, double zmax) {
     return z < 1.0f ? z : 1.0f;
 }
 
-void GsGpu_Draw(int type, int ctx, const GsVertex *v) {
+static void gpu_draw(int type, int ctx, const GsVertex *v) {
     const GsPrim *pr = &gGs.primd;
     const GsTex0 *t0 = &gGs.tex0d[ctx];
     int n = type == 6 || type == 1 ? 2 : type == 3 ? 3 : 1, i;
@@ -788,7 +796,7 @@ void GsGpu_Draw(int type, int ctx, const GsVertex *v) {
     uint8_t c[3][4];
     State s;
 
-    if (GS_NO_PICTURE || !state_get(ctx, &s)) {
+    if (!state_get(ctx, &s)) {
         return;
     }
     for (i = 0; i < n; i++) {
@@ -829,6 +837,15 @@ void GsGpu_Draw(int type, int ctx, const GsVertex *v) {
         for (i = 0; i < n; i++) {
             gs_vertex(o + i, v[i].x, v[i].y, gs_depth(v[i].z, zmax), c[i], st[i][0], st[i][1], st[i][2]);
         }
+    }
+}
+
+void GsGpu_Draw(int type, int ctx, const GsVertex *v) {
+    if (!GS_NO_PICTURE) {
+        int part = ListPart(PART_RSX);
+
+        gpu_draw(type, ctx, v);
+        ListPart(part);
     }
 }
 
@@ -903,15 +920,15 @@ static uint32_t vu_draw(int prog, int ctx, const State *s, const float *v, uint3
 void GsGpu_DrawVu4(int ctx, const float *vertices, uint32_t count, const float *consts) {
     float k[7][4] = {{0}};
     State s;
-    int i;
+    int i, part = ListPart(PART_RSX);
 
-    if (GS_NO_PICTURE || !state_get(ctx, &s)) {
-        return;
+    if (state_get(ctx, &s)) {
+        for (i = 0; i < 4; i++) {
+            k[4][i] = 1.0f / 128.0f;
+        }
+        vu_draw(PROG_VU4, ctx, &s, vertices, count, 0, consts, 4, k, 0);
     }
-    for (i = 0; i < 4; i++) {
-        k[4][i] = 1.0f / 128.0f;
-    }
-    vu_draw(PROG_VU4, ctx, &s, vertices, count, 0, consts, 4, k, 0);
+    ListPart(part);
 }
 
 void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, const float *consts) {
@@ -924,10 +941,11 @@ void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, co
     uint32_t again = layer == 1 || layer == 5 ? before : 0;
     float k[7][4] = {{0}};
     State s;
-    int i;
+    int i, part = ListPart(PART_RSX);
 
     before = 0;
-    if (GS_NO_PICTURE || !state_get(ctx, &s)) {
+    if (!state_get(ctx, &s)) {
+        ListPart(part);
         return;
     }
     for (i = 0; i < 4; i++) {
@@ -938,6 +956,7 @@ void GsGpu_DrawVu0(int layer, int ctx, const float *vertices, uint32_t count, co
     memcpy(k[5], kLayer[layer].st, 12);
     memcpy(k[6], kLayer[layer].mode, 12);
     before = vu_draw(PROG_VU0, ctx, &s, vertices, count, layer == 4, consts, 24, k, again);
+    ListPart(part);
 }
 
 /* A fighter's shadow on the stage: the page with its silhouette as a texture. */
@@ -946,8 +965,10 @@ void GsGpu_DrawVu6(int ctx, const float *vertices, uint32_t count, const float *
     float k[7][4] = {{0}};
     State s;
     uint32_t i;
+    int part = ListPart(PART_RSX);
 
-    if (GS_NO_PICTURE || count > 256 || !state_get(ctx, &s)) {
+    if (count > 256 || !state_get(ctx, &s)) {
+        ListPart(part);
         return;
     }
     for (i = 0; i < count; i++) { /* position and flag, (normal), colour, (what the program makes) */
@@ -958,6 +979,7 @@ void GsGpu_DrawVu6(int ctx, const float *vertices, uint32_t count, const float *
         k[4][i] = 1.0f / 128.0f;
     }
     vu_draw(PROG_VU6, ctx, &s, v[0], count, 1, consts, 17, k, 0);
+    ListPart(part);
 }
 
 /* A frame's last list has been walked: the picture, scaled into the display's buffer. */
@@ -965,13 +987,18 @@ static void frame_end(unsigned frame) {
     static const uint8_t one[4] = {0x80, 0x80, 0x80, 0x80};
     uint32_t off, pitch, w, h, x, y, rw, rh, *px;
     State s;
+    int part = ListPart(PART_RSX), none;
 
     surface(AT_PIC);
     run_flush();
     if ((uint32_t)(sCtx->current - sCmdStart) > sStatCmd) {
         sStatCmd = (uint32_t)(sCtx->current - sCmdStart);
     }
-    if (Port_Ps3VideoBeginRsx(&off, &pitch, &w, &h, &px) != 0) {
+    ListPart(PART_WAIT);
+    none = Port_Ps3VideoBeginRsx(&off, &pitch, &w, &h, &px) != 0;
+    ListPart(PART_RSX);
+    if (none) {
+        ListPart(part);
         return;
     }
     rsxSetWaitForIdle(sCtx); /* the picture is written before it is read */
@@ -1010,6 +1037,7 @@ static void frame_end(unsigned frame) {
     sEdge = 0;
     sHalf ^= 1;
     sFrames++;
+    ListPart(part);
 }
 
 /* A quad a quarter of a step under a whole depth: what the RSX's depth buffer makes of fractions. */

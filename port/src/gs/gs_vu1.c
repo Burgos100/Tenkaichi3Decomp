@@ -151,6 +151,13 @@ void GsVu1_Unpack(uint32_t cmd, uint32_t num, uint32_t imm, const uint32_t *data
     uint32_t cl = vu.cl ? vu.cl : 1, wl = vu.wl ? vu.wl : 1, cyc = 0, bitpos = 0, k, c;
     const uint8_t *src = (const uint8_t *)data;
 
+#if defined(PORT_PS3)
+    /* A step without a picture: what goes where the next batch is taken from is for a program that will not be run
+       (GsVu1_Call); its data is not even read, 2 MB in a fight. The constants, which last, are below that. */
+    if (GS_NO_PICTURE && (imm >> 15) & 1 && vu.tops >= 32 && vu.mode == 0) {
+        return;
+    }
+#endif
     /* The usual case by far (every vertex of every model): no mask, no row arithmetic, consecutive vectors. The
        same result as the general loop below, one tight loop per format. */
     if (!masked && vu.mode == 0 && cl == wl && !(vn == 3 && vl == 3) && vn != 0 && vl != 3) {

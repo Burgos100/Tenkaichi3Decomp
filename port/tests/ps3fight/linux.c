@@ -1,6 +1,6 @@
 /*
- * The console's side of the program for Linux on big-endian ppc64 (run.sh runs it under qemu): no picture, no sound,
- * no pads, and a clock that only moves when it is asked for or slept on. Everything else of the program is the PS3
+ * The console's side of the program for Linux on big-endian ppc64 (run.sh runs it under qemu): no picture (the RSX's
+ * commands are written, with test_draw_every=1 for every step, and go nowhere), no sound, no pads, and a clock that only moves when it is asked for or slept on. Everything else of the program is the PS3
  * build's own objects, so a fight here is the console's, with the rounding the emulator RPCS3 does not have.
  *   program <its folder: bt3_settings.txt, EBOOT.BIN.dat> <the disc's folder>
  * The end of its log says which exceptional float results came up, in how many vertical blanks each.
@@ -62,6 +62,9 @@ const char *volatile gPortLastFile;
 unsigned gPortOversleepUs;
 void Port_DiagBlank(void) {}
 void Port_DiagFrame(unsigned long long a, unsigned long long b, unsigned long long c) {}
+uint64_t gListPart[16], gListPartAt; /* (ps3parts.h) */
+int gListPartNow;
+void Port_DiagList(int skipped) {}
 int Port_DiagStage(const char *what) { fprintf(stderr, "stage: %s\n", what); return 1; }
 void Port_DiagRead(uint64_t bytes, uint64_t us) {}
 
@@ -71,8 +74,28 @@ void Port_PadVibrate(int port, int a, int b) {}
 void Port_Ps3VideoPoll(void) {}
 void Port_Ps3VideoPresent(const uint32_t *p, uint32_t w, uint32_t h) {}
 void Port_TimelineMark(const char *what) {}
-int gRsx3dPair, gsScale = 1;
-int Gs_Rsx3dNext(void) { return 0; }
+
+/* the RSX: memory and a command buffer (PSL1GHT's gcmContextData, addresses of 32 bits), begun anew for each picture */
+static struct { uint32_t begin, end, current, callback; } sGcm;
+void *Port_Ps3VideoContext(void) {
+    if (sGcm.begin == 0) {
+        sGcm.current = sGcm.begin = (uint32_t)(uintptr_t)memalign(128, 4 << 20);
+        sGcm.end = sGcm.begin + (4 << 20);
+    }
+    return &sGcm;
+}
+void *rsxMemalign(uint32_t align, uint32_t size) { return memalign(align, size); }
+int gcmAddressToOffset(const void *p, uint32_t *offset) { *offset = (uint32_t)(uintptr_t)p; return 0; }
+int rsxAddressToOffset(const void *p, uint32_t *offset) { return gcmAddressToOffset(p, offset); }
+int Port_Ps3VideoBeginRsx(uint32_t *offset, uint32_t *pitch, uint32_t *width, uint32_t *height, uint32_t **pixels) {
+    *offset = 0, *pitch = 1280 * 4, *width = 1280, *height = 720;
+    return 0;
+}
+void Port_Ps3VideoPictureRect(uint32_t *x, uint32_t *y, uint32_t *w, uint32_t *h) { *x = *y = 0, *w = 1280, *h = 720; }
+int Port_Ps3VideoTestWantsFrame(void) { return 0; }
+void Port_Ps3VideoTestDumpRsx(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height) {}
+void Port_Ps3VideoEndRsx(void) { sGcm.current = sGcm.begin; }
+uint32_t Port_Ps3VideoFinish(void) { return 0; }
 
 /* a sound port nobody mixes for: the files are read, for the length of the voices the game waits for */
 extern int Port_AfsLookup(const char *path, char *host, int size, long *base, long *length); /* plat_file.c */
@@ -143,6 +166,17 @@ static unsigned sBlanks, sRaised[sizeof(kFlags) / sizeof(kFlags[0])];
 extern uint32_t gBtlSeq; /* the game's */
 extern int BtlSeq_GetState(void);
 extern void __real_Port_StateTraceBlank(void);
+extern int gsSkipFrame; /* ps3compat.c */
+extern void __real_GsDraw_FrameSkipTick(void);
+void __wrap_GsDraw_FrameSkipTick(void) { /* only the fight's pictures: the films before it are drawn by the processor */
+    __real_GsDraw_FrameSkipTick();
+    if (sSampled >= 60000) { /* a minute of the processor's says enough */
+        exit(0);
+    }
+    if (gBtlSeq == 0 || BtlSeq_GetState() != 3) {
+        gsSkipFrame = 1;
+    }
+}
 void __wrap_Port_StateTraceBlank(void) {
     union { double d; uint64_t u; } v, clear;
     unsigned i;
@@ -204,4 +238,5 @@ __attribute__((constructor(101))) static void start(int argc, char **argv) {
         }
     }
 }
-int __wrap_main(int argc, char **argv) { return Port_GameEnter(argc, argv); }
+extern int GsGpu_Init(void); /* gs_rsx3d.c */
+int __wrap_main(int argc, char **argv) { GsGpu_Init(); return Port_GameEnter(argc, argv); }
