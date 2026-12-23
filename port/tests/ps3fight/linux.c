@@ -313,6 +313,25 @@ void __wrap_Port_StateTraceBlank(void) {
     __real_Port_StateTraceBlank();
     foul_stack();
 }
+/* From a step's pad read to its list being handed over, by the clock above: only what the game waits for in between. */
+extern int __real_scePad2Read(int socket, unsigned char *data);
+extern void __real_sceGsSwapDBuff(void *db, int id);
+static uint64_t sReadAt, sWaited;
+static unsigned sHandedOver;
+int __wrap_scePad2Read(int socket, unsigned char *data) {
+    int n = __real_scePad2Read(socket, data);
+    if (socket == 0) {
+        sReadAt = sNow;
+    }
+    return n;
+}
+void __wrap_sceGsSwapDBuff(void *db, int id) {
+    if (sReadAt != 0) {
+        sWaited += sNow - sReadAt;
+        sHandedOver++;
+    }
+    __real_sceGsSwapDBuff(db, id);
+}
 static void report(void) {
     union { double d; uint64_t u; } v;
     unsigned i;
@@ -322,6 +341,9 @@ static void report(void) {
         fprintf(stderr, "; %s %u", kFlags[i].name, sRaised[i]);
     }
     fprintf(stderr, "\n");
+    if (sHandedOver != 0) {
+        fprintf(stderr, "lag: %u steps, %llu us from the pads to the list\n", sHandedOver, (unsigned long long)(sWaited / sHandedOver / 1000));
+    }
 }
 
 static void crash(int sig, siginfo_t *info, void *context) { /* the addresses are fight.map's */
