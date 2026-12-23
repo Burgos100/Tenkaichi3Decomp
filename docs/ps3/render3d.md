@@ -12,8 +12,9 @@ otras dos, con el PC cargado. Por software, de 2,5 a 4,4 s.
 
 - Con `sGpu` a 1, `gs_core.c` envía cada primitiva a `GsGpu_Draw` y `gs_vu1.c` cambia los programas de VU1 por
   `GsGpu_DrawVu0/4/6`. `gs_draw.c` no se compila en PS3: se portó su lógica de estado, no el archivo.
-- Menús por el camino 2D (`gGs2d`), pelea por el 3D. Se decide al acabar cada fotograma (`Gs_Rsx3dNext`), porque el borrado
-  del siguiente llega antes que su lista: es 3D si no hay menú y el anterior usó programas de VU1.
+- Pelea y menús van por aquí; al software solo los fotogramas con una imagen subida directa a la pantalla (vídeo de
+  fondo) y los 8 siguientes. Se decide al acabar cada fotograma (`Gs_Rsx3dNext`): su borrado llega antes que su lista.
+- Los menús difieren del software en 4 a 7 niveles de media: este promedia dos filas de textura; el RSX filtra como el GS.
 - Se dibuja en el orden de llegada, sin guardar la lista: el RSX va un fotograma por detrás y el PPU no espera.
 - Una primitiva no soportada se omite y se cuenta por motivo en el registro (`skipped pass / work / room / later`).
 
@@ -143,7 +144,7 @@ Queda margen para la geometría del escenario y más texturas.
 
 ## 11. Riesgos
 
-- **Fallo abierto, intermitente**: cielo blanco que acumula fotogramas anteriores (1 ejecución de 5 sin pares).
+- Cielo blanco intermitente: no ha vuelto en 5 ejecuciones desde que la plantilla se borra en cada fotograma.
 - El orden de bytes al leer Z24S8 como color y el comportamiento de la plantilla pueden diferir entre RPCS3 y la consola.
 - `cgcomp` quita la corrección de perspectiva a un `MUL` que lee un interpolador (sale dividido por w): `check.py` lo busca.
 - librsx escribe en la posición vieja al acabarse un fragmento de 32 KB de órdenes: `ps3video.c` usa el búfer en una pieza.
