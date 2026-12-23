@@ -6,6 +6,7 @@
  *   - a line for each stretch of one scene, every STRETCH_S at the most: the picture's time and its parts, what the
  *     sound and the reading took, the memory; and a second one with the drawing's own parts, for a step whose picture
  *     is drawn and for one whose picture is skipped;
+ *   - a line for each menu picture of more than LATE_NS, SLOW_LINES at the most: what the game's thread did in it;
  *   - if the game stands still for STALL_S: the last file it read and the last it printed.
  * It is written with LV2's own calls: the C library's locks are the game thread's.
  */
@@ -25,6 +26,8 @@
 
 #define STALL_S 8
 #define STRETCH_S 20
+#define LATE_NS 36000000u
+#define SLOW_LINES 60
 
 extern int Port_Setting(const char *name, int def); /* plat_settings.c */
 extern unsigned Port_HeapUsedKb(void);              /* ps3memory.c */
@@ -56,6 +59,14 @@ static int sMenu, sBattle = -1;
 uint64_t gListPart[PARTS], gListPartAt;
 int gListPartNow = PART_NONE;
 static volatile uint64_t sPart[2][PARTS], sLists[2];
+
+/* The menus' slow pictures, written down by the game's thread and put in the log by the log's. */
+static struct { uint64_t at; unsigned skipped, rest, list, held, slept, reads, kb, readUs, part[PARTS]; char file[32]; } sSlow[SLOW_LINES];
+static volatile unsigned sSlowCount;
+static unsigned sGameReads, sGameReadBytes, sGameReadUs; /* the game's thread's, of the present picture */
+static char sGameReadFile[32], sOpened[32]; /* (ends of paths) */
+static uint64_t sListWas[PARTS]; /* the parts of the last list that was drawn */
+static int sSkippedWas;
 
 static unsigned free_kb(void) {
     struct { u32 total, available; } memory = {0, 0};
@@ -178,6 +189,25 @@ static void stretch(const char *scene, unsigned seconds, unsigned bestSecond) {
     rsx = rsxNs;
 }
 
+static void put_slow(void) {
+    static unsigned done;
+
+    for (; done < __atomic_load_n(&sSlowCount, __ATOMIC_ACQUIRE); done++) {
+        unsigned *p = sSlow[done].part, i, all = sSlow[done].rest + sSlow[done].held + sSlow[done].slept;
+        uint64_t hz = sysGetTimebaseFrequency();
+        unsigned us[PARTS], ms = (unsigned)((sSlow[done].at - sStart) / 1000);
+
+        for (i = 0; i < PARTS; i++) {
+            us[i] = (unsigned)((uint64_t)p[i] * 1000000u / hz);
+        }
+        put("  imagen lenta de menu, %u.%03u%s: %u us = logica %u (de ella lectura %u: %u veces, %u KB, %s) + espera al dibujo %u + "
+            "espera %u; dibujo %u (VIF %u, GIF %u, subidas %u, resumen %u, texturas %u, RSX %u, pantalla %u)",
+            ms / 1000, ms % 1000, sSlow[done].skipped ? " (saltada)" : "", all, sSlow[done].rest, sSlow[done].readUs, sSlow[done].reads,
+            sSlow[done].kb, sSlow[done].file, sSlow[done].held, sSlow[done].slept, sSlow[done].list, us[PART_VIF] + us[PART_VU], us[PART_GIF],
+            us[PART_UPLOAD], us[PART_HASH], us[PART_TEXTURE], us[PART_RSX], us[PART_WAIT]);
+    }
+}
+
 static void watch(void *arg) {
     unsigned blank = 0, still = 0, second = 0, best = 0, scenes = 0;
     uint64_t bytes = 0;
@@ -186,6 +216,7 @@ static void watch(void *arg) {
     (void)arg;
     for (;;) {
         sysUsleep(1000000);
+        put_slow();
         if (sReadBytes - bytes > best) {
             best = (unsigned)(sReadBytes - bytes);
         }
@@ -302,6 +333,7 @@ void Port_DiagBlank(void) {
     }
 }
 
+/* Before a step's list is handed over: the times since the one before it was, which are all of that one's. */
 void Port_DiagFrame(unsigned long long listNs, unsigned long long heldNs, unsigned long long sleptNs, unsigned long long restNs) {
     unsigned long long all = heldNs + sleptNs + restNs;
 
@@ -310,9 +342,28 @@ void Port_DiagFrame(unsigned long long listNs, unsigned long long heldNs, unsign
     sSleptNs += sleptNs;
     sRestNs += restNs;
     sFrames++;
-    if (all > 36000000u) {
+    if (all > LATE_NS) {
         sLate++;
+        if (sMenu && sSlowCount < SLOW_LINES) {
+            unsigned n = sSlowCount, i;
+
+            sSlow[n].at = sysGetSystemTime();
+            sSlow[n].skipped = (unsigned)sSkippedWas;
+            sSlow[n].rest = (unsigned)(restNs / 1000u);
+            sSlow[n].list = (unsigned)(listNs / 1000u);
+            sSlow[n].held = (unsigned)(heldNs / 1000u);
+            sSlow[n].slept = (unsigned)(sleptNs / 1000u);
+            sSlow[n].reads = sGameReads;
+            sSlow[n].kb = sGameReadBytes / 1024;
+            sSlow[n].readUs = sGameReadUs;
+            snprintf(sSlow[n].file, sizeof(sSlow[n].file), "%s", sGameReadUs != 0 ? sGameReadFile : "-");
+            for (i = 0; i < PARTS; i++) {
+                sSlow[n].part[i] = (unsigned)sListWas[i];
+            }
+            __atomic_store_n(&sSlowCount, n + 1, __ATOMIC_RELEASE);
+        }
     }
+    sGameReads = sGameReadBytes = sGameReadUs = 0;
     if (all > sWorstFrameNs) {
         sWorstFrameNs = all < 4000000000ull ? (unsigned)all : 4000000000u;
     }
@@ -322,27 +373,79 @@ void Port_DiagList(int skipped) {
     int i;
 
     ListPart(PART_NONE);
+    sSkippedWas = skipped;
     for (i = 0; i < PARTS; i++) {
+        sListWas[i] = gListPart[i];
         sPart[skipped != 0][i] += gListPart[i];
         gListPart[i] = 0;
     }
     sLists[skipped != 0]++;
 }
 
-void Port_DiagRead(uint64_t bytes, uint64_t us) {
+/* test_usb_ms=N (testing): from the first menu on, a read or an opening takes N ms and what 15 MB/s take at least, one at
+   a time, as on a slow USB drive. */
+static void usb_wait(uint64_t since, uint64_t bytes) {
+    static uint64_t until; /* the drive is busy until then */
+    static int ms = -1;
+    uint64_t was, end, now;
+
+    if (ms < 0) {
+        ms = Port_Setting("test_usb_ms", 0);
+    }
+    if (ms == 0 || sScenes == 0) {
+        return;
+    }
+    was = __atomic_load_n(&until, __ATOMIC_RELAXED);
+    do {
+        end = (was > since ? was : since) + (uint64_t)ms * 1000u + bytes / 15u;
+    } while (!__atomic_compare_exchange_n(&until, &was, end, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    now = sysGetSystemTime();
+    if (end > now) {
+        sysUsleep(end - now);
+    }
+}
+
+/* A read, or an opening (no bytes), that began at `since`; game: it kept the game's thread waiting. */
+void Port_DiagRead(uint64_t bytes, uint64_t since, int game) {
+    uint64_t us;
+
+    usb_wait(since, bytes);
+    us = sysGetSystemTime() - since;
     __sync_fetch_and_add(&sReads, 1); /* (the game's thread and the loader) */
     __sync_fetch_and_add(&sReadBytes, bytes);
     __sync_fetch_and_add(&sReadUs, us);
     if (us > sWorstReadUs) {
         sWorstReadUs = (unsigned)us;
     }
+    if (game) {
+        sGameReads++;
+        sGameReadBytes += (unsigned)bytes;
+        sGameReadUs += (unsigned)us;
+        memcpy(sGameReadFile, sOpened, sizeof(sGameReadFile));
+    }
 }
 
-/* Everything the C library reads goes through here (ps3link.py wraps it). */
+/* The game's thread has waited since then for a file that the loader reads. */
+void Port_DiagWait(uint64_t since) {
+    sGameReadUs += (unsigned)(sysGetSystemTime() - since);
+    snprintf(sGameReadFile, sizeof(sGameReadFile), "%s", gPortLastFile);
+}
+
+/* Everything the C library opens and reads goes through here (ps3link.py wraps it); only the game's thread uses it. */
 extern _ssize_t __real___librt_read_r(struct _reent *reent, int fd, void *buffer, size_t size);
 _ssize_t __wrap___librt_read_r(struct _reent *reent, int fd, void *buffer, size_t size) {
     uint64_t t = sysGetSystemTime();
     _ssize_t got = __real___librt_read_r(reent, fd, buffer, size);
-    Port_DiagRead(got > 0 ? (uint64_t)got : 0, sysGetSystemTime() - t);
+    Port_DiagRead(got > 0 ? (uint64_t)got : 0, t, 1);
     return got;
+}
+
+extern int __real___librt_open_r(struct _reent *reent, const char *path, int flags, int mode);
+int __wrap___librt_open_r(struct _reent *reent, const char *path, int flags, int mode) {
+    uint64_t t = sysGetSystemTime();
+    size_t n = strlen(path);
+    int fd = __real___librt_open_r(reent, path, flags, mode);
+    snprintf(sOpened, sizeof(sOpened), "%s", n < sizeof(sOpened) ? path : path + n + 1 - sizeof(sOpened));
+    Port_DiagRead(0, t, 1);
+    return fd;
 }

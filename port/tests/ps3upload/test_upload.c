@@ -34,8 +34,12 @@ static void upload(void) {
     if (rnd(4) == 0) { /* a palette of 16 colours */
         psm = 0; bits = 32; tw = 8; th = 2; y = rnd(4) * 2;
     }
-    bytes = (tw * th * bits / 8 + 15) & ~15u;
     at = rnd(64) * 0x400;
+    if (rnd(4) == 0) { /* whole pages, of a few pictures that come again and again */
+        psm = 0; bits = 32; bp = 0x1000 + rnd(8) * 32; bw = 2; tw = 64u << rnd(2); th = 32u << rnd(2); at = rnd(4) * 0x400;
+        x = rnd(2) * (128 - tw); y = rnd(2) * 32;
+    }
+    bytes = (tw * th * bits / 8 + 15) & ~15u;
     reg_write(0x50, (uint64_t)(bp | (uint64_t)bw << 16 | (uint64_t)psm << 24) << 32);
     reg_write(0x51, (uint64_t)(x | y << 16) << 32);
     reg_write(0x52, tw | (uint64_t)th << 32);
