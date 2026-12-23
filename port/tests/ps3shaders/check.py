@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The scene's RSX programs against what the PC's shaders compute.
 
-Runs the code cgcomp made (port/ps3/shaders/*.vpo, gs.fpo: the RSX's own instructions, decoded here, every result
+Runs the code cgcomp made (port/ps3/shaders/*.vpo, *.fpo of the scene: the RSX's own instructions, decoded here, every result
 rounded to 32 bits) on random vertices and colours, and compares it with the formulas of port/src/gs/shaders written
 out below. What the chip does around the programs (its reciprocal, the interpolation, the depth buffer) is not here.
 
@@ -57,7 +57,10 @@ def run_vp(prog, attrs, consts):
     return out[0], out[7], out[8], out[9]  # position, TEXCOORD0..2
 
 
-def run_fp(prog, tex, inputs):
+FP = {1: lambda a, b, c: a, 2: lambda a, b, c: a * b, 3: lambda a, b, c: a + b, 4: lambda a, b, c: a * b + c, 10: lambda a, b, c: float(a < b)}
+
+
+def run_fp(prog, tex, inputs):  # tex: the texture unit and where in it
     tmp = [[0.0] * 4 for _ in range(48)]
     for words in prog[0]:
         op, s0, s1, s2 = ((x << 16 | x >> 16) & 0xFFFFFFFF for x in words)
@@ -68,13 +71,18 @@ def run_fp(prog, tex, inputs):
             v = attr if s & 3 else tmp[s >> 2 & 63]
             return [(-1 if s >> 17 & 1 else 1) * v[s >> (9 + 2 * k) & 3] for k in range(4)]
         code = op >> 24 & 63
-        assert code in (1, 2, 4, 0x18) and not s1 >> 28 & 7
+        assert code in FP or code in (6, 0x17, 0x18) and not s1 >> 28 & 7
         assert not s2 >> 31, "an input without its perspective correction"
-        if code == 0x18:
-            res = tex(src(s0))
+        if code in (0x17, 0x18):
+            at = src(s0)
+            res = tex(op >> 17 & 15, *[x / (at[3] if code == 0x18 else 1.0) for x in at[:2]])
+        elif code == 6:
+            res = [f32(dot(src(s0), src(s1)))] * 4
         else:
-            res = [f32({1: a, 2: a * b, 4: a * b + c}[code]) for a, b, c in
+            res = [f32(FP[code](a, b, c)) for a, b, c in
                    zip(src(s0), src(s1) if code > 1 else [0] * 4, src(s2) if code == 4 else [0] * 4)]
+        if op >> 31:
+            res = [min(max(x, 0.0), 1.0) for x in res]
         d = tmp[op >> 1 & 63]
         d[:] = [res[k] if op >> (9 + k) & 1 else d[k] for k in range(4)]
     return [min(max(x, 0.0), 1.0) for x in tmp[0]]
@@ -213,11 +221,29 @@ def check_fp():
         rgb = [x * a for x in rgb]
     stq = [R.random(), R.random(), R.uniform(.1, 4), float(premul)]
 
-    def tex(at):
-        near("coordinates", [at[0] / at[3], at[1] / at[3]], [stq[0] / stq[2], stq[1] / stq[2]], 1e-12)
+    def tex(unit, x, y):
+        near("coordinates", [x, y], [stq[0] / stq[2], stq[1] / stq[2]], 1e-12)
         return t
     col = [1.0] * 3 + [v[3] / 128] if mode == 1 else [x / 128 for x in v]
     near("gs.fp (of 255)", [x * 255 for x in run_fp(load("gs.fpo"), tex, [stq, col, func])], [min(max(x, 0), 1) * 255 for x in rgb + [a]], 1e-3)
+
+
+def check_table():
+    """dclut.frag and outline.frag over a picture of 8 x 8 random bytes (the surfaces are of 512); the table's red is the
+    object's number * 8, as ObjOutline_BuildClut makes it"""
+    ids = [[R.choice([0, 1, 2, 9, 31, 128, 255]) for _ in range(8)] for _ in range(8)]
+    red = [(i * 128 + 127) // 255 << 3 & 255 or 128 for i in range(255)] + [0]
+    x, y = R.randrange(1, 7), R.randrange(1, 7)
+
+    def tex(unit, u, v):
+        if unit == 1:
+            return [red[int(u * 256)] / 255, 0.0, 0.0, 1.0]
+        return [0.0, 0.0, 0.0, ids[int(v * 512)][int(u * 512)] / 255]
+    stq, func = [(x + .5) / 512, (y + .5) / 512, 1.0, 0.0], [0.0, 255 / 256, .5 / 256, 1 / 512]
+    near("table.fp", run_fp(load("table.fpo"), tex, [stq, [0.0] * 4, func])[:1], [red[ids[y][x]] / 255], 1e-6)
+    edge = any(red[ids[y][x]] > red[ids[y + b][x + a]] for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+    near("edge.fp (of 255)", [c * 255 for c in run_fp(load("edge.fpo"), tex, [stq, [100 / 128] * 4, [128 / 255] + func[1:]])],
+         [100.0 * edge] * 4, 1e-3)
 
 
 for _ in range(400):
@@ -228,6 +254,7 @@ for _ in range(400):
     check_gs()
     check_fp()
     check_fp()
+    check_table()
 for what, err in worst.items():
     print(f"{what}: off by {err:.3g} at most")
 print("OK")
