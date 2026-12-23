@@ -120,6 +120,45 @@ static uint64_t hash(uint64_t h, const uint64_t *p, uint32_t size) {
     }
     return h;
 }
+/* fps60=1: every picture has one between it and the last. Its commands are the picture's own but for the constants of the
+   vertex programs below 24 and the place of the display's buffer; what else differs is a mistake. */
+static uint32_t *sSpare, sRing; /* the copy; the pictures' commands one after the other: the last ones are read again */
+uint32_t *Port_Ps3VideoSpare(uint32_t *offset) {
+    if (sSpare == NULL && Port_Setting("fps60", 0)) {
+        sSpare = rsxMemalign(128, 1 << 20);
+        sGcm.begin = sGcm.current = sRing = (uint32_t)(uintptr_t)rsxMemalign(128, 8 << 20);
+        sGcm.end = sRing + (8 << 20);
+        *offset = (uint32_t)(uintptr_t)sSpare;
+    }
+    return sSpare;
+}
+static int sBetween;
+int Port_Ps3VideoBetween(uint32_t *offset) {
+    sBetween = offset != NULL;
+    if (sBetween) {
+        *offset = 0x123456;
+    }
+    return sBetween;
+}
+static void check_between(unsigned picture) {
+    const uint32_t *a = (const uint32_t *)(uintptr_t)sGcm.begin, *end = (const uint32_t *)(uintptr_t)sGcm.current, *b = sSpare;
+    uint32_t changed = 0, places = 0, wrong = 0, i;
+
+    while (a < end && (*b != 0x20000 || *a == *b)) { /* the return */
+        uint32_t n = *a >> 18 & 0x7FF, method = *a & 0xFFFF;
+
+        wrong += *a++ != *b++;
+        for (i = 0; i < n; i++, a++, b++) {
+            if (*a != *b) {
+                if (method == 0x1EFC && i != 0 && a[-(int)i] < 24) { changed++; }
+                else if (method == 0x208 && i == 2 && *b == 0x123456) { places++; }
+                else { wrong++; }
+            }
+        }
+    }
+    fprintf(stderr, "between %u: %u words, %u constants changed, %u buffers, %u wrong, %016llx\n", picture, (unsigned)(b - sSpare), changed, places, wrong,
+            (unsigned long long)hash(0, (uint64_t *)sSpare, (uint32_t)(b - sSpare) * 4));
+}
 /* test_pictures=N: each picture's commands to the log as a number, and every N pictures all of the RSX's memory */
 void Port_Ps3VideoEndRsx(void) {
     static int every = -1;
@@ -138,6 +177,13 @@ void Port_Ps3VideoEndRsx(void) {
             }
             fprintf(stderr, "picture %u: memory %016llx\n", pictures, (unsigned long long)h);
         }
+        if (sBetween) {
+            check_between(pictures);
+        }
+    }
+    if (sSpare != NULL) {
+        sGcm.begin = sGcm.end - sGcm.current > 4 << 20 ? sGcm.current : sRing;
+        sBetween = 0;
     }
     sGcm.current = sGcm.begin;
 }

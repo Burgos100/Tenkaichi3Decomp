@@ -24,13 +24,14 @@
 #include <sysutil/video.h>
 #include "ps3_config.h"
 #include "ps3draw.h"
+#include "ps3video.h"
 
 /* The RSX sees main memory through the LV2 page tables, and it needs the buffer's pages mapped by
    sys_mmapper with 1 MB pages and ANY access rights. That is what PSL1GHT's own newlib heap uses, but
    this port replaced newlib's sbrk with a BSS arena (ps3memory.c), so the buffers that the RSX reads
    are mapped here directly instead of sitting in the ELF's .bss (64 KB pages, PPU access only). */
 #define RSX_IO_SIZE (8u * 1024u * 1024u)
-#define RSX_CMD_SIZE (7u * 1024u * 1024u) /* nothing else is kept in the IO buffer */
+#define RSX_CMD_SIZE (RSX_IO_SIZE - VIDEO_SPARE_SIZE) /* the rest: Port_Ps3VideoSpare */
 
 static gcmContextData *sContext;
 static void *sIoBuffer;
@@ -1051,11 +1052,22 @@ int Port_Ps3VideoBeginRsx(uint32_t *offset, uint32_t *pitch, uint32_t *width, ui
     return 0;
 }
 
+/* fps60: VIDEO_SPARE_SIZE bytes that the RSX reaches, for commands it is called to. NULL: there is no fps60. */
+uint32_t *Port_Ps3VideoSpare(uint32_t *offset) {
+    uint32_t *at = (uint32_t *)((uint8_t *)sIoBuffer + RSX_CMD_SIZE);
+
+    return sFps60 && gcmAddressToOffset(at, offset) == 0 ? at : NULL;
+}
+
 /* fps60: a buffer for the picture between the last step and this one, which is shown before the one that
-   Port_Ps3VideoBeginRsx gave; once it is given it has to be drawn. 0: there is none this time. */
+   Port_Ps3VideoBeginRsx gave; it has to be drawn, or given back (NULL). 0: there is none this time. */
 int Port_Ps3VideoBetween(uint32_t *offset) {
     uint32_t left;
 
+    if (offset == NULL) {
+        sBetween = -1;
+        return 0;
+    }
     if (!sFps60 || !sSteady || sSentAt < sAloneTo) {
         return 0;
     }

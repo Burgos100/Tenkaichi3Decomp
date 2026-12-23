@@ -17,7 +17,7 @@ STUB_OBJ = HAL / "stubs.o"
 MAP = HAL / "bt3.map"
 LIBS = ["-Wl,--start-group", "-llv2", "-lio", "-lsysutil", "-lrt", "-lsysfs", "-lsysmodule", "-lrsx", "-lgcm_sys", "-laudio", "-lm", "-lpthread", "-Wl,--end-group"]
 
-HARD_FLOAT = {"plat_libm.o", "ps3audio.o", "ps3mix.o", "snd_se.o", "snd_adx.o", "gs_rsx2d.o", "gs_rsx3d.o", "p_port_src_gs_gs_core.o", "p_port_src_gs_gs_vu1.o"}  # built for the FPU (halbuild.sh, ps3port.py)
+HARD_FLOAT = {"plat_libm.o", "ps3audio.o", "ps3mix.o", "snd_se.o", "snd_adx.o", "gs_rsx2d.o", "gs_rsx3d.o", "gs_interp3d.o", "p_port_src_gs_gs_core.o", "p_port_src_gs_gs_vu1.o"}  # built for the FPU (halbuild.sh, ps3port.py)
 SOFT_LIBRARY = {"plat_libm.o", "ps3softint.o", "p_port_src_softfloat_ps2.o"}  # the maths soft-float code calls
 
 # Functions of the sound and film library (CRI) and the start-up code of the disc's program, which this one does not
@@ -26,7 +26,7 @@ LIBRARY_TABLES = re.compile(r"(dvCi|mfCi|htCi)\w+|func_(00100000|002[789AB][0-9A
 
 
 def objects(include_stubs=False):
-    keep = {"ps3time.o", "ps3pad.o", "main_ps3.o", "plat_stub.o", "plat_libm.o", "ps3softint.o", "ps3video.o", "ps3memory.o", "ps3sync.o", "ps3draw.o", "ps3bench.o", "bench_spu.o", "ps3memcpy.o", "ps3compat.o", "ps3paths.o", "ps3diag.o", "ps3absent.o", "ps3audio.o", "ps3mix.o", "snd_se.o", "snd_adx.o", "gs_rsx2d.o", "gs_rsx3d.o",
+    keep = {"ps3time.o", "ps3pad.o", "main_ps3.o", "plat_stub.o", "plat_libm.o", "ps3softint.o", "ps3video.o", "ps3memory.o", "ps3sync.o", "ps3draw.o", "ps3bench.o", "bench_spu.o", "ps3memcpy.o", "ps3compat.o", "ps3paths.o", "ps3diag.o", "ps3absent.o", "ps3audio.o", "ps3mix.o", "snd_se.o", "snd_adx.o", "gs_rsx2d.o", "gs_rsx3d.o", "gs_interp3d.o",
             "le.o", "le_snd.o", "le_chara.o", "le_stage.o", "le_battle.o"}
     hal = [obj for obj in sorted(HAL.glob("*.o")) if obj.name in keep]
     extra = [STUB_OBJ] if include_stubs and STUB_OBJ.exists() else []
