@@ -32,7 +32,7 @@
 
 extern int Port_Setting(const char *name, int def); /* plat_settings.c */
 extern int gRsx3dHeight;
-extern uint32_t gRsx3dSize[2]; /* gs_rsx3d.c */
+extern uint32_t gRsx3dSize[2], gRsx3dSteps[3]; /* gs_rsx3d.c */
 extern unsigned Port_HeapUsedKb(void);              /* ps3memory.c */
 extern void Port_AudioStats(unsigned *late, unsigned *worstUs); /* ps3audio.c */
 extern unsigned gPortVBlanks;     /* plat_stub.c */
@@ -61,7 +61,7 @@ static int sMenu, sBattle = -1, sSplit;
 
 /* The lists' parts (ps3parts.h), of the drawn ones and of the skipped ones, and how many there were. */
 uint64_t gListPart[PARTS], gListPartAt;
-uint32_t gListCount[COUNTS];
+uint32_t gListCount[COUNTS], gRsxSecDraws[SECS];
 int gListPartNow = PART_NONE;
 static volatile uint64_t sPart[2][PARTS], sLists[2];
 
@@ -171,10 +171,11 @@ static void put_counts(void) {
 /* Where the RSX's time for a picture went, and the pixels that passed the depth test, since the last call. */
 static void put_sections(void) {
     static const char *const kName[SECS] = {"escenario", "luchadores", "sombras y paginas", "copias", "niebla", "contorno", "efectos y 2D", "ampliacion", "HUD", "sin ordenes"};
-    static uint64_t ns[SECS], pixels[SECS];
-    static uint32_t before;
+    static uint64_t ns[SECS], pixels[SECS], steps;
+    static uint32_t before, draws[SECS];
+    uint32_t drawn = (uint32_t)(sLists[0] - steps), d;
     uint32_t now = gRsxSecPictures, n = now - before, i, at = 0;
-    char text[600];
+    char text[760];
 
     if (n == 0) {
         return;
@@ -185,9 +186,12 @@ static void put_sections(void) {
 
         ns[i] = t;
         pixels[i] = p;
-        at += at < sizeof(text) ? (uint32_t)snprintf(text + at, sizeof(text) - at, "%s %s %u us %u Kpx", i == 0 ? "" : " +", kName[i], us, kp) : 0;
+        d = (gRsxSecDraws[i] - draws[i]) / (drawn != 0 ? drawn : 1);
+        draws[i] = gRsxSecDraws[i];
+        at += at < sizeof(text) ? (uint32_t)snprintf(text + at, sizeof(text) - at, "%s %s %u us %u Kpx %u dib", i == 0 ? "" : " +", kName[i], us, kp, d) : 0;
     }
     before = now;
+    steps = sLists[0];
     put("  chip por imagen (%u medidas):%s", n, text);
 }
 
@@ -216,6 +220,7 @@ static void note(char *text, size_t size) {
 
 static void stretch(const char *scene, const char *with, unsigned seconds, unsigned bestSecond) {
     static uint64_t frames, list, held, slept, rest, reads, bytes, us, waited, rsx;
+    static uint32_t sizes[3];
     static unsigned skipped, lateBefore, slowBefore, picturesBefore;
     uint64_t n = sFrames - frames, d = n != 0 ? n * 100000u : ~0ull;
     uint64_t waitNs, rsxNs;
@@ -244,7 +249,9 @@ static void stretch(const char *scene, const char *with, unsigned seconds, unsig
     put("  dibujo por paso: dibujados %s; saltados %s", drawn, skippedOnes);
     put_counts();
     put_sections();
-    put("  opciones del chip: %s; rechazadas por el sistema: %s", with, options(gRsxRefused, no, sizeof(no)));
+    put("  opciones del chip: %s; rechazadas por el sistema: %s; imagenes a 448, 576 y 720 lineas: %u, %u y %u", with, options(gRsxRefused, no, sizeof(no)),
+        gRsx3dSteps[0] - sizes[0], gRsx3dSteps[1] - sizes[1], gRsx3dSteps[2] - sizes[2]);
+    memcpy(sizes, gRsx3dSteps, sizeof(sizes));
     frames += n;
     list = sListNs;
     held = sHeldNs;
@@ -424,7 +431,7 @@ void Port_DiagBlank(void) {
 }
 
 void Port_DiagPanel(const char *setting, int on) {
-    put("panel: %s, %s", setting, on ? "si" : "no");
+    put("panel: %s, %d", setting, on);
     sScenes++;
 }
 

@@ -236,3 +236,5 @@ Prueba 5 (2026-12-23, solo la rotación): 30 estables, 0 saltadas en fase 3; el 
 (`render3d.md` 9), justo lo que pedía `fps60`. Se vieron desgarros y un recuadro sin el muro del escenario. Para la 6: `rsx_tile`
 fijo desde el arranque, sin zcull ni profundidad comprimida, y `smooth_edges`. Pedido por el usuario: un panel dentro del juego
 (L3+R3, `render3d.md` 9) para no cambiar `bt3_settings.txt` en cada prueba.
+Se añaden la escena a 576 líneas y el tamaño automático (448, 576 o 720 según lo que tarde el chip), y los dibujos por sección en el
+registro. En RPCS3 sube y baja solo, también con `fps60`; en la consola, sin medir.

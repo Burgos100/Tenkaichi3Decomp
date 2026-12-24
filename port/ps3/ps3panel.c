@@ -17,10 +17,11 @@ extern void Port_SettingSave(const char *name, int value);
 extern void Port_SettingsWrite(void);
 extern void Port_Ps3VideoTimes(uint64_t *waitNs, uint64_t *rsxNs, uint32_t *pictures);
 extern int gRsx3dHeight; /* gs_rsx3d.c */
+extern uint32_t gRsx3dSize[2];
 
 enum { ROW_FPS60, ROW_TALL, ROW_SMOOTH, ROW_GLOW, ROW_FAR, ROW_MOVE, ROW_HAZE, ROW_METER, ROWS };
 static const struct { const char *name; int fx; } kRow[ROWS] = {
-    {"60 FPS", 0}, {"ESCENA A 720P", 0}, {"SUAVIZAR BORDES", 0}, {"RESPLANDOR", 8}, {"DESENFOQUE LEJANO", 16},
+    {"60 FPS", 0}, {"LINEAS DE LA ESCENA", 0}, {"SUAVIZAR BORDES", 0}, {"RESPLANDOR", 8}, {"DESENFOQUE LEJANO", 16},
     {"DESENFOQUE AL MOVERSE", 32}, {"NEBLINA DEL ESCENARIO", 64}, {"MEDIDOR EN PANTALLA", 0}};
 
 int gPanelFps60, gPanelFxOff;
@@ -38,14 +39,14 @@ void Panel_Init(void) {
 }
 
 static int row_on(int row) {
-    return row == ROW_FPS60 ? gPanelFps60 : row == ROW_TALL ? gRsx3dHeight > 448 : row == ROW_SMOOTH ? (gRsxOptions & RSX_SMOOTH) != 0 :
+    return row == ROW_FPS60 ? gPanelFps60 : row == ROW_TALL ? gRsx3dHeight : row == ROW_SMOOTH ? (gRsxOptions & RSX_SMOOTH) != 0 :
            row == ROW_METER ? sMeter : !(gPanelFxOff & kRow[row].fx);
 }
 
 static void row_turn(int row) {
     switch (row) {
     case ROW_FPS60: Port_SettingSave("fps60", gPanelFps60 = !gPanelFps60); break;
-    case ROW_TALL: Port_SettingSave("scene_height", gRsx3dHeight = gRsx3dHeight > 448 ? 448 : 720); break;
+    case ROW_TALL: Port_SettingSave("scene_height", gRsx3dHeight = gRsx3dHeight == 0 ? 448 : gRsx3dHeight < 576 ? 576 : gRsx3dHeight < 720 ? 720 : 0); break;
     case ROW_SMOOTH: gRsxOptions ^= RSX_SMOOTH; Port_SettingSave("smooth_edges", row_on(row)); break;
     case ROW_METER: Port_SettingSave("meter", sMeter = !sMeter); break;
     default: Port_SettingSave("fx_off", gPanelFxOff ^= kRow[row].fx); break;
@@ -120,7 +121,7 @@ static const uint8_t kFont[59][5] = {
 #define DOT_X 1.2f   /* a dot of the letters in the 512 x 448 that the HUD is laid out in: three pixels of 720p each way */
 #define DOT_Y 1.8667f
 #define LINE (11.0f * DOT_Y)
-#define COLUMNS 28
+#define COLUMNS 29
 
 static void line(void (*rect)(float, float, float, float, unsigned), float x, float y, const char *text, unsigned rgba) {
     for (; *text != '\0'; text++, x += 6.0f * DOT_X) {
@@ -148,11 +149,13 @@ void Panel_Draw(void (*rect)(float x0, float y0, float x1, float y1, unsigned rg
     if (!sOpen && !sMeter) {
         return;
     }
-    rect(x - 8.0f, y - 8.0f, x + 6.0f * DOT_X * (sOpen ? COLUMNS : 20) + 8.0f, y + LINE * (float)(sOpen ? ROWS + 3 : 1) + 4.0f, 0x00001860u);
-    snprintf(text, sizeof(text), "%u FPS  CHIP %u.%u MS", sFps, sRsxTenths / 10, sRsxTenths % 10);
+    rect(x - 8.0f, y - 8.0f, x + 6.0f * DOT_X * COLUMNS + 8.0f, y + LINE * (float)(sOpen ? ROWS + 3 : 1) + 4.0f, 0x00001860u);
+    snprintf(text, sizeof(text), "%u FPS  CHIP %u.%u MS  %uP", sFps, sRsxTenths / 10, sRsxTenths % 10, (unsigned)gRsx3dSize[1]);
     line(rect, x, y, text, 0xFFE04080u);
     for (i = 0; sOpen && i < ROWS; i++) {
-        snprintf(text, sizeof(text), "%c %-22s %s", i == sRow ? '>' : ' ', kRow[i].name, row_on(i) ? "SI" : "NO");
+        char height[8];
+        snprintf(height, sizeof(height), gRsx3dHeight == 0 ? "AUTO" : "%d", gRsx3dHeight);
+        snprintf(text, sizeof(text), "%c %-22s %s", i == sRow ? '>' : ' ', kRow[i].name, i == ROW_TALL ? height : row_on(i) ? "SI" : "NO");
         line(rect, x, y + LINE * ((float)i + 1.5f), text, i == sRow ? 0xFFFFFF80u : 0xA0B0C080u);
     }
     if (sOpen) {

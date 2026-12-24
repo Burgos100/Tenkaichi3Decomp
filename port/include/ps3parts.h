@@ -20,6 +20,7 @@ extern void Port_DiagList(int skipped); /* the list has ended: its parts go into
    is given at once, and the rest, which the PPU may not have written yet. */
 enum { SEC_STAGE, SEC_FIGHTERS, SEC_PAGES, SEC_COPIES, SEC_FOG, SEC_EDGE, SEC_EFFECTS, SEC_SCALE, SEC_HUD, SEC_IDLE, SECS };
 extern volatile uint64_t gRsxSecNs[SECS], gRsxSecPixels[SECS]; /* ps3video.c, of */
+extern uint32_t gRsxSecDraws[SECS];                            /* ps3diag.c: in all of them */
 extern volatile uint32_t gRsxSecPictures;                      /* so many pictures */
 
 /* What makes the RSX faster (gs_rsx3d.c options), and with test_rsx_ab=2 three that only say what holds it back. */

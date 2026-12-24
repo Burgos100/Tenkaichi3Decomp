@@ -17,9 +17,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <rsx/rsx.h>
+#include <sys/systime.h>
 #include "gs/gs_internal.h"
 #include "gs/gs_2d.h"
 #include "gs_interp3d.h"
+#include "ps3auto.h"
 #include "ps3panel.h"
 #include "ps3video.h"
 #include "ps3parts.h"
@@ -33,6 +35,9 @@
 #define BIG_W 1280            /* the most that scene_height makes of it */
 #define BIG_H 720
 #define BIG_SIZE (BIG_W * 768 * 4) /* its memory: whole tiles, and whole squares of 64 pixels */
+#define MID_W 1024            /* and between the two */
+#define MID_H 576
+#define MID_SIZE (MID_W * MID_H * 4)
 #define SCRATCH (512 * 512)   /* texels of the largest texture that is put in the RSX's order */
 #define VU_VERTS 131072       /* vertices of the vertex programs, and of the GS, in one frame */
 #define GS_VERTS 32768
@@ -91,8 +96,9 @@ int gsScale = 1; /* gs_core.c: the picture is as large as the PS2's */
 static int sReady, sOn, sPass, sFresh; /* set up; this frame is ours; the picture is bound; it has to be cleared */
 static uint32_t *sPic, *sDepth;
 static uint32_t sDepthOff, sWhiteOff, sTableOff;
-static uint32_t sSizeOff[2][4]; /* the picture, its two copies and its depth: at the GS's size, and large (0: there is none) */
-int gRsx3dHeight;               /* scene_height, in lines; ps3diag.c changes it with test_scene_ab */
+static uint32_t sSizeOff[3][4]; /* the picture, its two copies and its depth: at the GS's size, MID and BIG (0: there is none) */
+uint32_t gRsx3dSteps[3];        /* drawn at each (ps3diag.c) */
+int gRsx3dHeight;               /* scene_height, in lines (0: Auto_Step's); ps3panel.c changes it, and ps3diag.c with test_scene_ab */
 uint32_t gRsx3dSize[2] = {PIC_W, PIC_H}; /* what came of it: the picture's width and height */
 int gRsxOptions, gRsxRefused;
 static int sOptions;            /* RSX_* in force */
@@ -161,6 +167,7 @@ extern int gGsMainFbp;  /* gs_sony.c: the frame buffer the game shows */
 int gRsx3dPair; /* 1: the software draws the coming list; 2: the same list again, on the RSX */
 extern int Port_Setting(const char *name, int def);
 extern int Port_PageAspectMilli(void); /* plat_stub.c: the shape of the page shown now */
+extern void Port_Ps3VideoTimes(uint64_t *waitNs, uint64_t *rsxNs, uint32_t *pictures); /* ps3video.c */
 extern int Port_FxOff(int bit);         /* ps3panel.c */
 
 static void run_flush(void) {
@@ -239,11 +246,21 @@ static void set_prog(int prog) {
     sProg = prog;
 }
 
+static void section_end(void) {
+    static uint32_t before;
+    if (sSection >= 0) {
+        gRsxSecDraws[sSection] += gListCount[COUNT_DRAWS] - before;
+    }
+    before = gListCount[COUNT_DRAWS];
+    sSection = -1;
+}
+
 /* What the commands from here on are for (the console test's log). */
 static void section(int id) {
     if (id != sSection) {
-        sSection = id;
         run_flush();
+        section_end();
+        sSection = id;
         Port_Ps3VideoSection(id);
     }
 }
@@ -1413,9 +1430,21 @@ void GsGpu_DrawVu6(int ctx, const float *vertices, uint32_t count, const float *
     ListPart(part);
 }
 
+static const uint8_t kSmoothWeight[4] = {43, 70, 15, 64}; /* of 128: smooth.fp's in_col */
+
+static void smooth_state(State *s) {
+    s->fp = FP_SMOOTH;
+    s->tex = sSurf[AT_PIC].off;
+    s->texdim = (uint32_t)sSurf[AT_PIC].tw << 16 | sSurf[AT_PIC].th;
+    s->texmode |= 1;
+    s->func[0] = 1.0f / sSurf[AT_PIC].tw;
+    s->func[1] = 1.0f / sSurf[AT_PIC].th;
+    s->func[2] = 1.0f / 16.0f;
+    s->func[3] = 4.0f;
+}
+
 /* smooth_edges: the finished picture with its edges smoothed, pixel for pixel, in the copy that the outline needs no more. */
 static int picture_smooth(void) {
-    static const uint8_t weight[4] = {43, 70, 15, 64}; /* of 128: smooth.fp's in_col */
     State s = plain_state(sSurf[AT_IDS].tw, lines(AT_IDS));
     float move = large(AT_IDS) ? 0.0f : 7.0f / 16.0f, x = move / PIC_W, y = move / sSurf[AT_PIC].rows; /* pass_begin's, taken back */
 
@@ -1424,18 +1453,11 @@ static int picture_smooth(void) {
         return 0;
     }
     s.at = AT_IDS;
-    s.fp = FP_SMOOTH;
-    s.tex = sSurf[AT_PIC].off;
-    s.texdim = (uint32_t)sSurf[AT_PIC].tw << 16 | sSurf[AT_PIC].th;
-    s.texmode |= 1;
-    s.func[0] = 1.0f / sSurf[AT_PIC].tw;
-    s.func[1] = 1.0f / sSurf[AT_PIC].th;
-    s.func[2] = 1.0f / 16.0f;
-    s.func[3] = 4.0f;
+    smooth_state(&s);
     section(SEC_SCALE);
     surface(AT_IDS);
     gs_state(&s, PIC_W, PIC_H);
-    gs_rect(0.0f, 0.0f, PIC_W, PIC_H, 0.0f, weight, x, y, 1.0f + x, (float)PIC_H / sSurf[AT_PIC].rows + y);
+    gs_rect(0.0f, 0.0f, PIC_W, PIC_H, 0.0f, kSmoothWeight, x, y, 1.0f + x, (float)PIC_H / sSurf[AT_PIC].rows + y);
     return 1;
 }
 
@@ -1444,10 +1466,16 @@ static int out_begin(void) {
     static const uint8_t one[4] = {0x80, 0x80, 0x80, 0x80};
     uint32_t pitch, from;
     State s;
-    int none;
+    int none, whole = 0;
 
     surface(AT_PIC);
-    from = (sOptions & RSX_SMOOTH) && picture_smooth() ? AT_IDS : AT_PIC;
+    from = AT_PIC;
+    if (sOptions & RSX_SMOOTH) { /* (a picture of the display's size, as it goes there: a pass less) */
+        uint32_t r[4];
+        Port_Ps3VideoPictureRect(&r[0], &r[1], &r[2], &r[3]);
+        whole = sSurf[AT_PIC].tw == r[2] && lines(AT_PIC) == r[3];
+        from = !whole && picture_smooth() ? AT_IDS : AT_PIC;
+    }
     run_flush();
     if ((uint32_t)(sCtx->current - sCmdStart) > sStatCmd) {
         sStatCmd = (uint32_t)(sCtx->current - sCmdStart);
@@ -1477,35 +1505,70 @@ static int out_begin(void) {
     s.tex = sSurf[from].off;
     s.texdim = (uint32_t)sSurf[AT_PIC].tw << 16 | sSurf[AT_PIC].th;
     s.texmode |= 1;
+    if (whole) {
+        smooth_state(&s);
+    }
     gs_state(&s, PIC_W, PIC_H);
-    gs_rect(0.0f, 0.0f, PIC_W, PIC_H, 0.0f, one, 0.0f, 0.0f, 1.0f, (float)PIC_H / sSurf[AT_PIC].rows);
+    gs_rect(0.0f, 0.0f, PIC_W, PIC_H, 0.0f, whole ? kSmoothWeight : one, 0.0f, 0.0f, 1.0f, (float)PIC_H / sSurf[AT_PIC].rows);
     return 1;
 }
 
-/* The picture's size from the next frame on: the GS's, or as many lines as scene_height says, up to the display's and to
-   BIG_W x BIG_H, in the shape it is shown in. What was in it is lost, so not while a cut fades. */
-static void scene_size(void) {
-    uint32_t r[4], big = gRsx3dHeight > PIC_H && sSizeOff[1][0] != 0, tw = PIC_W, th = PIC_ROWS, i;
+/* What the picture has at one of its three sizes: the GS's, or as many lines as MID_H or BIG_H, up to the display's, in the
+   shape it is shown in. */
+static void size_of(int size, uint32_t *tw, uint32_t *th) {
+    uint32_t r[4];
 
-    if (big) {
+    *tw = PIC_W;
+    *th = PIC_ROWS;
+    if (size > 0) {
+        uint32_t w = size > 1 ? BIG_W : MID_W, h = size > 1 ? BIG_H : MID_H;
+
         Port_Ps3VideoPictureRect(&r[0], &r[1], &r[2], &r[3]);
-        th = (uint32_t)gRsx3dHeight < BIG_H ? (uint32_t)gRsx3dHeight : BIG_H;
-        th = r[3] < th ? r[3] : th;
-        tw = r[2] * th / r[3];
-        tw = (tw < BIG_W ? tw : BIG_W) & ~15u; /* a pitch the RSX takes */
+        *th = r[3] < h ? r[3] : h;
+        *tw = r[2] * *th / r[3];
+        *tw = (*tw < w ? *tw : w) & ~15u; /* a pitch the RSX takes */
     }
-    if (sFade || (tw == sSurf[AT_PIC].tw && th == sSurf[AT_PIC].th)) {
+}
+
+/* The picture's size from the next frame on. What was in it is lost, so not while a cut fades. */
+static void scene_size(int between) {
+    static AutoSize own;
+    static uint64_t rsxWas;
+    static uint32_t stepsWas;
+    static int now, part; /* test_chip_part=N: as if the RSX took one part in N; RPCS3's is too slow to see the sizes change */
+    uint64_t waitNs, rsxNs;
+    uint32_t tw, th, steps, i;
+    int size = gRsx3dHeight <= PIC_H ? 0 : gRsx3dHeight <= MID_H ? 1 : 2;
+
+    Port_Ps3VideoTimes(&waitNs, &rsxNs, &steps);
+    if (gRsx3dHeight == 0 && steps != stepsWas) {
+        uint32_t us = (uint32_t)((rsxNs - rsxWas) / 1000u / (steps - stepsWas));
+        if (sCopy != NULL) { /* as if it had the picture between; and two that wait for the display want a quarter to spare */
+            us = (between ? us : us * 2) * 5 / 4;
+        }
+        part = part != 0 ? part : Port_Setting("test_chip_part", 1);
+        size = Auto_Step(&own, sysGetSystemTime(), us / (uint32_t)part);
+    } else if (gRsx3dHeight == 0) {
+        size = own.size;
+    }
+    rsxWas = rsxNs;
+    stepsWas = steps;
+    gRsx3dSteps[now]++;
+    size = sSizeOff[size][0] != 0 ? size : 0;
+    size_of(size, &tw, &th);
+    if (sFade || (size == now && tw == sSurf[AT_PIC].tw && th == sSurf[AT_PIC].th)) {
         return;
     }
+    now = size;
     for (i = 0; i < 3; i++) {
         uint32_t at = i == 0 ? AT_PIC : i == 1 ? AT_IDS : AT_SNAP;
-        sSurf[at].rows = big ? PIC_H : PIC_ROWS;
+        sSurf[at].rows = size > 0 ? PIC_H : PIC_ROWS;
         sSurf[at].tw = (uint16_t)tw;
         sSurf[at].th = (uint16_t)th;
-        sSurf[at].off = sSizeOff[big][i];
+        sSurf[at].off = sSizeOff[size][i];
         sSurf[at].ok = at == AT_PIC;
     }
-    sDepthOff = sSizeOff[big][3];
+    sDepthOff = sSizeOff[size][3];
     gRsx3dSize[0] = tw;
     gRsx3dSize[1] = lines(AT_PIC);
     sFresh = 1;
@@ -1515,8 +1578,12 @@ static void scene_size(void) {
    scene's, where the RSX takes its pitch; the work pages are small and left as they are. */
 static void options(void) {
     int want = gRsxOptions, change = want ^ sOptions, on = want & RSX_TILE;
-    int large = sSurf[AT_PIC].tw == BIG_W, r;
-    uint32_t wide = sOut[0] << 16 | sSurf[AT_PIC].tw; /* (the display's is 0 until the first picture is shown) */
+    int r;
+    uint32_t mid, big, th, wide;
+
+    size_of(1, &mid, &th);
+    size_of(2, &big, &th);
+    wide = sOut[0] << 16 | big; /* (the display's is 0 until the first picture is shown) */
 
     if (sFade || (change == 0 && (!on || sTiled == wide))) {
         return;
@@ -1527,8 +1594,10 @@ static void options(void) {
         r |= Port_Ps3VideoTile(VIDEO_TILE_SCREENS, sOutDepthOff, sOut[0] * 4 * sOut[1], on ? sOut[0] * 4 : 0, 2);
         r |= Port_Ps3VideoTile(VIDEO_TILE_SCREENS + 1, sSizeOff[0][0], 3 * PIC_PITCH * PIC_ROWS, on ? PIC_PITCH : 0, 0);
         r |= Port_Ps3VideoTile(VIDEO_TILE_SCREENS + 2, sSizeOff[0][3], PIC_PITCH * PIC_ROWS, on ? PIC_PITCH : 0, 2);
-        r |= Port_Ps3VideoTile(VIDEO_TILE_SCREENS + 3, sSizeOff[1][0], 3 * BIG_SIZE, on && large ? BIG_W * 4 : 0, 0);
-        r |= Port_Ps3VideoTile(VIDEO_TILE_SCREENS + 4, sSizeOff[1][3], BIG_SIZE, on && large ? BIG_W * 4 : 0, 2);
+        r |= Port_Ps3VideoTile(VIDEO_TILE_SCREENS + 3, sSizeOff[1][0], 3 * MID_SIZE, on && mid == MID_W && sSizeOff[1][0] != 0 ? MID_W * 4 : 0, 0);
+        r |= Port_Ps3VideoTile(VIDEO_TILE_SCREENS + 4, sSizeOff[1][3], MID_SIZE, on && mid == MID_W && sSizeOff[1][0] != 0 ? MID_W * 4 : 0, 2);
+        r |= Port_Ps3VideoTile(VIDEO_TILE_SCREENS + 5, sSizeOff[2][0], 3 * BIG_SIZE, on && big == BIG_W && sSizeOff[2][0] != 0 ? BIG_W * 4 : 0, 0);
+        r |= Port_Ps3VideoTile(VIDEO_TILE_SCREENS + 6, sSizeOff[2][3], BIG_SIZE, on && big == BIG_W && sSizeOff[2][0] != 0 ? BIG_W * 4 : 0, 2);
         gRsxRefused = r != 0 ? RSX_TILE : 0;
         sFresh = 1; /* what was in them is lost */
         sSurf[AT_OUT].ok = sSurf[AT_IDS].ok = sSurf[AT_SNAP].ok = 0;
@@ -1639,7 +1708,7 @@ static void frame_end(unsigned frame) {
     Panel_Picture(1 + (mid != 0));
     sSurf[AT_OUT].ok = sHud;
     sHud = 0;
-    sSection = -1;
+    section_end();
     gGs2dPresented = 1;
     sPass = 0;
     gListCount[COUNT_VERTS] += sVuUsed + sGsUsed;
@@ -1664,7 +1733,7 @@ static void frame_end(unsigned frame) {
     sHalf ^= 1;
     sFrames++;
     sStateGen++;
-    scene_size();
+    scene_size(mid != 0);
     options();
     fps60();
     sFade = sKeyed = 0;
@@ -1745,7 +1814,12 @@ int GsGpu_Init(void) {
     if ((big = rsxMemalign(VIDEO_TILE_ALIGN, 4 * BIG_SIZE)) != NULL &&
         rsxAddressToOffset(big, &off) == 0) {
         for (i = 0; i < 4; i++) {
-            sSizeOff[1][i] = off + i * BIG_SIZE;
+            sSizeOff[2][i] = off + i * BIG_SIZE;
+        }
+    }
+    if ((big = rsxMemalign(VIDEO_TILE_ALIGN, 4 * MID_SIZE)) != NULL && rsxAddressToOffset(big, &off) == 0) {
+        for (i = 0; i < 4; i++) {
+            sSizeOff[1][i] = off + i * MID_SIZE;
         }
     }
     white[0] = 0x80808080u; /* 1.0 as in GS memory: a colour alone is written as it is */
@@ -1753,7 +1827,7 @@ int GsGpu_Init(void) {
         rsxVertexProgramGetUCode((const rsxVertexProgram *)kProg[i], &sProgCode[i], &size);
     }
     measure_depth();
-    scene_size();
+    scene_size(0);
     sInterp = malloc(Interp_MemorySize());
     sCopyRoom = sInterp != NULL ? Port_Ps3VideoSpare(&sCopyOff) : NULL;
     Panel_Init();

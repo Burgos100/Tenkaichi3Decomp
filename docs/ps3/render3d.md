@@ -142,13 +142,18 @@ de la otra forma, lo que explicaría los desgarros que se vieron.
 frena al chip. Si algo lee el alfa que no se escribió, 300 imágenes se dibujan con todo («alpha»).
 
 **Panel** (`ps3panel.c`): L3 y R3 a la vez lo abren sobre el juego. Cambia en marcha, entre dos imágenes, `fps60`, `scene_height`
-(448 o 720), `smooth_edges`, el resplandor, los desenfoques y la neblina (`fx_off`, los mismos bits que en PC) y un medidor (`meter`). Al
+(448, 576, 720 o automático, 0), `smooth_edges`, el resplandor, los desenfoques y la neblina (`fx_off`, los mismos bits que en PC) y un medidor (`meter`). Al
 cerrarse guarda en `bt3_settings.txt`. Cada cambio abre un tramo nuevo en el registro, que dice con qué se dibujó.
+
+**Tamaño automático** (`scene_height=0`, `ps3auto.h`): con el tiempo del chip de cada paso baja un escalón tras dos pasos de más de 30 ms
+y sube tras 1,5 s sin ninguno, si lo que tardaría a la escala siguiente (la proporción se aprende en cada cambio) cabe de media en 25; tras una
+subida en vano espera el doble. Con `fps60` cuentan las dos imágenes y un cuarto más. Cada tamaño tiene su memoria y sus mosaicos, así
+que cambiar no hace esperar al chip. A tamaño de pantalla, `smooth_edges` suaviza al copiar a la pantalla: una pasada menos.
 
 ## 10. Memoria de vídeo (256 MB)
 
 Pantalla 4 × 3,5 MB (720p; dos son de `fps60`) y su plantilla 8 MB (cabe 1080p), imagen y profundidad 2 MB, copias y páginas de trabajo 2,4 MB, vértices
-38 MB (24 de los modelos), texturas 64 MB, 2D 69 MB: unos 198 de los 249 que da el sistema. La escena a 720 pide otros 14, siempre reservados: el panel la enciende en marcha.
+38 MB (24 de los modelos), texturas 64 MB, 2D 69 MB: unos 198 de los 249 que da el sistema. La escena a 720 pide otros 15 y la de 576, 9, siempre reservados: se cambia en marcha.
 
 ## 11. Riesgos
 

@@ -6,6 +6,7 @@
  */
 #include "ps3pad.c"
 #include "ps3panel.c"
+#include "ps3auto.h"
 #include <assert.h>
 
 unsigned gPortVBlanks;
@@ -15,6 +16,7 @@ static padActParam sAct[PD_PORTS];
 static int sActs;
 
 int gRsx3dHeight = 448, gRsxOptions;
+uint32_t gRsx3dSize[2] = {512, 448};
 static int sSaved, sWritten;
 const char *Port_GamePath(const char *name) { return name; }
 s64 sysGetSystemTime(void) { return 0; }
@@ -47,7 +49,7 @@ static void panel(void) {
     assert(told(0, 0) == 0x10000 && told(0, 0x40) == 0x10000 && gPanelFps60 == 1 && sSaved == 1);
     assert(told(0, 0x40) == 0x10000 && gPanelFps60 == 1);                   /* held: once */
     told(0, 0x4000); told(0, 0); told(0, 0x2000);
-    assert(gRsx3dHeight == 720 && sSaved == 720);
+    assert(gRsx3dHeight == 576 && sSaved == 576);
     told(0, 0); told(0, 0x4000); told(0, 0); told(0, 0x40);
     assert(gRsxOptions == RSX_SMOOTH && sSaved == 1);
     told(0, 0); told(0, 0x4000); told(0, 0); told(0, 0x40);
@@ -59,6 +61,44 @@ static void panel(void) {
     told(0, 0);
     assert(told(0, 0x20) == 0x10000 && sWritten == 1);                      /* closes; the circle is not for the game */
     assert(told(0, 0x20) == 0x10000 && told(0, 0) == 0 && told(0, 0x20) == 0x20 && told(1, 0x80) == 0x10000 && told(1, 0) == 0);
+}
+
+/* So many seconds of a scene that takes the RSX `fixed` us and `pixels` more at the smallest size: the steps over two
+   blanks, and the changes of size. jerk: one step in so many is a slow one, at any size. */
+static void scene(AutoSize *a, uint64_t *now, int seconds, uint32_t fixed, uint32_t pixels, int jerk, int *late, int *moves) {
+    static const uint32_t kPixels[3] = {100, 257, 402}; /* 512 x 448, 1024 x 576, 1280 x 720 */
+    uint32_t before = 0;
+    int i;
+
+    for (i = *late = *moves = 0; i < seconds * 30; i++, *now += 33367) { /* a step's time is known in the next */
+        uint32_t us = fixed + pixels * kPixels[a->size] / 100u * (uint32_t)(95 + i * 7 % 11) / 100u;
+        int was = a->size;
+        *late += us > 33000;
+        us = jerk && i % jerk == 0 ? 60000 : us;
+        *moves += Auto_Step(a, *now, before != 0 ? before : us) != was;
+        before = us;
+    }
+}
+
+static void sizes(void) {
+    static AutoSize a;
+    uint64_t now = 1000000;
+    int late, moves;
+
+    scene(&a, &now, 10, 3000, 3000, 0, &late, &moves);   /* light: the largest, in a few seconds */
+    printf("size %d, late %d, moves %d\n", a.size, late, moves);
+    assert(a.size == 2 && late == 0 && moves == 2);
+    scene(&a, &now, 120, 8000, 8000, 0, &late, &moves);  /* 28 ms at 576, 39 at 720 */
+    printf("size %d, late %d, moves %d\n", a.size, late, moves);
+    assert(a.size == 1 && late <= 24 && moves <= 12);
+    scene(&a, &now, 120, 10000, 14000, 0, &late, &moves); /* fits only at 448 */
+    printf("size %d, late %d, moves %d\n", a.size, late, moves);
+    assert(a.size == 0 && late <= 12 && moves <= 6);
+    scene(&a, &now, 20, 40000, 1000, 0, &late, &moves);  /* at none: it does not go on trying */
+    assert(a.size == 0 && moves == 0);
+    scene(&a, &now, 60, 3000, 3000, 20, &late, &moves);  /* light again, with a jerk now and then */
+    printf("size %d, late %d, moves %d\n", a.size, late, moves);
+    assert(a.size == 2);
 }
 
 int main(void) {
@@ -97,6 +137,7 @@ int main(void) {
     motors_off();
     assert(sActs == 3 && sAct[1].large_motor == 0 && sAct[1].small_motor == 0);
     panel();
+    sizes();
     puts("ps3pad: ok");
     return 0;
 }
