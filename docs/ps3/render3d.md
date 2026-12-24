@@ -130,6 +130,7 @@ millones por imagen. De ellos, 4,1 no se veían: nueve capas negras a pantalla c
 | `rsx_short` | Los programas `short` y `solid` | 1 | 4 instrucciones en vez de 10 |
 | `rsx_swizzle` | Texturas en el orden del RSX (`rsx_swizzle.h`), todas potencia de dos | 1 | NVIDIA, Mesa (nv40) |
 | `rsx_halves` | Las texturas del escenario sin transparencia, también a 1/2, 1/4 y 1/8 para lo que se ve lejos (`halves`) | 1 | sin medir; cambia algo el fondo |
+| `rsx_low` | A 576 y 720, el humo de una pelea en un lienzo de 512×448 que luego se pone encima (`low_takes`) | 1 | sin medir; el humo cambia algo |
 | `rsx_tile` | Imagen, profundidad y pantalla en `gcmBindTile`, desde el arranque | 1 | **[consola]** 20,0 → 14,7 ms |
 | `smooth_edges` | FXAA a la imagen acabada, píxel a píxel y antes de ampliarla (`smooth.fp`, 58 instrucciones) | 0 | sin medir |
 
@@ -145,6 +146,9 @@ entero sin que nadie lo lea se le quita la máscara en el anillo, antes de que e
 no tiene alfa (1,2 de sus 1,5 millones de píxeles). El humo grande se recorta al octógono donde su textura tiene algo. En RPCS3, con
 `rsx_halves=0`, 122 imágenes de combate a 448, 576 y 720, 61 de dividida y 43 intermedias salen idénticas. El fundido entre planos leía
 ese alfa en su copia de la pantalla; ahora toma el de `TEXA`, como el GS (42 iguales salvo redondeo). Cuánto gana la consola, sin medir.
+
+**Sin resolver.** En RPCS3, con `test_size_turn=0`, algunas pasadas salen enteras con el brillo quemado o con el fundido entre planos mal:
+5 de unas 60 con esto, ninguna de unas 14 con la versión anterior. La misma compilación sale bien en las demás. No se sabe si es de RPCS3.
 
 `test_rsx_ab=1`: cada 10 s, con y sin `smooth_edges`. `test_rsx_ab=2`: sin texturas, sin mezcla o con un píxel por dibujo (se ve mal): qué
 frena al chip. Si algo lee el alfa que no se escribió, 300 imágenes se dibujan con todo («alpha»).
