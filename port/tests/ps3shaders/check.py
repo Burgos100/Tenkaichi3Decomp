@@ -61,7 +61,7 @@ FP = {1: lambda a, b, c: a, 2: lambda a, b, c: a * b, 3: lambda a, b, c: a + b, 
       9: lambda a, b, c: max(a, b), 10: lambda a, b, c: float(a < b)}
 
 
-def run_fp(prog, tex, inputs):  # tex: the texture unit and where in it
+def run_fp(prog, tex, inputs, flat=False):  # tex: the texture unit and where in it; flat: a rectangle, whose w is 1
     tmp = [[0.0] * 4 for _ in range(48)]
     for words in prog[0]:
         op, s0, s1, s2 = ((x << 16 | x >> 16) & 0xFFFFFFFF for x in words)
@@ -73,7 +73,7 @@ def run_fp(prog, tex, inputs):  # tex: the texture unit and where in it
             return [(-1 if s >> 17 & 1 else 1) * v[s >> (9 + 2 * k) & 3] for k in range(4)]
         code = op >> 24 & 63
         assert code in FP or code in (5, 6, 0x17, 0x18, 0x1A) and not s1 >> 28 & 7
-        assert not s2 >> 31, "an input without its perspective correction"
+        assert flat or not s2 >> 31, "an input without its perspective correction"
         if code in (0x17, 0x18):
             at = src(s0)
             res = tex(op >> 17 & 15, *[x / (at[3] if code == 0x18 else 1.0) for x in at[:2]])
@@ -294,7 +294,7 @@ def check_smooth():
     if min(abs(luma(whole) - min(around)), abs(luma(whole) - max(around))) < 1e-6 and not flat:
         return  # either is right
     want = whole if min(around) <= luma(whole) <= max(around) or flat else inner
-    got = run_fp(load("smooth.fpo"), tex, [[u, v, 1.0, 0.0], weight + [0.5], [t, t, 1 / 16, 4.0]])
+    got = run_fp(load("smooth.fpo"), tex, [[u, v, 1.0, 0.0], weight + [0.5], [t, t, 1 / 16, 4.0]], True)
     near("smooth.fp (of 255)", [c * 255 for c in got], [c * 255 for c in want] + [255], 0.05)
 
 

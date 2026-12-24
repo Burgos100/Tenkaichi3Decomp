@@ -297,12 +297,12 @@ static void put_sections(void) {
 
 /* The names of RSX_* in `on`. */
 static const char *options(int on, char *text, size_t size) {
-    static const char *const kName[9] = {"tile", "swizzle", "clear", "short", "smooth", "SIN TEXTURAS", "SIN MEZCLA", "UN PIXEL", "halves"};
+    static const char *const kName[10] = {"tile", "swizzle", "clear", "short", "smooth", "SIN TEXTURAS", "SIN MEZCLA", "UN PIXEL", "halves", "low"};
     size_t at = 0;
     int i;
 
     snprintf(text, size, "nada");
-    for (i = 0; i < 9; i++) {
+    for (i = 0; i < 10; i++) {
         if ((on & (1 << i)) && at < size) {
             at += (size_t)snprintf(text + at, size - at, "%s%s", at != 0 ? "+" : "", kName[i]);
         }

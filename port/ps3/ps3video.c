@@ -1154,7 +1154,7 @@ static int video_flip(uint8_t back) {
         sStampPair ^= 1;
         video_stamp(sStampPair * 2);
         sSections[sStampPair] = 0;
-        sMeasured = sSectionsOn && !sFps60 && (sPicturesSent++ & 3) == 0;
+        sMeasured = sSectionsOn && (sPicturesSent++ & 3) == 0;
         blank[0] = blank[1];
         blank[1] = blank[2];
         blank[2] = gPortVBlanks; /* the game's thread counts them, a little sooner or later: two steps together */
@@ -1175,7 +1175,7 @@ static int video_flip(uint8_t back) {
         sStampPair ^= 1;
         video_stamp(sStampPair * 2);
         sSections[sStampPair] = 0;
-        sMeasured = sSectionsOn && !sFps60 && (sPicturesSent++ & 3) == 0;
+        sMeasured = sSectionsOn && (sPicturesSent++ & 3) == 0;
     } else {
         /* No flip (and so no vertical blank), but the commands still have to reach the RSX or its queue
            fills and the CPU stalls: submit them without waiting. */
