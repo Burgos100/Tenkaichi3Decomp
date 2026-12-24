@@ -211,7 +211,7 @@ int Port_Widescreen(void) { return 1; }
 int atexit(void (*f)(void)) { (void)f; return 0; }
 
 /* ---- the game ---- */
-typedef struct { const char *name; int fps60, blanks, jitter, late; long list, chip; } Case;
+typedef struct { const char *name; int fps60, blanks, jitter, late; long list, chip; int chipJitter; } Case;
 
 static int sTries; /* the times that it began to put pictures between */
 
@@ -222,6 +222,7 @@ static double some(void) { return (double)rand() / RAND_MAX; }
 static void play(const Case *c, int steps, int warm) {
     static long due;
     static int had, played;
+    long chip;
     int i, blanks = 2, first = played++ == 0;
     uint32_t off, pitch, w, h;
 
@@ -240,7 +241,8 @@ static void play(const Case *c, int steps, int warm) {
         due += blanks * BLANK;
         gPortVBlanks += blanks;
         sStepAt[sStep] = sNow;
-        op(DRAW, -1, 0, c->chip / 2, 0); /* the scene, on its way while the PPU waits for the display */
+        chip = c->chip + (long)(some() * c->chipJitter);
+        op(DRAW, -1, 0, chip / 2, 0); /* the scene, on its way while the PPU waits for the display */
         sim_sleep((unsigned)(c->list + (long)(some() * c->jitter)) + (c->late && rand() % c->late == 0 ? 3 * BLANK : 0));
         rsxFlushBuffer(sContext);
         if (Port_Ps3VideoBeginRsx(&off, &pitch, &w, &h, NULL) != 0) {
@@ -251,11 +253,11 @@ static void play(const Case *c, int steps, int warm) {
                 bad("the last step is not drawn yet");
             }
         }
-        op(DRAW, sRsxBack, 0, c->chip / 2, 2 * sStep);
+        op(DRAW, sRsxBack, 0, chip / 2, 2 * sStep);
         if ((c->blanks != 0 || rand() % 8 != 0) && Port_Ps3VideoBetween(&off)) { /* (a cut: nothing to put between) */
             sTries += !had;
             had = 1;
-            op(DRAW, sBetween, 0, c->chip, 2 * sStep - 1);
+            op(DRAW, sBetween, 0, chip, 2 * sStep - 1);
         } else {
             had = 0;
         }
@@ -274,7 +276,7 @@ static int sFailed;
 
 static void check(const Case *c, double shown, double lag, int most) {
     double s = (double)sFresh / sBlanks * 59.94, l = (double)sLagSum / sLags / 1000.0;
-    int ok = !sBad && s > shown - 0.6 && l < lag + 1.0 && sLagMost < most * 1000L && (c->chip < 18000 || sTries <= 7); /* 4, 8, 16... s in 213 */
+    int ok = !sBad && s > shown - 0.6 && l < lag + 1.0 && sLagMost < most * 1000L && (c->chip < 18000 || sTries <= 75); /* a quarter of a second, a half, 1, 2, 4, 4... in 213 s */
     printf("%s  %-52s %5.1f pictures a second, %5.1f between; seen after %5.1f ms, %5.1f at most\n", ok ? "ok    " : "FAILED", c->name, s,
            (double)sBetweens / sBlanks * 59.94, l, sLagMost / 1000.0);
     sFailed |= !ok;
@@ -284,13 +286,16 @@ int main(int argc, char **argv) {
     static const struct { Case c; double shown, lag; int most; } kCases[] = {
         {{"a fight, fps60=0", 0, 2, 0, 0, 7000, 7000}, 30.0, 22.4, 34},
         {{"a fight, fps60=1", 1, 2, 0, 0, 7000, 7000}, 60.0, 46.4, 58},
-        {{"a fight, the drawing takes 3 to 10 ms", 1, 2, 7000, 0, 3000, 7000}, 58.5, 46.4, 60},
-        {{"a fight, one step in 50 comes three blanks late", 1, 2, 3000, 50, 5000, 7000}, 56.8, 49.6, 110},
-        {{"a fight, a picture takes the chip 14 ms", 1, 2, 2000, 0, 5000, 14000}, 30.6, 60.0, 135}, /* 30, if the flips stop it */
-        {{"a fight, a picture takes the chip 18 ms", 1, 2, 2000, 0, 5000, 18000}, 30.0, 60.0, 135},
+        {{"a fight, the drawing takes 3 to 10 ms", 1, 2, 7000, 0, 3000, 7000}, 59.9, 48.5, 60},
+        {{"a fight, one step in 50 comes three blanks late", 1, 2, 3000, 50, 5000, 7000}, 58.5, 71.0, 110},
+        {{"a fight, a picture takes the chip 14 ms", 1, 2, 2000, 0, 5000, 14000}, 30.6, 75.6, 135}, /* 30, if the flips stop it */
+        {{"a fight, a picture takes the chip 18 ms", 1, 2, 2000, 0, 5000, 18000}, 30.0, 85.4, 170},
         {{"menus, fps60=0", 0, 1, 0, 0, 5000, 5000}, 59.9, 33.3, 34},
         {{"menus, fps60=1", 1, 1, 0, 0, 5000, 5000}, 59.9, 33.3, 34},
-        {{"menus and fights by turns, late ones and cuts", 1, 0, 3000, 40, 4000, 6000}, 55.0, 42.0, 110},
+        {{"menus and fights by turns, late ones and cuts", 1, 0, 3000, 40, 4000, 6000}, 55.8, 44.2, 110},
+        {{"the console's whole screen, 448 lines", 1, 2, 8000, 0, 14000, 10000, 4000}, 59.9, 81.1, 95},
+        {{"the console's split screen, 448 lines", 1, 2, 10000, 0, 16000, 9000, 3000}, 59.8, 72.7, 95},
+        {{"the console's whole screen, a heavy moment", 1, 2, 10000, 0, 16000, 13000, 3000}, 59.9, 87.7, 95},
     };
     unsigned n, phase;
     int i = argc > 1 ? atoi(argv[1]) : 0;

@@ -68,9 +68,13 @@ const char *volatile gPortLastFile;
 unsigned gPortOversleepUs;
 void Port_DiagBlank(void) {}
 void Port_DiagSize(unsigned from, unsigned to, unsigned us, const uint32_t *times) {}
+void Port_DiagPhoto(int number) {}
+void Port_DiagPanel(const char *setting, int on) {}
+int Port_Ps3VideoPhoto(uint32_t offset, uint32_t pitch, uint32_t w, uint32_t h) { return 0; }
 void Port_DiagFrame(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d) {}
 uint64_t gListPart[16], gListPartAt; /* (ps3parts.h) */
 uint32_t gListCount[16];
+uint32_t gRsxSecDraws[16];
 int gListPartNow;
 void Port_DiagList(int skipped) {}
 int Port_DiagStage(const char *what) { fprintf(stderr, "stage: %s\n", what); return 1; }
@@ -80,6 +84,11 @@ int Port_PadConnected(int port) { return 1; } /* (a fight without its pads is pa
 int Port_PadRead(int port, unsigned char *data) { return 0; }
 void Port_PadVibrate(int port, int a, int b) {}
 void Port_Ps3VideoPoll(void) {}
+int Port_Ps3VideoFps60(int on) { return on; }
+void Port_Ps3VideoSection(int section) {}
+int Port_Ps3VideoTile(int index, uint32_t offset, uint32_t size, uint32_t pitch, int bank) { return 0; }
+int Port_Ps3VideoTileScreens(int on) { return 0; }
+void Port_Ps3VideoTimes(uint64_t *waitNs, uint64_t *rsxNs, uint32_t *pictures) { *waitNs = *rsxNs = *pictures = 0; }
 void Port_Ps3VideoPresent(const uint32_t *p, uint32_t w, uint32_t h) {}
 void Port_TimelineMark(const char *what) {}
 

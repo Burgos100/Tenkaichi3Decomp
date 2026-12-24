@@ -61,8 +61,15 @@ líneas «medidas» de la próxima prueba en la consola dirán los de verdad.
 
 **Estado.** Hecho: la mezcla (`gs_interp3d.c`, `port/tests/ps3interp`), el paso de dos imágenes por paso a la pantalla
 (`ps3video.c`, `port/tests/ps3video`) y las órdenes que lo unen (`between` en `gs_rsx3d.c`). Corre en RPCS3 en combates enteros y
-divididos, menús, pausa y K.O. Con `fps60=0` las órdenes del RSX y las imágenes son las mismas que sin ella. **Nada de esto
-ha corrido en una consola.**
+divididos, menús, pausa y K.O. Con `fps60=0` las órdenes del RSX y las imágenes son las mismas que sin ella.
+**[consola]**, prueba 6, a 448: 54,9 y 51,2 imágenes por segundo la pelea entera, 57,7 la dividida con bordes suaves; llega
+a 60 y se cae a ratos. A 720 no hubo intermedias (29,5): el chip tarda 19-26 ms por imagen.
+
+**Por qué se caía.** No por falta de tiempo. Cada paso que salía un poco tarde quitaba la intermedia del siguiente para
+recuperar el retraso, y volvía a pasar enseguida; y cada racha lenta la quitaba el doble de rato que la anterior. `ps3video`
+con los tiempos de esa prueba lo repite (55,7 y 55,9). Ahora se queda atrás un refresco y solo lo recupera tras 30 pasos
+seguidos con sitio, o cuando sobran dos refrescos: **59,9 y 59,8 (simulado; en la consola, sin medir)**. A cambio, el mando
+tarda de media 81 ms en vez de 66 en la entera y 73 en la dividida (simulado).
 
 **Qué es.** El juego sigue calculando 30 pasos por segundo. Entre las imágenes n-1 y n se enseña otra con los modelos y la
 cámara a medio camino. No se inventa el futuro: hay que tener n antes de enseñar la intermedia.
@@ -125,10 +132,14 @@ juntas quedan como hoy. En PS3 da la misma pelea y quita los 33 ms de espera ent
   montón de C y dos búferes de pantalla más, 7 MB de vídeo a 720p (calculado; con `scene_height=720` quedan unos 37).
 
 **Cuándo no la hay.** En los pasos que duran un refresco (menús); en un corte de cámara; tras un paso saltado, un cambio de
-`scene_height`, una pantalla dibujada por programa, un reinicio de las mallas o una captura para un fundido; y durante cuatro
-segundos, luego 8, 16... hasta 256, cuando los pasos salen a más de 37 ms de media con ella (vuelve a 4 si aguantó 30 s): así vuelve a los 30 de hoy sea cual sea el motivo. Un paso suelto
-que llega tarde atrasa a los siguientes un refresco: el primero que iría sobrado sale sin intermedia y los adelanta. En RPCS3
-pasa más de la cuenta cuando sus refrescos no son regulares (vistos a 15 y 47 ms): hasta una de cada cinco.
+`scene_height`, una pantalla dibujada por programa, un reinicio de las mallas o una captura para un fundido; y durante un
+cuarto de segundo, luego el doble y así hasta 4 s, cuando los pasos salen a más de 37 ms de media con ella. Un paso suelto que
+llega tarde atrasa a los siguientes un refresco; cuándo se recupera, arriba.
+
+**Agua y lava del escenario.** El juego las dibuja con sus vértices ya transformados, pegadas al suelo. En la intermedia el
+suelo tenía otra cámara y la lava salía a través (Namek destruido). `eft_c.c` y `eft_d.c` las marcan (`GS_PRIM_SURFACE`) y van con
+`surf.vp`, que les da la cámara de la intermedia: la mancha pasó del 1,7 % de la imagen al 0,02 % (RPCS3, 136 capturas). Sin
+comprobar en la mitad de abajo de la dividida.
 
 **Mirarla.** `test_capture_every=N` guarda en cada captura tres imágenes: la del paso anterior, la intermedia y la de este paso. El
 registro cuenta las intermedias y su tiempo de PPU («intermedia»). `port/tests/ps3fight` con `fps60=1` comprueba, orden por orden,

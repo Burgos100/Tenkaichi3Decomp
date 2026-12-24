@@ -204,6 +204,18 @@ def check_gs():
     near("gs x, y (pixels)", pixels(out), pos[:2], 1e-4)
     near("gs depth, w", out[2:], [pos[2], 1.0], 0)
     near("gs rest", tc + col + func, stq[:3] + [1.0] + [x / 128 for x in rgba] + c[26], 1e-6)
+    # surf.vp as gs_rsx3d.c surface_state has it: the very same place, and with another camera that one's
+    ox, oy, turn = 1792.0, 1824.0, [f32(1 + R.random() / 8), f32(R.random() / 8), 0.0, f32(R.random() / 1e4)]
+    c.update({0: [1.0, 0.0, 0.0, 0.0], 1: [0.0, 1.0, 0.0, 0.0], 2: [0.0, 0.0, ZMAX, 0.0], 3: [ox, oy, 0.0, 1.0],
+              24: [2 / W, -2 / H, 1 / ZMAX, 1.0], 25: [f32(-1 - ox * 2 / W), f32(1 + oy * 2 / H), 0.0, 0.0]})
+    same, tc, col, func = run_vp(load("surf.vpo"), {0: pos, 3: [f32(x / 255) for x in rgba], 8: stq}, c)
+    near("surf x, y (pixels)", pixels(same), pos[:2], 2e-3)
+    near("surf depth, w", same[2:], [pos[2], 1.0], 2e-7)
+    near("surf rest", tc + col + func, stq[:3] + [1.0] + [x / 128 for x in rgba] + c[26], 1e-6)
+    c[0] = turn
+    out, _, _, _ = run_vp(load("surf.vpo"), {0: pos, 3: [0.0] * 4, 8: stq}, c)
+    x, y, w = pos[0] * turn[0] + ox, pos[0] * turn[1] + pos[1] + oy, 1 + pos[0] * turn[3]
+    near("surf, another camera", pixels(out), [x / w - ox, y / w - oy], 5e-3)
 
 
 def check_fp():

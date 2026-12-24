@@ -112,7 +112,7 @@ El PC descarta los que dependen de la memoria de la PS2 (`draw_state`) y los sus
 | Brillo y desenfoque | Cadena 0x150 → 0x170 → 0x1F6 ↔ 0x1F8 con sprites normales; bordes con `CLAMP_TO_EDGE` |
 | Sombra en el suelo | Silueta en 0x150, leída como textura por `vu6` con DATE + FBA |
 | Luchador pegado a la cámara (`GfxAlphaKey`) | Solo escribe su número, 0xF4 a 0xFE, y el tinte lo colorea. Por encima de 0x80 no cabe: se escribe un byte impar, que ningún otro número usa, y `table_get` lo deshace |
-| Fundido entre planos | `GsGpu_Snapshot` copia la imagen; el juego recibe negro y su sprite dibuja la copia |
+| Fundido entre planos | `GsGpu_Snapshot` copia la imagen, sin su alfa; el juego recibe negro y su sprite dibuja la copia |
 
 Son del juego: el filo recto de explosiones y polvo contra el suelo y los triángulos verdes, el muro del escenario (`EftBound_*`).
 
@@ -126,9 +126,10 @@ millones por imagen. De ellos, 4,1 no se veían: nueve capas negras a pantalla c
 
 | Ajuste | Qué hace | Por defecto | Respaldo |
 |---|---|---|---|
-| `rsx_clear` | Esas capas y el borrado, con la orden de borrar (`flat`); lo que no tiene alfa no se dibuja | 1 | menos píxeles |
+| `rsx_clear` | Esas capas y el borrado, con la orden de borrar (`flat`); lo que no tiene alfa no se dibuja; lo de abajo | 1 | menos píxeles |
 | `rsx_short` | Los programas `short` y `solid` | 1 | 4 instrucciones en vez de 10 |
 | `rsx_swizzle` | Texturas en el orden del RSX (`rsx_swizzle.h`), todas potencia de dos | 1 | NVIDIA, Mesa (nv40) |
+| `rsx_halves` | Las texturas del escenario sin transparencia, también a 1/2, 1/4 y 1/8 para lo que se ve lejos (`halves`) | 1 | sin medir; cambia algo el fondo |
 | `rsx_tile` | Imagen, profundidad y pantalla en `gcmBindTile`, desde el arranque | 1 | **[consola]** 20,0 → 14,7 ms |
 | `smooth_edges` | FXAA a la imagen acabada, píxel a píxel y antes de ampliarla (`smooth.fp`, 58 instrucciones) | 0 | sin medir |
 
@@ -138,16 +139,23 @@ y `gcmBindZcull` (20,0) no ganaban nada y se quitaron: en esa prueba faltó un r
 cuadros de 64 píxeles (sospecha, sin confirmar). Los mosaicos no se cambian en marcha: la pantalla estaría leyendo una imagen colocada
 de la otra forma, lo que explicaría los desgarros que se vieron.
 
+**Relleno que no se ve** (`clear_known`, `followed`, `trim`). Una pelea borraba el alfa o la plantilla de toda la imagen hasta seis
+veces, y tres la de la pantalla. Se sigue lo que se sabe de los dos: el borrado que deja lo que ya había no se manda, y al que otro pisa
+entero sin que nadie lo lea se le quita la máscara en el anillo, antes de que el chip lo reciba. Del HUD no se dibuja lo que
+no tiene alfa (1,2 de sus 1,5 millones de píxeles). El humo grande se recorta al octógono donde su textura tiene algo. En RPCS3, con
+`rsx_halves=0`, 122 imágenes de combate a 448, 576 y 720, 61 de dividida y 43 intermedias salen idénticas. El fundido entre planos leía
+ese alfa en su copia de la pantalla; ahora toma el de `TEXA`, como el GS (42 iguales salvo redondeo). Cuánto gana la consola, sin medir.
+
 `test_rsx_ab=1`: cada 10 s, con y sin `smooth_edges`. `test_rsx_ab=2`: sin texturas, sin mezcla o con un píxel por dibujo (se ve mal): qué
 frena al chip. Si algo lee el alfa que no se escribió, 300 imágenes se dibujan con todo («alpha»).
 
 **Panel** (`ps3panel.c`): L3 y R3 a la vez lo abren sobre el juego. Cambia en marcha, entre dos imágenes, `fps60`, `scene_height`
 (448, 576, 720 o automático, 0), `smooth_edges`, el resplandor, los desenfoques y la neblina (`fx_off`, los mismos bits que en PC) y un medidor (`meter`). Al
-cerrarse guarda en `bt3_settings.txt`. Cada cambio abre un tramo nuevo en el registro, que dice con qué se dibujó.
+cerrarse guarda en `bt3_settings.txt`. △ guarda una foto del juego en `BT3_REGISTRO` (`foto_NN.bmp`). Cada cambio abre un tramo nuevo en el registro, que dice con qué se dibujó.
 
 **Tamaño automático** (`scene_height=0`, `ps3auto.h`): con el tiempo del chip de cada paso baja un escalón tras dos pasos de más de 30 ms
 y sube tras 1,5 s sin ninguno, si lo que tardaría a la escala siguiente (la proporción se aprende en cada cambio) cabe de media en 25; tras una
-subida en vano espera el doble. Con `fps60` cuentan las dos imágenes y un cuarto más. Cada tamaño tiene su memoria y sus mosaicos, así
+subida en vano espera el doble. Con `fps60` cuentan las dos imágenes. Cada tamaño tiene su memoria y sus mosaicos, así
 que cambiar no hace esperar al chip. A tamaño de pantalla, `smooth_edges` suaviza al copiar a la pantalla: una pasada menos.
 
 ## 10. Memoria de vídeo (256 MB)

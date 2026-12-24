@@ -1,0 +1,26 @@
+!!ARBvp1.0
+OPTION NV_vertex_program3;
+# surf.vcg by hand: cgcomp turns this into the RSX's code without NVIDIA's Cg runtime (port/tools/ps3shaders.py).
+# An instruction may read ONE constant and ONE attribute. c[0..30]: scene.cgh.
+#profile vp40
+#program main
+#var float4 in_pos : $vin.POSITION : ATTR0 : 0 : 1
+#var float4 in_col : $vin.COLOR : ATTR3 : 1 : 1
+#var float3 in_stq : $vin.TEXCOORD0 : ATTR8 : 2 : 1
+#const c[31] = 0 1 0.5 1.9921875
+PARAM c[32] = { program.local[0..30],
+		{ 0, 1, 0.5, 1.9921875 } };
+TEMP R0;
+TEMP R1;
+MUL R0, c[0], vertex.attrib[0].x;
+MAD R0, c[1], vertex.attrib[0].y, R0;
+MAD R0, c[2], vertex.attrib[0].z, R0;
+ADD R0, R0, c[3];
+# clip_position
+MUL R1, R0.w, c[25];
+MAD result.position, R0, c[24], R1;
+MOV result.texcoord[0].xyz, vertex.attrib[8];
+MOV result.texcoord[0].w, c[29].w;
+MUL result.texcoord[1], vertex.attrib[3], c[31].w;
+MOV result.texcoord[2], c[26];
+END

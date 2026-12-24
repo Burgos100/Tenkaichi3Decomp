@@ -250,18 +250,22 @@ static void put_parts(int skipped, char *text, size_t size) {
 
 /* What a step that was drawn had, since the last call. */
 static void put_counts(void) {
-    static uint32_t before[COUNTS];
+    extern uint32_t gVideoAlone[4]; /* ps3video.c */
+    static uint32_t before[COUNTS], alone[4];
     static uint64_t lists;
     uint32_t n[COUNTS], d = (uint32_t)(sLists[0] - lists), i;
 
     lists += d;
     for (i = 0; i < COUNTS; i++) {
-        n[i] = (gListCount[i] - before[i]) / (d != 0 && i != COUNT_MADE && i != COUNT_MOVED && i != COUNT_BETWEEN ? d : 1);
+        n[i] = (gListCount[i] - before[i]) / (d != 0 && i != COUNT_MADE && i != COUNT_MOVED && i != COUNT_BETWEEN && i != COUNT_ROOM ? d : 1);
         before[i] = gListCount[i];
     }
     put("  por paso dibujado: %u dibujos, %u vertices nuevos, %u KB de ordenes, %u estados calculados; modelos: %u ya en video, "
-        "%u KB comprobados, %u tiras sueltas; %u puestos en video y %u cambiados sin carga en todo el tramo; %u imagenes intermedias en %u pasos",
-        n[COUNT_DRAWS], n[COUNT_VERTS], n[COUNT_WORDS] / 256, n[COUNT_STATES], n[COUNT_MESHES], n[COUNT_SUMMED] / 1024, n[COUNT_STRIPS], n[COUNT_MADE], n[COUNT_MOVED], n[COUNT_BETWEEN], d);
+        "%u KB comprobados, %u tiras sueltas; %u puestos en video y %u cambiados sin carga en todo el tramo; %u dibujos sin sitio; "
+        "%u imagenes intermedias en %u pasos; sin ella: %u al empezar, %u en descanso, %u por atraso, %u por corte",
+        n[COUNT_DRAWS], n[COUNT_VERTS], n[COUNT_WORDS] / 256, n[COUNT_STATES], n[COUNT_MESHES], n[COUNT_SUMMED] / 1024, n[COUNT_STRIPS], n[COUNT_MADE], n[COUNT_MOVED], n[COUNT_ROOM], n[COUNT_BETWEEN], d,
+        gVideoAlone[0] - alone[0], gVideoAlone[1] - alone[1], gVideoAlone[2] - alone[2], gVideoAlone[3] - alone[3]);
+    memcpy(alone, gVideoAlone, sizeof(alone));
 }
 
 /* Where the RSX's time for a picture went, and the pixels that passed the depth test, since the last call. */
@@ -293,12 +297,12 @@ static void put_sections(void) {
 
 /* The names of RSX_* in `on`. */
 static const char *options(int on, char *text, size_t size) {
-    static const char *const kName[8] = {"tile", "swizzle", "clear", "short", "smooth", "SIN TEXTURAS", "SIN MEZCLA", "UN PIXEL"};
+    static const char *const kName[9] = {"tile", "swizzle", "clear", "short", "smooth", "SIN TEXTURAS", "SIN MEZCLA", "UN PIXEL", "halves"};
     size_t at = 0;
     int i;
 
     snprintf(text, size, "nada");
-    for (i = 0; i < 8; i++) {
+    for (i = 0; i < 9; i++) {
         if ((on & (1 << i)) && at < size) {
             at += (size_t)snprintf(text + at, size - at, "%s%s", at != 0 ? "+" : "", kName[i]);
         }
@@ -612,6 +616,11 @@ static unsigned count_step(uint64_t all) {
 void Port_DiagPanel(const char *setting, int on) {
     put("panel: %s, %d", setting, on);
     sScenes++;
+}
+
+void Port_DiagPhoto(int number) {
+    put(number != 0 ? "foto %d" : "la foto no se pudo guardar", number);
+    sScenes++; /* what the stretch had until here */
 }
 
 /* Before a step's list is handed over: the times since the one before it was, which are all of that one's. */

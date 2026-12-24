@@ -7,7 +7,7 @@ NVIDIA's Cg runtime (libCg.so, not in the bt3-ps3 image):
     cgcomp -v -e main menu2d.vcg menu2d.vpo
     cgcomp -f -e main menu2d.fcg menu2d.fpo
 
-The scene (vu0, vu4, vu6, gs): port/ps3/shaders/scene_shaders.h, from the .vp/.fp files, which are the .vcg/.fcg
+The scene (vu0, vu4, vu6, gs, surf): port/ps3/shaders/scene_shaders.h, from the .vp/.fp files, which are the .vcg/.fcg
 written out in assembly. cgcomp assembles those by itself, so this works in the image:
 
     docker run --rm -v <checkout>:/repo bt3-ps3 python3 /repo/port/tools/ps3shaders.py
@@ -48,7 +48,7 @@ def header(out, source, objects):
 
 
 def main():
-    scene = [SHADERS / n for n in ("vu0.vpo", "vu4.vpo", "vu6.vpo", "gs.vpo", "gs.fpo", "table.fpo", "edge.fpo", "short.fpo", "solid.fpo", "smooth.fpo")]
+    scene = [SHADERS / n for n in ("vu0.vpo", "vu4.vpo", "vu6.vpo", "gs.vpo", "surf.vpo", "gs.fpo", "table.fpo", "edge.fpo", "short.fpo", "solid.fpo", "smooth.fpo")]
     if shutil.which("cgcomp"):
         for o in scene:
             subprocess.run(["cgcomp", "-v" if o.suffix == ".vpo" else "-f", "-a", str(o.with_suffix(o.suffix[:3])), str(o)], check=True)
@@ -59,7 +59,7 @@ def main():
             regs, attrs, _, insns = struct.unpack(">4H", o.read_bytes()[4:12])
             print(f"{o.name}: {insns} instructions, {regs} registers, {attrs} inputs")
     return (header(ROOT / "port/src/gs/menu2d_shaders.h", "menu2d.{vcg,fcg}", [SHADERS / "menu2d.vpo", SHADERS / "menu2d.fpo"]) or
-            header(SHADERS / "scene_shaders.h", "{vu0,vu4,vu6,gs}.vp and {gs,table,edge,short,solid,smooth}.fp", scene))
+            header(SHADERS / "scene_shaders.h", "{vu0,vu4,vu6,gs,surf}.vp and {gs,table,edge,short,solid,smooth}.fp", scene))
 
 
 if __name__ == "__main__":

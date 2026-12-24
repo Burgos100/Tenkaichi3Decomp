@@ -32,6 +32,7 @@ void Rsx_TextureDesc(gcmTexture *t, uint32_t offset, uint16_t w, uint16_t h, uin
 /* The harness hooks (test_exit_after / test_capture_every), shared by both present paths. */
 int Port_Ps3VideoTestWantsFrame(void);
 void Port_Ps3VideoTestDumpRsx(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height);
+int Port_Ps3VideoPhoto(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height);
 void Port_Ps3VideoTestDump(const char *tag, const uint32_t *pixels, uint32_t width, uint32_t height,
                            uint32_t stride_px);
 

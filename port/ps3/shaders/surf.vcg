@@ -1,0 +1,20 @@
+/*
+ * A surface of the stage (water, lava: src/battle/eft_c.c), which the game puts on the screen itself, as gs.vcg's, but
+ * with a matrix of its own: as it is, or how the camera of the picture between two steps has it (gs_interp3d.c).
+ * vu[0..3]: from gs.vcg's position to the vertex programs' screen coordinates.
+ */
+#include "scene.cgh"
+
+void main(float3 in_pos : POSITION,  /* GS pixels; depth 0..1 */
+          float4 in_col : COLOR,     /* four bytes, 0..1 */
+          float3 in_stq : TEXCOORD0,
+          out float4 out_pos : POSITION,
+          out float4 out_stq : TEXCOORD0,
+          out float4 out_col : TEXCOORD1,
+          out float4 out_func : TEXCOORD2)
+{
+    out_pos = clip_position(vu[0] * in_pos.x + vu[1] * in_pos.y + vu[2] * in_pos.z + vu[3]);
+    out_stq = float4(in_stq, stsel.w);
+    out_col = in_col * (255.0 / 128.0);
+    out_func = texfunc;
+}

@@ -12,7 +12,7 @@ extern int gListPartNow;
 /* What there was of it: draws, vertices written for them, words of commands, the GS states worked out; models drawn out of
    video memory, bytes of them read again to see that they are the same, models put there, models that
    changed with no file loaded (mesh_get: there should be none), strips that were not one, and fps60's pictures between */
-enum { COUNT_DRAWS, COUNT_VERTS, COUNT_WORDS, COUNT_STATES, COUNT_MESHES, COUNT_SUMMED, COUNT_MADE, COUNT_MOVED, COUNT_STRIPS, COUNT_BETWEEN, COUNTS };
+enum { COUNT_DRAWS, COUNT_VERTS, COUNT_WORDS, COUNT_STATES, COUNT_MESHES, COUNT_SUMMED, COUNT_MADE, COUNT_MOVED, COUNT_STRIPS, COUNT_BETWEEN, COUNT_ROOM, COUNTS };
 extern uint32_t gListCount[COUNTS]; /* ps3diag.c */
 extern void Port_DiagList(int skipped); /* the list has ended: its parts go into the totals */
 
@@ -24,7 +24,7 @@ extern uint32_t gRsxSecDraws[SECS];                            /* ps3diag.c: in 
 extern volatile uint32_t gRsxSecPictures;                      /* so many pictures */
 
 /* What makes the RSX faster (gs_rsx3d.c options), and with test_rsx_ab=2 three that only say what holds it back. */
-enum { RSX_TILE = 1, RSX_SWIZZLE = 2, RSX_CLEAR = 4, RSX_SHORT = 8, RSX_SMOOTH = 16, RSX_NO_TEXTURE = 32, RSX_NO_BLEND = 64, RSX_ONE_PIXEL = 128 };
+enum { RSX_TILE = 1, RSX_SWIZZLE = 2, RSX_CLEAR = 4, RSX_SHORT = 8, RSX_SMOOTH = 16, RSX_NO_TEXTURE = 32, RSX_NO_BLEND = 64, RSX_ONE_PIXEL = 128, RSX_HALVES = 256 };
 extern int gRsxOptions; /* wanted: from the next picture on */
 extern int gRsxRefused; /* of them, what the system did not take */
 

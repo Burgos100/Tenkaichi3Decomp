@@ -39,7 +39,7 @@ static const struct { const char *name, *tip; } kRow[TABS][ROWS_FX] = {
 static const int kTall[4] = {448, 576, 720, 0};
 static const char *const kTallName[4] = {"448 líneas (la consola)", "576 líneas", "720 líneas", "Automática (448 a 720)"};
 
-int gPanelFps60, gPanelFxOff;
+int gPanelFps60, gPanelFxOff, gPanelPhoto;
 static int sMeter, sOpen, sTab, sRow;
 static int sHeld[2]; /* what closed it is not for the game until it is let go */
 static unsigned sFps, sRsxTenths;
@@ -81,7 +81,7 @@ static void row_turn(int row, int step) {
 
 /* What a pad says (ps3pad.c's frame), before the game has it. */
 void Panel_Pad(int socket, unsigned char *data) {
-    enum { LEFT = 0x8000, DOWN = 0x4000, RIGHT = 0x2000, UP = 0x1000, BOTH = 0x0600, SHOULDERS = 0x0C, CROSS = 0x40, CIRCLE = 0x20 };
+    enum { LEFT = 0x8000, DOWN = 0x4000, RIGHT = 0x2000, UP = 0x1000, BOTH = 0x0600, SHOULDERS = 0x0C, CROSS = 0x40, CIRCLE = 0x20, TRIANGLE = 0x10 };
     static unsigned before[2];
     unsigned now = (unsigned)(data[0] << 8 | data[1]) ^ 0xFFFF, was = before[socket], hit = now & ~was;
 
@@ -93,6 +93,7 @@ void Panel_Pad(int socket, unsigned char *data) {
             Port_SettingsWrite();
         }
     } else if (sOpen) {
+        gPanelPhoto |= (hit & TRIANGLE) != 0;
         if (hit & SHOULDERS) {
             sTab = !sTab;
             sRow = 0;
@@ -274,5 +275,5 @@ void Panel_Draw(PanelQuad *quad) {
     y += ROWS_FX * STEP;
     text(x, y, kRow[sTab][sRow].tip, COL_DIM);
     fill(x, y + FONT_LINE + 6, WIDTH - 36, 1, COL_LINE);
-    text(x, y + FONT_LINE + 13, "Cruceta: mover   ✕: cambiar   ○: cerrar   L1 / R1: pestaña", COL_DIM);
+    text(x, y + FONT_LINE + 13, "✕: cambiar   ○: cerrar   △: foto   L1 / R1: pestaña", COL_DIM);
 }

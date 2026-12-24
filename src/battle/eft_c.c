@@ -1425,6 +1425,9 @@ void EftSurf_PutTri(s32 *xyz0, s32 *xyz1, s32 *xyz2, Vec4 *st0, Vec4 *st1, Vec4 
     p[1] = 0xF52152152160;
     p += 2;
     p[0] = 0x5B;
+#ifdef PORT_PS3
+    p[0] |= 0x800; /* a surface of the stage (port/ps3/gs_rsx3d.c) */
+#endif
     p[1] = tex0;
     p += 2;
     ((u32 *)p)[GS_WORD(0)] = EFT_F2RGBA(rgba0);
@@ -1751,6 +1754,9 @@ static inline void EftSurf_QueueTri(EftScreenPos *v0, EftScreenPos *v1, EftScree
     p = (EftSurfTriPkt *)gOtCur;
     gOtCur = (u32 *)(p + 1);
     p->prim = ((u64)abe << 6) | 0x1B;
+#ifdef PORT_PS3
+    p->prim |= 0x800; /* a surface of the stage (port/ps3/gs_rsx3d.c) */
+#endif
     p->dmaTag = 0x20000007;
     p->vif0 = 0x10000000;
     p->vif1 = 0x50000007;

@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <ppu_intrinsics.h>
 #include <rsx/rsx.h>
@@ -43,6 +44,8 @@ static uint32_t sWidth, sHeight, sPitch;
 static uint8_t sFront;
 static uint8_t sFlipPending;
 
+enum { ALONE_US = 250000, ALONE_MOST_US = 4000000, SPARE_STEPS = 30 };
+
 /* fps60: a step of the game can have two pictures, the one between it and the last (gs_interp3d.c) and, a blank later,
    its own. It is the RSX that waits for the display, among its commands, and the PPU goes on: what is on the screen and
    what comes next are the last two flipped, and there are two buffers more to draw in. */
@@ -57,8 +60,11 @@ static uint32_t sFlips;    /* the flips among its commands */
 static int64_t sRestUs;    /* what the RSX takes for the last part of a step with two pictures */
 static uint64_t sSentAt;   /* when the last step was handed to the RSX, */
 static int64_t sStepUs;    /* and how long one takes of late: with two pictures it must still be two blanks, */
+static int sCaptureFrom = -1; /* no captures before this present */
+static int sSpare;         /* the steps, one after another, that had time to spare */
 static uint64_t sAloneTo;  /* or there is none between until then: */
-static uint64_t sAloneUs = 2000000; /* twice as long each time, or it would be a jerk every few seconds */
+static uint64_t sAloneUs = ALONE_US; /* twice as long each time that it was in vain */
+uint32_t gVideoAlone[4];   /* the steps without: the game's have not settled, that rest, one that came late, no way to make it */
 #define LABEL(i) (*(vu32 *)gcmGetLabelAddress(i))
 #define LABEL_FLIP 1       /* the system's own: not 0 from a flip's command until it is on the screen */
 #define LABEL_DRAWN 64     /* sPicture, once the RSX has drawn it */
@@ -702,15 +708,60 @@ static int video_blit_frame(const uint32_t *xrgb, uint32_t width, uint32_t heigh
     return 1;
 }
 
+static int video_bmp(const char *path, const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t stride_px) {
+    uint32_t x;
+    FILE *f;
+    uint32_t stride = (width * 3 + 3) & ~3u;
+    uint32_t data = stride * height;
+    uint8_t hdr[54];
+
+    if (pixels == NULL || width == 0 || width > 1920 || height == 0 || stride_px < width || (f = fopen(path, "wb")) == NULL) {
+        return 0;
+    }
+    memset(hdr, 0, sizeof(hdr));
+    hdr[0] = 'B'; hdr[1] = 'M';
+    hdr[2] = (uint8_t)(54 + data); hdr[3] = (uint8_t)((54 + data) >> 8);
+    hdr[4] = (uint8_t)((54 + data) >> 16); hdr[5] = (uint8_t)((54 + data) >> 24);
+    hdr[10] = 54;
+    hdr[14] = 40;
+    hdr[18] = (uint8_t)width; hdr[19] = (uint8_t)(width >> 8);
+    hdr[22] = (uint8_t)height; hdr[23] = (uint8_t)(height >> 8);
+    hdr[26] = 1;
+    hdr[28] = 24;
+    hdr[34] = (uint8_t)data; hdr[35] = (uint8_t)(data >> 8);
+    hdr[36] = (uint8_t)(data >> 16); hdr[37] = (uint8_t)(data >> 24);
+    fwrite(hdr, 1, sizeof(hdr), f);
+    {
+        uint32_t by;
+
+        for (by = 0; by < height; by++) {
+            const uint32_t *src = pixels + (size_t)(height - 1 - by) * stride_px;
+            uint8_t row[1920 * 3];
+
+            memset(row, 0, stride);
+            for (x = 0; x < width; x++) {
+                uint32_t c = src[x];
+
+                /* A BMP stores blue, green, red: the low byte is blue in both layouts. */
+                row[x * 3 + 0] = (uint8_t)c;
+                row[x * 3 + 1] = (uint8_t)(c >> 8);
+                row[x * 3 + 2] = (uint8_t)(c >> 16);
+            }
+            fwrite(row, 1, stride, f);
+        }
+    }
+    return fclose(f) == 0;
+}
+
 /* A picture the RSX drew in its own memory, copied by the RSX: RPCS3 shows the PPU nothing of what is drawn there. As
    many rows at a time as the buffer takes. */
-void Port_Ps3VideoTestDumpRsx(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height) {
+static uint32_t *video_read(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height) {
     gcmTransferScale scale;
     gcmTransferSurface surface;
     uint32_t *all, y, rows = VIDEO_SCALE_BUF_SIZE / (width * 4);
 
     if (!video_scale_map() || (all = malloc((size_t)width * height * 4)) == NULL) {
-        return;
+        return NULL;
     }
     memset(&scale, 0, sizeof(scale));
     scale.conversion = GCM_TRANSFER_CONVERSION_TRUNCATE;
@@ -736,8 +787,33 @@ void Port_Ps3VideoTestDumpRsx(uint32_t offset, uint32_t pitch, uint32_t width, u
         Port_Ps3VideoFinish();
         memcpy(all + (size_t)y * width, sScaleBuf, (size_t)width * rows * 4);
     }
+    return all;
+}
+
+void Port_Ps3VideoTestDumpRsx(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height) {
+    uint32_t *all = video_read(offset, pitch, width, height);
+
     Port_Ps3VideoTestDump("", all, width, height, width);
     free(all);
+}
+
+/* The panel's photo: a picture in the log's folder, foto_01.bmp on. Its number; 0: it was not written. */
+int Port_Ps3VideoPhoto(uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height) {
+    extern const char *Port_LogPath(const char *name);
+    uint32_t *all = video_read(offset, pitch, width, height);
+    char name[32];
+    struct stat st;
+    int i, ok = 0;
+
+    for (i = 1; all != NULL && i < 100 && !ok; i++) {
+        snprintf(name, sizeof(name), "foto_%02d.bmp", i);
+        if (stat(Port_LogPath(name), &st) != 0) {
+            ok = video_bmp(Port_LogPath(name), all, width, height, width) ? i : 0;
+            break;
+        }
+    }
+    free(all);
+    return ok;
 }
 
 /* The picture rectangle inside the display buffer: the game's 512 x 448 shape scaled to the screen's aspect.
@@ -1059,9 +1135,9 @@ static int video_flip(uint8_t back) {
         int64_t took = (int64_t)(now - sSentAt);
 
         sSentAt = now;
-        sStepUs = sSteady ? (sStepUs * 7 + (took < 50000 ? took : 50000)) / 8 : 33367;
-        if (sHadBetween && sStepUs > 37000) {
-            sAloneUs = now - sAloneTo > 30000000 ? 4000000 : sAloneUs < 256000000 ? sAloneUs * 2 : sAloneUs; /* (it went well for a while) */
+        sStepUs = sSteady ? (sStepUs * 15 + (took < 50000 ? took : 50000)) / 16 : 33367; /* (a late one or two are no matter) */
+        if (sHadBetween && sStepUs > 36500) {
+            sAloneUs = now - sAloneTo > 3000000 ? ALONE_US : sAloneUs < ALONE_MOST_US ? sAloneUs * 2 : sAloneUs; /* (it went well for a while) */
             sAloneTo = now + sAloneUs;
             sStepUs = 33367;
         }
@@ -1167,8 +1243,9 @@ int Port_Ps3VideoFps60(int on) {
     sRestUs = 0;
     sStepUs = 33367;
     sSentAt = sysGetSystemTime();
+    sSpare = 0;
     sAloneTo = 0;
-    sAloneUs = 2000000;
+    sAloneUs = ALONE_US;
     return on;
 }
 
@@ -1186,19 +1263,29 @@ int Port_Ps3VideoBetween(uint32_t *offset) {
 
     if (offset == NULL) {
         sBetween = -1;
+        gVideoAlone[3]++;
         return 0;
     }
-    if (!sFps60 || !sSteady || sSentAt < sAloneTo) {
+    if (!sFps60 || !sSteady || (sSentAt < sAloneTo && sCaptureFrom <= 0)) { /* (the captures make every step a late one) */
+        gVideoAlone[sSteady]++;
         return 0;
     }
     /* A step that comes late moves all that follow by a blank. If this picture would be ready even before the last one
-       of those that go before it is shown, with some time to spare, this step goes without and all are a blank earlier. */
+       of those that go before it is shown, with some time to spare, this step goes without and all are a blank earlier:
+       but only once that has been so for a while, as where the steps vary the next late one would only move them back. */
     left = video_flips_left();
-    if (left != 0) {
+    if (left != 0 && sCaptureFrom <= 0) {
         int64_t blank = 16683, since = (int64_t)(sysGetSystemTime() - gcmGetLastFlipTime()) % blank;
+        int64_t spare = left * blank - since - sRestUs;
 
-        if (sRestUs + 4000 < left * blank - since) {
-            return 0;
+        if (spare > 4000) {
+            if (++sSpare >= SPARE_STEPS || spare > 4000 + blank) { /* (or there are two to win) */
+                sSpare = 0;
+                gVideoAlone[2]++;
+                return 0;
+            }
+        } else {
+            sSpare = 0;
         }
     }
     sBetween = video_free(sRsxBack);
@@ -1271,7 +1358,11 @@ int Port_Ps3VideoTestWantsFrame(void) {
         extern int Port_Setting(const char *name, int def);
         sCaptureEvery = Port_Setting("test_capture_every", 0);
     }
-    if (gRsx3dPair != 0 || (sCaptureEvery > 0 && (sPresentCount % (uint32_t)sCaptureEvery) == 0)) {
+    if (sCaptureFrom < 0) {
+        extern int Port_Setting(const char *name, int def);
+        sCaptureFrom = Port_Setting("test_capture_from", 0);
+    }
+    if (gRsx3dPair != 0 || (sCaptureEvery > 0 && sPresentCount >= sCaptureFrom && (sPresentCount % (uint32_t)sCaptureEvery) == 0)) {
         sCaptureNext = 1;
     }
     if (!sCaptureNext) {
@@ -1285,54 +1376,12 @@ int Port_Ps3VideoTestWantsFrame(void) {
    name, so one frame can dump several views ("", "s", ...). */
 void Port_Ps3VideoTestDump(const char *tag, const uint32_t *pixels, uint32_t width, uint32_t height,
                            uint32_t stride_px) {
-    uint32_t x;
     char name[32];
-    FILE *f;
-    uint32_t stride = (width * 3 + 3) & ~3u;
-    uint32_t data = stride * height;
-    uint8_t hdr[54];
 
-    if (pixels == NULL || width == 0 || height == 0 || stride_px < width) {
-        return;
-    }
     snprintf(name, sizeof(name), "frame_%03d%s.bmp", sDumpCount, tag != NULL ? tag : "");
-    f = fopen(Port_WritePath(name), "wb");
-    if (f == NULL) {
+    if (!video_bmp(Port_WritePath(name), pixels, width, height, stride_px)) {
         return;
     }
-    memset(hdr, 0, sizeof(hdr));
-    hdr[0] = 'B'; hdr[1] = 'M';
-    hdr[2] = (uint8_t)(54 + data); hdr[3] = (uint8_t)((54 + data) >> 8);
-    hdr[4] = (uint8_t)((54 + data) >> 16); hdr[5] = (uint8_t)((54 + data) >> 24);
-    hdr[10] = 54;
-    hdr[14] = 40;
-    hdr[18] = (uint8_t)width; hdr[19] = (uint8_t)(width >> 8);
-    hdr[22] = (uint8_t)height; hdr[23] = (uint8_t)(height >> 8);
-    hdr[26] = 1;
-    hdr[28] = 24;
-    hdr[34] = (uint8_t)data; hdr[35] = (uint8_t)(data >> 8);
-    hdr[36] = (uint8_t)(data >> 16); hdr[37] = (uint8_t)(data >> 24);
-    fwrite(hdr, 1, sizeof(hdr), f);
-    {
-        uint32_t by;
-
-        for (by = 0; by < height; by++) {
-            const uint32_t *src = pixels + (size_t)(height - 1 - by) * stride_px;
-            uint8_t row[1920 * 3];
-
-            memset(row, 0, stride);
-            for (x = 0; x < width; x++) {
-                uint32_t c = src[x];
-
-                /* A BMP stores blue, green, red: the low byte is blue in both layouts. */
-                row[x * 3 + 0] = (uint8_t)c;
-                row[x * 3 + 1] = (uint8_t)(c >> 8);
-                row[x * 3 + 2] = (uint8_t)(c >> 16);
-            }
-            fwrite(row, 1, stride, f);
-        }
-    }
-    fclose(f);
     fprintf(stderr, "bt3-ps3: BMPDUMP %d%s present=%d %ux%u\n", sDumpCount, tag != NULL ? tag : "",
             sPresentCount, (unsigned)width, (unsigned)height);
     fflush(stderr);

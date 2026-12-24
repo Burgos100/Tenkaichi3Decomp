@@ -198,6 +198,9 @@ static inline void EftSurf_QueueTri(EftScrPos *scr0, EftScrPos *scr1, EftScrPos 
         pkt = (EftTriPkt *)gOtCur;
         gOtCur = (u32 *)(pkt + 1);
         EFT_SURF_FILL_PKT(pkt, c, abe, (f32 *)st0, (f32 *)st1);
+#ifdef PORT_PS3
+        pkt->prim |= 0x800; /* a surface of the stage (port/ps3/gs_rsx3d.c) */
+#endif
         l = layer;
         pkt->v[2].q = st2->z;
         if (!(layer < 2)) {
@@ -363,6 +366,9 @@ void EftSurf_DrawTriDirect(EftScrPos *scr0, EftScrPos *scr1, EftScrPos *scr2, Ve
         p = (EftTriGs *)Dma_BeginDirect();
         ctxt = i;
         p->prim = 0x1B | ((u64)abe << 6) | ((u64)ctxt << 9);
+#ifdef PORT_PS3
+        p->prim |= 0x800; /* a surface of the stage (port/ps3/gs_rsx3d.c) */
+#endif
         p->giftag[0] = 0xC400000000008001;
         p->giftag[1] = 0xF42142142160 + (ctxt << 4); /* TEX0_1 or TEX0_2 */
         p->nop = 0;

@@ -102,6 +102,9 @@ int Port_TestFight(int done) {
         }
         sLeaveAt = bench;
         chara[0] = 5, chara[1] = 0x25, stage = 1; /* the demo's pair number 8 */
+        if (option("test_stage", "BT3_STAGE") > 0) { /* another stage, and the controllers' (test_pads) if test_human */
+            stage = option("test_stage", "BT3_STAGE");
+        }
         fprintf(stderr, "test fight: %s screen\n", done == 0 ? "whole" : "split");
     } else {
         hp = option("test_ko", "BT3_TEST_KO");
@@ -113,8 +116,9 @@ int Port_TestFight(int done) {
     sOn = 1;
     Battle_ClearWork();
     BattleSetup_SetRule(bench > 0 && done == 1, 0, 8, 0, 4, stage, 0); /* single battle, no time limit */
-    BattleSetup_SetSide(0, 2, 0, 1, 1, 1, 0, NULL);
-    BattleSetup_SetSide(1, 2, 1, 1, 1, 1, 0, NULL);
+    i = option("test_human", "BT3_HUMAN") > 0 ? 0 : 2;
+    BattleSetup_SetSide(0, i, 0, 1, 1, 1, 0, NULL);
+    BattleSetup_SetSide(1, i, 1, 1, 1, 1, 0, NULL);
     for (i = 0; i < 2; i++) {
         BattleSetup_SetMember(i, 0, chara[i], 0, 0, CpuLevel_FromSetting(2), (float)hp, NULL);
     }

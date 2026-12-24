@@ -3,6 +3,7 @@
 #define PS3PANEL_H
 #include <stdint.h>
 extern int gPanelFps60; /* wanted: gs_rsx3d.c turns it on or off between two pictures, and says here if it cannot be */
+extern int gPanelPhoto; /* the next picture goes to a file */
 extern int gPanelFxOff; /* the effects that are off, by the bits of the PC version's fx_off (Port_FxOff) */
 void Panel_Init(void);
 void Panel_Pad(int socket, unsigned char *data);

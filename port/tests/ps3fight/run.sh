@@ -16,7 +16,7 @@ printf '%s\n' test_demo=1 test_draw_every=1000000 fps_unlock=1 "$@" > "$work/bt3
 run bt3-ps3 cp /usr/local/ps3dev/ppu/lib/librsx.a /w/
 run bt3-test-be bash -e -c '
 mkdir /tmp/o && cd /src/port/build
-for o in obj_ps3/*.o obj_ps3_data/*.o ps3/{gs_rsx3d,gs_interp3d,gs_rsx2d,plat_stub,ps3absent,ps3compat,ps3memory,snd_adx,snd_se,ps3mix,le,le_snd,le_chara,le_stage,le_battle,plat_libm,ps3softint,ps3memcpy}.o; do
+for o in obj_ps3/*.o obj_ps3_data/*.o ps3/{gs_rsx3d,ps3panel,gs_interp3d,gs_rsx2d,plat_stub,ps3absent,ps3compat,ps3memory,snd_adx,snd_se,ps3mix,le,le_snd,le_chara,le_stage,le_battle,plat_libm,ps3softint,ps3memcpy}.o; do
     powerpc64-linux-gnu-objcopy -R .gnu.attributes $o /tmp/o/$(basename $o)
 done
 wrap=$(printf -- "-Wl,--wrap=%s " main Progress_Main Port_StateTraceBlank GsDraw_FrameSkipTick stat opendir open clock_gettime nanosleep pthread_mutex_lock pthread_mutex_unlock scePad2Read sceGsSwapDBuff)
