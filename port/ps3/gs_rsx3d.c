@@ -210,6 +210,9 @@ static uint32_t clear_mask(uint32_t what) {
 static void take_back(u32 **idle, uint32_t bit) {
     if (*idle != NULL) {
         **idle = clear_mask(**idle & ~bit);
+        if (**idle == 0) {
+            (*idle)[-1] = 1u << 18 | 0x100u; /* NV4097_NO_OPERATION, one argument: nobody says what a clear of nothing does */
+        }
     }
     *idle = NULL;
 }

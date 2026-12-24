@@ -19,7 +19,7 @@ ppu-gcc $FLAGS ${FLOATS#-msoft-float} -fno-builtin port/src/plat_libm.c -o port/
 echo "== ps3softint"
 ppu-gcc $FLAGS $FLOATS port/ps3/ps3softint.c -o port/build/ps3/ps3softint.o
 echo "== ps3video"
-ppu-gcc $FLAGS $FLOATS port/ps3/ps3video.c -o port/build/ps3/ps3video.o
+ppu-gcc $FLAGS $FLOATS -mstrict-align port/ps3/ps3video.c -o port/build/ps3/ps3video.o
 echo "== ps3sync"
 ppu-gcc $FLAGS $FLOATS port/ps3/ps3sync.c -o port/build/ps3/ps3sync.o
 echo "== ps3audio"
@@ -45,10 +45,12 @@ ppu-gcc $FLAGS $FLOATS port/ps3/ps3compat.c -o port/build/ps3/ps3compat.o
 echo "== ps3absent"
 ppu-gcc $FLAGS $FLOATS port/ps3/ps3absent.c -o port/build/ps3/ps3absent.o
 echo "== gs_rsx2d, gs_rsx3d, gs_interp3d (hard float: librsx uses the hard-float ABI)"
-ppu-gcc $FLAGS -mhard-float port/ps3/gs_rsx2d.c -o port/build/ps3/gs_rsx2d.o
-ppu-gcc $FLAGS -mhard-float port/ps3/gs_rsx3d.c -o port/build/ps3/gs_rsx3d.o
+# -mstrict-align: a store of 8 bytes to an address that is a multiple of 4 stops the console's thread for good in video
+# memory, and the compiler copies a struct with them otherwise. RPCS3 lets it through.
+ppu-gcc $FLAGS -mhard-float -mstrict-align port/ps3/gs_rsx2d.c -o port/build/ps3/gs_rsx2d.o
+ppu-gcc $FLAGS -mhard-float -mstrict-align port/ps3/gs_rsx3d.c -o port/build/ps3/gs_rsx3d.o
 ppu-gcc $FLAGS -mhard-float port/ps3/gs_interp3d.c -o port/build/ps3/gs_interp3d.o
-ppu-gcc $FLAGS -mhard-float port/ps3/ps3panel.c -o port/build/ps3/ps3panel.o
+ppu-gcc $FLAGS -mhard-float -mstrict-align port/ps3/ps3panel.c -o port/build/ps3/ps3panel.o
 echo "== ps3memory"
 ppu-gcc $FLAGS $FLOATS -DPORT_PS3 -I. port/ps3/ps3memory.c -o port/build/ps3/ps3memory.o
 echo "== le (disc files to native order)"
