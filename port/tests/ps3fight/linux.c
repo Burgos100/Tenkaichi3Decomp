@@ -67,6 +67,7 @@ uint64_t sysGetTimebaseFrequency(void) { return 79800000; }
 const char *volatile gPortLastFile;
 unsigned gPortOversleepUs;
 void Port_DiagBlank(void) {}
+void Port_DiagSize(unsigned from, unsigned to, unsigned us, const uint32_t *times) {}
 void Port_DiagFrame(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d) {}
 uint64_t gListPart[16], gListPartAt; /* (ps3parts.h) */
 uint32_t gListCount[16];

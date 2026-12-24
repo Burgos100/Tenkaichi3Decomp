@@ -52,12 +52,15 @@ static void panel(void) {
     assert(gRsx3dHeight == 576 && sSaved == 576);
     told(0, 0); told(0, 0x4000); told(0, 0); told(0, 0x40);
     assert(gRsxOptions == RSX_SMOOTH && sSaved == 1);
-    told(0, 0); told(0, 0x4000); told(0, 0); told(0, 0x40);
-    assert(Port_FxOff(8) && !Port_FxOff(16) && sSaved == 8);
-    for (i = 0; i < 3 + ROWS; i++) { /* up, past the first to the last */
+    told(0, 0); told(0, 8);                                                 /* R1: the other tab, from its first row */
+    assert(sTab == 1 && sRow == 0);
+    for (i = 0; i < 4 + ROWS_FX; i++) { /* up, past the first to the last */
         told(0, 0); told(0, 0x1000);
     }
-    assert(sRow == 0 && sWritten == 0);
+    told(0, 0); told(0, 0x40);
+    assert(sRow == 3 && Port_FxOff(8) && !Port_FxOff(16) && sSaved == 8);
+    told(0, 0); told(0, 4); told(0, 0); told(0, 0x4000); told(0, 0); told(0, 0x8000); /* L1, and back to 448 */
+    assert(sTab == 0 && gRsx3dHeight == 448 && sWritten == 0);
     told(0, 0);
     assert(told(0, 0x20) == 0x10000 && sWritten == 1);                      /* closes; the circle is not for the game */
     assert(told(0, 0x20) == 0x10000 && told(0, 0) == 0 && told(0, 0x20) == 0x20 && told(1, 0x80) == 0x10000 && told(1, 0) == 0);

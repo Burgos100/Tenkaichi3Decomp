@@ -6,8 +6,13 @@
  *   - a line for each stretch of one scene, every STRETCH_S at the most: the picture's time and its parts, what the
  *     sound and the reading took, the memory; and a second one with the drawing's own parts, for a step whose picture
  *     is drawn and for one whose picture is skipped;
- *   - a line for each menu picture of more than LATE_NS, SLOW_LINES at the most: what the game's thread did in it;
- *   - if the game stands still for STALL_S: the last file it read and the last it printed.
+ *   - a line for each menu picture of more than LATE_NS, SLOW_LINES at the most, and for SLOW_FIGHT of a fight's in each
+ *     stretch: what the game's thread did in it;
+ *   - who fights and where, and each change of the scene's size that nobody asked for (scene_height=0);
+ *   - after each fight and at the end, a line for each way of drawing that was used: the pictures on the screen a second
+ *     and how the RSX's times are spread;
+ *   - if the game stands still for STALL_S, and again after twice that: the last file it read, the last it printed, and
+ *     where the drawing and the RSX are.
  * It is written with LV2's own calls: the C library's locks are the game thread's.
  */
 #include <stdarg.h>
@@ -20,7 +25,9 @@
 #include <sys/systime.h>
 #include <sys/thread.h>
 #include <ppu-lv2.h>
+#include <rsx/rsx.h>
 #include "ps3_config.h"
+#include "ps3auto.h"
 #include "ps3diag.h"
 #include "ps3panel.h"
 #include "ps3parts.h"
@@ -29,10 +36,15 @@
 #define STRETCH_S 20
 #define LATE_NS 36000000u
 #define SLOW_LINES 60
+#define SLOW_FIGHT 4
+#define SLOW_RING 64
+#define FIGHT 3 /* BtlSeq_GetState: they fight */
+#define SPREAD 100
 
 extern int Port_Setting(const char *name, int def); /* plat_settings.c */
 extern int gRsx3dHeight;
 extern uint32_t gRsx3dSize[2], gRsx3dSteps[3]; /* gs_rsx3d.c */
+extern unsigned GsGpu_Broken(void);
 extern unsigned Port_HeapUsedKb(void);              /* ps3memory.c */
 extern void Port_AudioStats(unsigned *late, unsigned *worstUs); /* ps3audio.c */
 extern unsigned gPortVBlanks;     /* plat_stub.c */
@@ -42,6 +54,8 @@ extern int gPortMenuMode;
 extern uint32_t gBtlSeq; /* the game's */
 extern int BtlSeq_GetState(void);
 extern int Battle_IsSplitScreen(void);
+extern int BtlStage_GetId(void);
+extern struct { int chara, costume, variant; } *BattleSide_GetMember(int side, int index);
 extern void Port_Ps3VideoTimes(uint64_t *waitNs, uint64_t *rsxNs, uint32_t *pictures); /* ps3video.c */
 
 const char *volatile gPortLastFile = "-"; /* plat_fcache.c */
@@ -65,9 +79,17 @@ uint32_t gListCount[COUNTS], gRsxSecDraws[SECS];
 int gListPartNow = PART_NONE;
 static volatile uint64_t sPart[2][PARTS], sLists[2];
 
-/* The menus' slow pictures, written down by the game's thread and put in the log by the log's. */
-static struct { uint64_t at; unsigned skipped, rest, list, held, slept, reads, kb, readUs, part[PARTS]; char file[32]; } sSlow[SLOW_LINES];
-static volatile unsigned sSlowCount;
+static const char *const kPart[PARTS] = {"VIF", "programas VU", "GIF", "subidas", "resumen", "texturas", "estado", "constantes", "vertices", "RSX", "intermedia", "pantalla", "nada"};
+
+/* The slow pictures, written down by the game's thread and put in the log by the log's. */
+static struct { uint64_t at; unsigned menu, chip, lines, skipped, rest, list, held, slept, reads, kb, readUs, part[PARTS]; char file[32]; } sSlow[SLOW_RING];
+static volatile unsigned sSlowCount, sSlowFight; /* (of a fight: in this stretch) */
+
+/* The steps by their time and by the RSX's, in ms; and the fights', by what they were drawn with (kind_of). */
+static volatile uint32_t sSpread[2][SPREAD];
+static struct { uint64_t ns, chipNs; uint32_t steps, shown, late, chip[SPREAD]; } sKind[24];
+static struct { uint64_t at; unsigned from, to, us, times[2]; } sSizes[32]; /* a ring: Port_DiagSize */
+static volatile unsigned sSizeCount;
 static unsigned sGameReads, sGameReadBytes, sGameReadUs; /* the game's thread's, of the present picture */
 static char sGameReadFile[32], sOpened[32]; /* (ends of paths) */
 static uint64_t sListWas[PARTS]; /* the parts of the last list that was drawn */
@@ -132,9 +154,83 @@ static void put_tail(void) {
     put("ultimos mensajes: %s", text);
 }
 
+/* The ms that `percent` of the steps do not go over. */
+static unsigned spread(const uint32_t *n, unsigned percent) {
+    uint64_t all = 0, at = 0;
+    unsigned i;
+
+    for (i = 0; i < SPREAD; i++) {
+        all += n[i];
+    }
+    for (i = 0; i < SPREAD - 1 && (at += n[i]) * 100 < all * percent; i++) {
+    }
+    return i + 1;
+}
+
+static void put_spread(void) {
+    static uint32_t before[2][SPREAD];
+    uint32_t n[2][SPREAD];
+    unsigned i, k;
+
+    for (k = 0; k < 2; k++) {
+        for (i = 0; i < SPREAD; i++) {
+            uint32_t now = sSpread[k][i];
+            n[k][i] = now - before[k][i];
+            before[k][i] = now;
+        }
+    }
+    put("  reparto, en ms que no pasan la mitad, 90 y 99 de cada 100 pasos: paso entero %u, %u y %u; chip %u, %u y %u", spread(n[0], 50), spread(n[0], 90),
+        spread(n[0], 99), spread(n[1], 50), spread(n[1], 90), spread(n[1], 99));
+}
+
+static unsigned kind_of(void) {
+    unsigned lines = gRsx3dSize[1];
+    return (lines > 576 ? 2u : lines > 448 ? 1u : 0u) * 8 + (gPanelFps60 != 0) * 4u + ((gRsxOptions & RSX_SMOOTH) != 0) * 2u + (sSplit != 0);
+}
+
+/* All the fights until now. */
+static void put_kinds(void) {
+    static const char *const kLines[3] = {"448", "576", "720"};
+    unsigned i;
+
+    for (i = 0; i < sizeof(sKind) / sizeof(sKind[0]); i++) {
+        uint32_t n = sKind[i].steps;
+        unsigned ms = (unsigned)(sKind[i].ns / 1000000u), rate = ms != 0 ? (unsigned)(sKind[i].shown * 10000ull / ms) : 0, chip = (unsigned)(sKind[i].chipNs / 100000u / (n != 0 ? n : 1));
+
+        if (n >= 30) {
+            put("RESUMEN del combate%s a %s lineas, 60 fps %s, bordes suaves %s: %u s, %u.%u imagenes por segundo en pantalla, %u de cada 100 pasos tarde; "
+                "chip por paso %u.%u ms de media, 90 de cada 100 en menos de %u y 99 en menos de %u", i & 1 ? " a pantalla dividida" : "", kLines[i / 8], i & 4 ? "si" : "no",
+                i & 2 ? "si" : "no", ms / 1000, rate / 10, rate % 10, sKind[i].late * 100 / n, chip / 10, chip % 10, spread(sKind[i].chip, 90), spread(sKind[i].chip, 99));
+        }
+    }
+}
+
+static void put_sizes(void) {
+    static unsigned done;
+
+    for (; done < __atomic_load_n(&sSizeCount, __ATOMIC_ACQUIRE); done++) {
+        unsigned i = done % 32, ms = (unsigned)((sSizes[i].at - sStart) / 1000);
+        put("tamano automatico, %u.%03u: de %u a %u lineas; el chip pedia %u us con su margen (caben %u); calcula que 576 cuesta %u y 720 %u de cada 100 del anterior",
+            ms / 1000, ms % 1000, sSizes[i].from, sSizes[i].to, sSizes[i].us, AUTO_LIMIT, sSizes[i].times[0], sSizes[i].times[1]);
+    }
+}
+
+static int heat(int of, u32 *value) {
+    lv2syscall2(383, (u64)of, (u64)value); /* sys_sm_get_temperature */
+    return_to_user_prog(int);
+}
+
+/* The processor's and the RSX's temperature, where the system tells it. */
+static void put_heat(void) {
+    u32 cpu = 0, rsx = 0;
+
+    if (heat(0, &cpu) == 0 && heat(1, &rsx) == 0 && cpu != 0) {
+        put("  temperatura: procesador %u, chip grafico %u grados", cpu >> 24, rsx >> 24);
+    }
+}
+
 /* A step's drawing in microseconds and its parts, since the last call. */
 static void put_parts(int skipped, char *text, size_t size) {
-    static const char *const kName[PART_WAIT] = {"VIF", "programas VU", "GIF", "subidas", "resumen", "texturas", "estado", "constantes", "vertices", "RSX", "intermedia"};
     static uint64_t before[2][PARTS], lists[2];
     uint64_t n = sLists[skipped] - lists[skipped], d = (n != 0 ? n : 1) * sysGetTimebaseFrequency();
     unsigned us[PART_WAIT], all = 0, i, at;
@@ -148,7 +244,7 @@ static void put_parts(int skipped, char *text, size_t size) {
     }
     at = (unsigned)snprintf(text, size, "%u a %u us:", (unsigned)n, all);
     for (i = 0; i < PART_WAIT && at < size; i++) {
-        at += (unsigned)snprintf(text + at, size - at, "%s %s %u", i == 0 ? "" : " +", kName[i], us[i]);
+        at += (unsigned)snprintf(text + at, size - at, "%s %s %u", i == 0 ? "" : " +", kPart[i], us[i]);
     }
 }
 
@@ -244,6 +340,9 @@ static void stretch(const char *scene, const char *with, unsigned seconds, unsig
         scene, gRsx3dSize[0], gRsx3dSize[1], seconds, (unsigned)n, gPortSkipped - skipped, slow - slowBefore, (h + s + r) / 10, (h + s + r) % 10, r / 10, r % 10,
         h / 10, h % 10, s / 10, s % 10, worst / 10, worst % 10, (l - w) / 10, (l - w) % 10, w / 10, w % 10, g / 10, g % 10, late - lateBefore, mixUs, kb, ms, (unsigned)(sReads - reads), bestSecond / 1024, worstRead,
         gPortOversleepUs, free_kb(), Port_HeapUsedKb(), gPortLastFile);
+    put_spread();
+    put_heat();
+    put("  lo fijo en memoria de video: %x (0: bien)", GsGpu_Broken());
     put_parts(0, drawn, sizeof(drawn));
     put_parts(1, skippedOnes, sizeof(skippedOnes));
     put("  dibujo por paso: dibujados %s; saltados %s", drawn, skippedOnes);
@@ -266,24 +365,25 @@ static void stretch(const char *scene, const char *with, unsigned seconds, unsig
     waited = waitNs;
     rsx = rsxNs;
     picturesBefore = pictures;
+    sSlowFight = 0;
 }
 
 static void put_slow(void) {
     static unsigned done;
 
     for (; done < __atomic_load_n(&sSlowCount, __ATOMIC_ACQUIRE); done++) {
-        unsigned *p = sSlow[done].part, i, all = sSlow[done].rest + sSlow[done].held + sSlow[done].slept;
+        unsigned at = done % SLOW_RING, *p = sSlow[at].part, i, all = sSlow[at].rest + sSlow[at].held + sSlow[at].slept;
         uint64_t hz = sysGetTimebaseFrequency();
-        unsigned us[PARTS], ms = (unsigned)((sSlow[done].at - sStart) / 1000);
+        unsigned us[PARTS], ms = (unsigned)((sSlow[at].at - sStart) / 1000);
 
         for (i = 0; i < PARTS; i++) {
             us[i] = (unsigned)((uint64_t)p[i] * 1000000u / hz);
         }
-        put("  imagen lenta de menu, %u.%03u%s: %u us = logica %u (de ella lectura %u: %u veces, %u KB, %s) + espera al dibujo %u + "
-            "espera %u; dibujo %u (VIF %u, GIF %u, subidas %u, resumen %u, texturas %u, RSX %u, pantalla %u)",
-            ms / 1000, ms % 1000, sSlow[done].skipped ? " (saltada)" : "", all, sSlow[done].rest, sSlow[done].readUs, sSlow[done].reads,
-            sSlow[done].kb, sSlow[done].file, sSlow[done].held, sSlow[done].slept, sSlow[done].list, us[PART_VIF] + us[PART_VU], us[PART_GIF],
-            us[PART_UPLOAD], us[PART_HASH], us[PART_TEXTURE], us[PART_RSX], us[PART_WAIT]);
+        put("  imagen lenta de %s, %u.%03u%s: %u us = logica %u (de ella lectura %u: %u veces, %u KB, %s) + espera al dibujo %u + "
+            "espera %u; dibujo %u (VIF %u, GIF %u, subidas %u, resumen %u, texturas %u, RSX %u, pantalla %u); chip en la ultima acabada %u us, a %u lineas",
+            sSlow[at].menu ? "menu" : "combate", ms / 1000, ms % 1000, sSlow[at].skipped ? " (saltada)" : "", all, sSlow[at].rest, sSlow[at].readUs, sSlow[at].reads,
+            sSlow[at].kb, sSlow[at].file, sSlow[at].held, sSlow[at].slept, sSlow[at].list, us[PART_VIF] + us[PART_VU], us[PART_GIF],
+            us[PART_UPLOAD], us[PART_HASH], us[PART_TEXTURE], us[PART_RSX], us[PART_WAIT], sSlow[at].chip, sSlow[at].lines);
     }
 }
 
@@ -304,6 +404,7 @@ static void watch(void *arg) {
     for (;;) {
         sysUsleep(1000000);
         put_slow();
+        put_sizes();
         if (sReadBytes - bytes > best) {
             best = (unsigned)(sReadBytes - bytes);
         }
@@ -314,8 +415,11 @@ static void watch(void *arg) {
             }
             blank = gPortVBlanks;
             still = 0;
-        } else if (++still == STALL_S) {
+        } else if (++still == STALL_S || still == 2 * STALL_S) {
+            gcmControlRegister *chip = gcmGetControlRegister();
             put("PARADO desde hace %u s (refresco %u); ultimo archivo %s, memoria libre %u KB", still, blank, gPortLastFile, free_kb());
+            put("  el dibujo esta en: %s, a %u lineas; ordenes del chip: escritas %08x, leidas %08x, referencia %08x", kPart[gListPartNow], gRsx3dSize[1],
+                chip != NULL ? (unsigned)chip->put : 0, chip != NULL ? (unsigned)chip->get : 0, chip != NULL ? (unsigned)chip->ref : 0);
             put_tail();
         }
         second++;
@@ -359,10 +463,35 @@ static void check_data(void) {
     put("datos del disco: %u de %u archivos bien", i - bad, i);
 }
 
+/* bt3_settings.txt as it is, on one line. */
+static void put_settings(void) {
+    char text[1000];
+    u64 n = 0, i, at = 0;
+    s32 fd;
+
+    if (sysLv2FsOpen(Port_WritePath("bt3_settings.txt"), SYS_O_RDONLY, &fd, 0, NULL, 0) != 0) {
+        put("sin bt3_settings.txt propio");
+        return;
+    }
+    if (sysLv2FsRead(fd, text, sizeof(text) - 1, &n) != 0) {
+        n = 0;
+    }
+    sysLv2FsClose(fd);
+    for (i = 0; i < n; i++) { /* what is not a letter is a space, and there is one at a time */
+        char c = text[i] > ' ' && text[i] <= '~' ? text[i] : ' ';
+        if (c != ' ' || (at != 0 && text[at - 1] != ' ')) {
+            text[at++] = c;
+        }
+    }
+    text[at] = '\0';
+    put("ajustes: %s", text);
+}
+
 static void closing(void) {
     static int times;
     if (times++ == 0) {
         put("el juego termina");
+        put_kinds();
         put_tail();
     } else {
         put("todo cerrado");
@@ -393,6 +522,7 @@ void Port_DiagStart(const char *program) {
     put("BT3 para PS3, compilado " __DATE__ " " __TIME__);
     put("programa %s; se escribe en %s", program != NULL ? program : "?", Port_WritePath(""));
     check_data();
+    put_settings();
     if (Port_Setting("test_stderr_log", 0) == 0) {
         stderr->_write = tail_write;
     }
@@ -418,16 +548,65 @@ int Port_DiagStage(const char *what) {
 /* Once a blank, on the game's thread. */
 void Port_DiagBlank(void) {
     static int menu = -1, battle = -2;
-    int m = gPortMenuMode, b = gBtlSeq != 0 ? BtlSeq_GetState() : -1;
+    int was, m = gPortMenuMode, b = gBtlSeq != 0 ? BtlSeq_GetState() : -1;
 
     if (sOn && (m != menu || b != battle)) {
         menu = sMenu = m;
+        was = battle;
         battle = sBattle = b;
         sSplit = b >= 0 && Battle_IsSplitScreen();
         sScenes++;
+        if (was == FIGHT) {
+            put_kinds();
+        }
         put("escena: %s, combate en fase %d; memoria libre %u KB, monton C %u KB, ultimo archivo %s", m ? "menus" : "juego", b, free_kb(),
             Port_HeapUsedKb(), gPortLastFile);
+        if (b == FIGHT) {
+            put("pelea: escenario %d, personaje %d (traje %d) contra %d (traje %d)%s", BtlStage_GetId(), BattleSide_GetMember(0, 0)->chara, BattleSide_GetMember(0, 0)->costume,
+                BattleSide_GetMember(1, 0)->chara, BattleSide_GetMember(1, 0)->costume, sSplit ? ", pantalla dividida" : "");
+        }
     }
+}
+
+/* The scene's size has changed by itself: `us`, what the RSX took by Auto_Step's count. On the drawing's thread: the log's writes it. */
+void Port_DiagSize(unsigned from, unsigned to, unsigned us, const uint32_t times[2]) {
+    unsigned n = sSizeCount, i = n % 32;
+
+    sSizes[i].at = sysGetSystemTime();
+    sSizes[i].from = from;
+    sSizes[i].to = to;
+    sSizes[i].us = us;
+    sSizes[i].times[0] = times[0];
+    sSizes[i].times[1] = times[1];
+    __atomic_store_n(&sSizeCount, n + 1, __ATOMIC_RELEASE);
+}
+
+/* Counts a step, and gives what the RSX took for the last that it ended, in us. */
+static unsigned count_step(uint64_t all) {
+    static uint64_t rsxWas;
+    static uint32_t stepsWas, betweenWas, lastUs;
+    uint64_t waitNs, rsxNs;
+    uint32_t steps, between = gListCount[COUNT_BETWEEN], ms = (uint32_t)(all / 1000000u);
+
+    Port_Ps3VideoTimes(&waitNs, &rsxNs, &steps);
+    if (steps != stepsWas) {
+        lastUs = (uint32_t)((rsxNs - rsxWas) / 1000u / (steps - stepsWas));
+        sSpread[1][lastUs / 1000 < SPREAD ? lastUs / 1000 : SPREAD - 1]++;
+    }
+    sSpread[0][ms < SPREAD ? ms : SPREAD - 1]++;
+    if (sBattle == FIGHT && !sMenu) {
+        unsigned k = kind_of();
+        sKind[k].ns += all;
+        sKind[k].chipNs += lastUs * 1000ull;
+        sKind[k].steps++;
+        sKind[k].shown += steps - stepsWas + (between - betweenWas);
+        sKind[k].late += all > LATE_NS;
+        sKind[k].chip[lastUs / 1000 < SPREAD ? lastUs / 1000 : SPREAD - 1]++;
+    }
+    rsxWas = rsxNs;
+    stepsWas = steps;
+    betweenWas = between;
+    return lastUs;
 }
 
 void Port_DiagPanel(const char *setting, int on) {
@@ -437,7 +616,9 @@ void Port_DiagPanel(const char *setting, int on) {
 
 /* Before a step's list is handed over: the times since the one before it was, which are all of that one's. */
 void Port_DiagFrame(unsigned long long listNs, unsigned long long heldNs, unsigned long long sleptNs, unsigned long long restNs) {
+    static unsigned sSlowMenu;
     unsigned long long all = heldNs + sleptNs + restNs;
+    unsigned chip = count_step(all);
 
     sListNs += listNs;
     sHeldNs += heldNs;
@@ -446,8 +627,12 @@ void Port_DiagFrame(unsigned long long listNs, unsigned long long heldNs, unsign
     sFrames++;
     if (all > LATE_NS) {
         sLate++;
-        if (sMenu && sSlowCount < SLOW_LINES) {
-            unsigned n = sSlowCount, i;
+        if (sMenu ? sSlowMenu++ < SLOW_LINES : sBattle == FIGHT && sSlowFight++ < SLOW_FIGHT) {
+            unsigned c = sSlowCount, n = c % SLOW_RING, i;
+
+            sSlow[n].menu = (unsigned)sMenu;
+            sSlow[n].chip = chip;
+            sSlow[n].lines = gRsx3dSize[1];
 
             sSlow[n].at = sysGetSystemTime();
             sSlow[n].skipped = (unsigned)sSkippedWas;
@@ -462,7 +647,7 @@ void Port_DiagFrame(unsigned long long listNs, unsigned long long heldNs, unsign
             for (i = 0; i < PARTS; i++) {
                 sSlow[n].part[i] = (unsigned)sListWas[i];
             }
-            __atomic_store_n(&sSlowCount, n + 1, __ATOMIC_RELEASE);
+            __atomic_store_n(&sSlowCount, c + 1, __ATOMIC_RELEASE);
         }
     }
     sGameReads = sGameReadBytes = sGameReadUs = 0;

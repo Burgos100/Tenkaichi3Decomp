@@ -22,6 +22,7 @@
 #include "gs/gs_2d.h"
 #include "gs_interp3d.h"
 #include "ps3auto.h"
+#include "ps3diag.h"
 #include "ps3panel.h"
 #include "ps3video.h"
 #include "ps3parts.h"
@@ -130,6 +131,8 @@ static const void *const kProg[PROGS] = {gs_vpo, vu0_vpo, vu4_vpo, vu6_vpo};
 static void *sProgCode[PROGS];
 static const void *const kFp[FPS] = {gs_fpo, table_fpo, edge_fpo, short_fpo, solid_fpo, smooth_fpo};
 static uint32_t sFpOff[FPS], sFpNow; /* the one that is loaded */
+static const uint32_t *sWhite;
+static const uint8_t *sFpCode;
 
 static int sProg;       /* what the RSX has now; -1: unknown */
 static State sNow;
@@ -936,6 +939,10 @@ static int state_make(int ctx, State *s) {
         sSurf[at].ok = 1;
     }
     if (table) {
+        /* the passes that colour the picture, switched off: those that only write alpha feed the glow */
+        if ((sFog && (s->mask & ~GCM_COLOR_MASK_A) && Port_FxOff(4)) || (t0->cbp == 0x3E94 && Port_FxOff(2))) {
+            return 0;
+        }
         s->fp = FP_TABLE;
         s->table = table_get(t0, sFog);
         s->tex = sFog ? sDepthOff : sSurf[AT_IDS].off;
@@ -952,6 +959,9 @@ static int state_make(int ctx, State *s) {
     } else if (sEdge != 0 && at == AT_PIC && !tme && gGs.primd.abe && (uint8_t)gGs.alpha[ctx] == 0x52) {
         /* the last pass of the outline (ObjOutline_Draw): a dark rectangle by an alpha that those before it made out of
            the objects' numbers and the 16-bit page; here the program looks for the edges itself */
+        if (Port_FxOff(1)) {
+            return 0;
+        }
         s->fp = FP_EDGE;
         s->table = sEdge;
         s->tex = sSurf[AT_IDS].off;
@@ -1536,6 +1546,7 @@ static void scene_size(int between) {
     static uint64_t rsxWas;
     static uint32_t stepsWas;
     static int now, part; /* test_chip_part=N: as if the RSX took one part in N; RPCS3's is too slow to see the sizes change */
+    static int turn = -1, turns; /* test_size_turn=N: another size every N steps */
     uint64_t waitNs, rsxNs;
     uint32_t tw, th, steps, i;
     int size = gRsx3dHeight <= PIC_H ? 0 : gRsx3dHeight <= MID_H ? 1 : 2;
@@ -1550,6 +1561,13 @@ static void scene_size(int between) {
         size = Auto_Step(&own, sysGetSystemTime(), us / (uint32_t)part);
     } else if (gRsx3dHeight == 0) {
         size = own.size;
+    }
+    if (turn < 0) {
+        turn = Port_Setting("test_size_turn", 0);
+    }
+    if (turn > 0) {
+        static const uint8_t order[6] = {0, 1, 2, 0, 2, 1};
+        size = order[turns++ / turn % 6];
     }
     rsxWas = rsxNs;
     stepsWas = steps;
@@ -1570,6 +1588,9 @@ static void scene_size(int between) {
     }
     sDepthOff = sSizeOff[size][3];
     gRsx3dSize[0] = tw;
+    if (gRsx3dHeight == 0) {
+        Port_DiagSize(gRsx3dSize[1], lines(AT_PIC), own.was, own.times);
+    }
     gRsx3dSize[1] = lines(AT_PIC);
     sFresh = 1;
 }
@@ -1647,11 +1668,15 @@ static uint32_t between(void) {
     return off;
 }
 
-static void panel_rect(float x0, float y0, float x1, float y1, unsigned rgba) {
-    const uint8_t c[4] = {(uint8_t)(rgba >> 24), (uint8_t)(rgba >> 16), (uint8_t)(rgba >> 8), (uint8_t)rgba};
+static void panel_quad(int x, int y, int w, int h, int u, int v, int tw, int th, unsigned rgba) {
+    uint8_t c[4];
+    int i;
 
+    for (i = 0; i < 4; i++) { /* 0x80 is one */
+        c[i] = (uint8_t)(((rgba >> (24 - 8 * i) & 0xFF) * 128 + 127) / 255);
+    }
     if (sGsUsed + 12 <= GS_VERTS) {
-        gs_rect(x0, y0, x1, y1, 0.0f, c, 0.0f, 0.0f, 0.0f, 0.0f);
+        gs_rect((float)x, (float)y, (float)(x + w), (float)(y + h), 0.0f, c, (float)u / PANEL_W, (float)v / PANEL_H, (float)(u + tw) / PANEL_W, (float)(v + th) / PANEL_H);
     }
 }
 
@@ -1660,8 +1685,13 @@ static void panel(void) {
 
     s.at = AT_OUT;
     s.blend = blend_key(0x44, 1);
-    gs_state(&s, PIC_W, PIC_H);
-    Panel_Draw(panel_rect);
+    s.tex = sWhiteOff + 128;
+    s.texdim = PANEL_W << 16 | PANEL_H;
+    s.texmode |= 1;
+    s.func[0] = 1.0f;
+    s.func[2] = 0.0f;
+    gs_state(&s, 1280.0f, 720.0f);
+    Panel_Draw(panel_quad);
 }
 
 /* fps60 as the panel wants it, between two pictures. */
@@ -1767,6 +1797,23 @@ static void measure_depth(void) {
     sGsUsed = 0;
 }
 
+/* What every picture is drawn with and is written once, at the start: is it still there? 0, or what is not (ps3diag.c). */
+unsigned GsGpu_Broken(void) {
+    unsigned bad = 0, i;
+    uint32_t size;
+    void *code;
+
+    if (sWhite == NULL) {
+        return 0;
+    }
+    bad |= *(const volatile uint32_t *)sWhite != 0x80808080u;
+    for (i = 0; i < FPS; i++) {
+        rsxFragmentProgramGetUCode((const rsxFragmentProgram *)kFp[i], &code, &size);
+        bad |= (unsigned)(memcmp(sFpCode + i * 1024, code, size) != 0) << (i + 1);
+    }
+    return bad;
+}
+
 int GsGpu_Init(void) {
     uint32_t size, i;
     void *code, *fp, *work, *outDepth, *big;
@@ -1777,7 +1824,7 @@ int GsGpu_Init(void) {
     }
     sPic = rsxMemalign(VIDEO_TILE_ALIGN, 3 * PIC_PITCH * PIC_ROWS); /* and its two copies */
     sDepth = rsxMemalign(VIDEO_TILE_ALIGN, PIC_PITCH * PIC_ROWS);
-    white = rsxMemalign(128, 128);
+    white = rsxMemalign(128, 128 + PANEL_W * PANEL_H * 4); /* and the panel's letters */
     fp = rsxMemalign(128, FPS * 1024);
     work = rsxMemalign(128, BIG_SIZE / 2 + (256 * 256 + 128 * 128 + 2 * 64 * 64) * 4);
     sTable = rsxMemalign(128, 2 * TABLES * 1024);
@@ -1823,6 +1870,9 @@ int GsGpu_Init(void) {
         }
     }
     white[0] = 0x80808080u; /* 1.0 as in GS memory: a colour alone is written as it is */
+    sWhite = white;
+    sFpCode = fp;
+    Panel_Texture(white + 32);
     for (i = 0; i < PROGS; i++) {
         rsxVertexProgramGetUCode((const rsxVertexProgram *)kProg[i], &sProgCode[i], &size);
     }
