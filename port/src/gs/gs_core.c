@@ -3050,6 +3050,44 @@ static int draw_sprite_fill(Target *sf, int ctx, const Vertex *a, const Vertex *
     return 1;
 }
 
+#if defined(PORT_PS3)
+/* A flat colour blended over two whole pages of 64 pixels across: what the game does to its fighters' palettes
+   (gfxm_d_c.c ObjDraw_AddClutPass), up to four times a step, drawn or not. pixel()'s arithmetic, once for each value
+   a byte can have; pixel by pixel it was some 2 ms of the console's for each. */
+static int draw_sprite_pages(Target *sf, int ctx, const Vertex *a, const Vertex *b) {
+    uint64_t al = gs.alpha[ctx];
+    const GsFrame *fd = &gs.framed[ctx];
+    const GsScissor *sd = &gs.scissord[ctx];
+    uint32_t col = vcol(b), keep = fd->fbmsk, set = col & 0xFF000000u & ~keep, to[3][256], *w, i, k;
+    int c = ((al >> 4) & 3) == 0 ? (int)(col >> 24) : (int)((al >> 32) & 0xFF);
+
+    if (gs.primd.texture || !gs.primd.abe || ((al >> 4) & 3) == 1 || gs.testd[ctx].ate || (gs.testd[ctx].zte && gs.testd[ctx].ztst != 1) ||
+        !gs.zbufd[ctx].zmsk || fd->psm != 0 || fd->fbw != 1 || fd->fbp > 510 || sd->x0 != 0 || sd->y0 != 0 || sd->x1 != 63 || sd->y1 != 63 ||
+        a->x != 0.0f || a->y != 0.0f || b->x != 64.0f || b->y != 64.0f) {
+        return 0;
+    }
+    for (k = 0; k < 3; k++) {
+        int s = (int)((col >> (8 * k)) & 0xFF);
+
+        for (i = 0; i < 256; i++) {
+            int d = (int)i, A = (al & 3) == 0 ? s : (al & 3) == 1 ? d : 0, B = ((al >> 2) & 3) == 0 ? s : ((al >> 2) & 3) == 1 ? d : 0;
+            int v = (((A - B) * c) >> 7) + (((al >> 6) & 3) == 0 ? s : ((al >> 6) & 3) == 1 ? d : 0);
+
+            to[k][i] = (uint32_t)(v < 0 ? 0 : v > 255 ? 255 : v) << (8 * k) & ~keep;
+        }
+    }
+    w = &sVram[(uint32_t)fd->fbp * 2048];
+    for (i = 0; i < 4096; i++) {
+        uint32_t d = w[i];
+
+        w[i] = (d & keep) | set | to[0][d & 0xFF] | to[1][(d >> 8) & 0xFF] | to[2][(d >> 16) & 0xFF];
+    }
+    sf->drawn += 4096;
+    sPix[3] += 4096;
+    return 1;
+}
+#endif
+
 static void draw_sprite(Target *sf, int ctx, const Vertex *a, const Vertex *b) {
     float x0 = a->x, x1 = b->x, y0 = a->y, y1 = b->y;
     int xa, xb, ya, yb, x, y;
@@ -4828,6 +4866,9 @@ static void vertex(uint32_t x, uint32_t y, uint32_t z, int kick) {
                         blk_change((fb * 32 + b) & 0x3FFF);
                     }
                     gGsUploads++;
+#endif
+#if defined(PORT_PS3)
+                    if (!draw_sprite_pages(sf, ctx, &vv[0], &vv[1]))
 #endif
                     draw_sprite(sf, ctx, &vv[0], &vv[1]);
                     gGsPageGen[fb]++;

@@ -305,14 +305,15 @@ static void run_flush(void) {
 
 static void between_draw(int kind, int ctx, const State *s, uint32_t name, const float *corner);
 
+/* (Read as they are: -mstrict-align turns a memcpy of 8 of a float's bytes into 8 loads, 8 stores and a wait for them.) */
 static int differ(const float *a, const float *b, uint32_t vectors) {
-    uint64_t d = 0, x, y;
+    typedef uint64_t Pair __attribute__((may_alias));
+    const Pair *x = (const Pair *)(const void *)a, *y = (const Pair *)(const void *)b;
+    uint64_t d = 0;
     uint32_t i;
 
     for (i = 0; i < vectors * 2; i++) {
-        memcpy(&x, a + i * 2, 8);
-        memcpy(&y, b + i * 2, 8);
-        d |= x ^ y;
+        d |= x[i] ^ y[i];
     }
     return d != 0;
 }
