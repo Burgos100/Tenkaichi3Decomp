@@ -152,3 +152,18 @@ que en la copia solo cambian constantes y el búfer de destino.
 - `test_bench=N`: dos combates iguales en todas las compilaciones, uno entero y otro dividido.
 - `TRACE=1 port/tests/ps3spu/draw.sh`: milisegundos de una lista guardada (`capture.sh`), por función y por motivo:
   trabajo, memoria, vídeo, saltos, código. Los costes se cambian con `PPE_COST`.
+
+## Prueba 9 (24 de diciembre), pantalla dividida, 60 y bordes suaves
+
+**[consola]** commit fca2a67, contra la prueba 8. Medias de cada resumen:
+
+| Escena | Imágenes por segundo, antes | Ahora | Chip por paso, ahora |
+|---|---|---|---|
+| 448 y automática | 58,0-58,3 | 59,2 | 16,7-17,2 ms (dos imágenes) |
+| 576 | 53,0-53,7 (casi todo sin bordes suaves) | 55,0-55,6 | 25,6-25,8 ms (dos imágenes), 8 % de pasos tarde |
+| 720 | 30,8-33,4 | 31,9-32,7 | 19,8-20,2 ms (casi siempre una sola imagen) |
+
+- El hilo de dibujo bajó de unos 23 a unos 20 ms por paso: constantes de 2,9 a 1,0; GIF de 6,6 a 4,8.
+- A 720 el chip apenas bajó (21,1 a 19,8-20,2 ms, no los 5-8 que se estimaban) y por eso casi nunca cabe la imagen intermedia: hacen falta unos 15.
+- Dónde se va una imagen a 720: efectos 5,3-7,7; bordes suaves y salida 3,3; escenario 1,1-2,4; contorno 1,8; luchadores 1,6; niebla 1,2-1,6; HUD 0,9-1,7.
+- Siguiente paso: una escena de 960×720 (un 25 % menos de píxeles) con el HUD a 1280×720, y juntar contorno y bordes suaves.
